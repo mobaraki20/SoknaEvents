@@ -1,0 +1,67 @@
+name: Events concurrent database media consistency
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'qa/media-consistency-v0420/**'
+      - '.github/workflows/events-media-consistency.yml'
+permissions:
+  contents: read
+jobs:
+  media-consistency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify unchanged candidate and capture sources
+        run: |
+          set -euo pipefail
+          python3 qa/target-v0418/verify.py registration source
+          python3 qa/target-v0418/verify.py ticket source
+          (cd qa/backup-v049 && sha256sum -c SHA256SUMS)
+          echo '467e6edc4b89e59f1ce0b4b866c65bd81e8bbe04280f9c23eb7cba73a666c4f1  qa/media-consistency-v0420/consistent_capture.py' | sha256sum -c -
+          echo '66786e8374b5c4cbf8bb873f25edc3a2ff1d3b18b120eee7dcf11e4f8b52556e  qa/media-consistency-v0420/test_postgres_capture.py' | sha256sum -c -
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql
+          fi
+          python3 -m venv "$RUNNER_TEMP/media-venv"
+          "$RUNNER_TEMP/media-venv/bin/python" -m pip install 'psycopg[binary]==3.3.9' 'cryptography==46.0.4'
+      - name: Seed original verified fixture
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+        run: |
+          set -euo pipefail
+          (cd qa/target-v0418/registration && bash qa/run_registration_pdo.sh)
+          python3 qa/target-v0418/verify.py registration results
+      - name: Actual snapshot capture with concurrent writes and failure drills
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_TEST_DSN: postgresql://qa:disposable-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sokna_events_qa_ci
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/media-venv/bin/python" qa/media-consistency-v0420/test_postgres_capture.py
+      - name: Publish only check outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: media-consistency-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            qa/media-consistency-v0420/media-consistency-results.json
+            qa/target-v0418/registration/qa/*-results.json
+          if-no-files-found: warn
+          retention-days: 7
