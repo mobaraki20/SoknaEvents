@@ -6,6 +6,7 @@ on:
       - 'qa/db-v0.4.1/**'
       - 'qa/backup-v049/**'
       - 'qa/runtime-v049/**'
+      - 'qa/target-v0418/**'
       - '.github/workflows/events-postgres-candidate.yml'
   workflow_dispatch:
 permissions:
@@ -96,5 +97,73 @@ jobs:
             qa/db-v0.4.1/qa/postgres-run-results.json
             qa/backup-v049/qa/*-results.json
             qa/runtime-v049/qa/*-results.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  target:
+    name: Target ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [http-pdo, staff, registration, ticket]
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U qa -d sokna_events_qa_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      SOKNA_DISPOSABLE_DB: 'YES'
+      SOKNA_TEST_DSN: postgresql://qa:disposable-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sokna_events_qa_ci
+      SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+      GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify unchanged candidate sources
+        run: python3 qa/target-v0418/verify.py "$GROUP" source
+      - name: Prepare disposable runtime
+        run: |
+          set -euo pipefail
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql
+          fi
+          php -v
+          php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'
+          python3 -m venv "$RUNNER_TEMP/qa-venv"
+          "$RUNNER_TEMP/qa-venv/bin/python" -m pip install 'psycopg[binary]==3.3.9'
+          "$RUNNER_TEMP/qa-venv/bin/python" -c 'import os,psycopg; c=psycopg.connect(os.environ["SOKNA_TEST_DSN"]); print(c.execute("select version()").fetchone()[0]); c.close()'
+      - name: Run actual isolated database scenarios
+        working-directory: qa/target-v0418/${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          case "$GROUP" in
+            http-pdo) python3 qa/test_http_pdo.py ;;
+            staff) bash qa/run_staff_pdo.sh ;;
+            registration) bash qa/run_registration_pdo.sh ;;
+            ticket) bash qa/run_ticket_pdo.sh ;;
+            *) exit 2 ;;
+          esac
+      - name: Verify exact scenarios and prerequisites
+        if: always()
+        run: python3 qa/target-v0418/verify.py "$GROUP" results
+      - name: Publish raw target evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: target-v0418-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/target-v0418/${{ matrix.group }}/qa/*-results.json
           if-no-files-found: warn
           retention-days: 7
