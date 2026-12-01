@@ -23,10 +23,10 @@ jobs:
       target:
         image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         env:
-          POSTGRES_USER: qa_restore
+          POSTGRES_USER: qa
           POSTGRES_PASSWORD: disposable-restore-only
           POSTGRES_DB: postgres
-        options: --health-cmd "pg_isready -U qa_restore" --health-interval 5s --health-timeout 5s --health-retries 12
+        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -59,19 +59,20 @@ jobs:
           touch "$report"
           pass() { printf '%s\n' "$1" | tee -a "$report"; }
           source_sql() { docker exec -i "$SRC" psql -XqAt -v ON_ERROR_STOP=1 -U qa -d sokna_events_qa_ci "$@"; }
-          target_admin() { docker exec -i "$DST" psql -XqAt -v ON_ERROR_STOP=1 -U qa_restore -d postgres "$@"; }
-          target_sql() { docker exec -i "$DST" psql -XqAt -v ON_ERROR_STOP=1 -U qa_restore -d sokna_events_qa_ci "$@"; }
+          target_admin() { docker exec -i "$DST" psql -XqAt -v ON_ERROR_STOP=1 -U qa -d postgres "$@"; }
+          target_sql() { docker exec -i "$DST" psql -XqAt -v ON_ERROR_STOP=1 -U qa -d sokna_events_qa_ci "$@"; }
           [[ "$SRC" =~ ^[0-9a-f]{64}$ && "$DST" =~ ^[0-9a-f]{64}$ && "$SRC" != "$DST" ]]
           pass 'distinct PostgreSQL service containers'
-          test "$(target_admin -c "SELECT count(*) FROM pg_roles WHERE rolname IN ('events_owner','events_runtime','qa','events_qa_group','events_qa_member')")" = 0
+          test "$(target_admin -c "SELECT count(*) FROM pg_roles WHERE rolname IN ('events_owner','events_runtime','events_qa_group','events_qa_member')")" = 0
           test "$(target_admin -c "SELECT count(*) FROM pg_database WHERE datname='sokna_events_qa_ci'")" = 0
-          pass 'target initially lacks source roles and database'
+          pass 'target initially lacks application roles and source database'
           { printf '%s\n' 'SET ROLE events_owner; SET search_path=events_core,pg_catalog;'; cat qa/target-v0418/ticket/migrations/009_ticket_delivery_boundary.sql; printf '%s\n' "UPDATE users SET enabled=1 WHERE username='qa-staff';"; } | source_sql
           source_sql -c 'CREATE ROLE events_qa_group NOLOGIN NOINHERIT; CREATE ROLE events_qa_member NOLOGIN NOINHERIT; GRANT events_qa_group TO events_qa_member WITH ADMIN OPTION;'
           test "$(source_sql -c "SELECT count(*) FROM pg_roles WHERE rolname IN ('events_owner','events_runtime','events_qa_group','events_qa_member')")" = 4
           pass '001-009 fixture and synthetic role membership'
           docker exec "$SRC" pg_dumpall -U qa --roles-only --no-role-passwords > "$work/roles.sql"
-          target_admin < "$work/roles.sql"
+          # Target has only the same initdb bootstrap identity, not application roles.
+          test "$(grep -c '^CREATE ROLE qa;
           pass 'roles-only export and import without passwords'
           roles="SELECT rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls,rolconnlimit,rolvaliduntil FROM pg_roles WHERE rolname IN ('events_owner','events_runtime','events_qa_group','events_qa_member') ORDER BY 1"
           source_sql -c "$roles" > "$work/source-roles"
@@ -88,8 +89,78 @@ jobs:
           pass 'runtime password excluded from roles export'
           target_admin -c "ALTER ROLE events_runtime PASSWORD 'disposable-runtime-only'"
           docker exec "$SRC" pg_dump -U qa -d sokna_events_qa_ci -Fc > "$work/database.dump"
-          docker exec "$DST" createdb -U qa_restore -O qa sokna_events_qa_ci
-          docker exec -i "$DST" pg_restore -U qa_restore -d sokna_events_qa_ci --exit-on-error --single-transaction < "$work/database.dump"
+          docker exec "$DST" createdb -U qa -O qa sokna_events_qa_ci
+          docker exec -i "$DST" pg_restore -U qa -d sokna_events_qa_ci --exit-on-error --single-transaction < "$work/database.dump"
+          pass 'whole database restored into fresh cluster'
+          acl="SELECT defaclrole::regrole,defaclnamespace,defaclobjtype,ARRAY(SELECT x::text FROM unnest(defaclacl) x ORDER BY x::text) FROM pg_default_acl WHERE defaclrole='events_owner'::regrole AND defaclnamespace=0 ORDER BY 1,3"
+          source_sql -c "$acl" > "$work/source-acl"
+          target_sql -c "$acl" > "$work/target-acl"
+          test -s "$work/source-acl"
+          cmp -s "$work/source-acl" "$work/target-acl"
+          pass 'database-wide default ACL preserved'
+          cat > "$work/snapshot.sql" <<'SQL'
+          SET TIME ZONE 'UTC';
+          SELECT format('SELECT %L,count(*),encode(sha256(convert_to(coalesce(string_agg(to_jsonb(t)::text,E''\\n'' ORDER BY to_jsonb(t)::text),''''),''UTF8'')),''hex'') FROM events_core.%I t',tablename,tablename) FROM pg_tables WHERE schemaname='events_core' ORDER BY tablename
+          \gexec
+          SQL
+          source_sql < "$work/snapshot.sql" > "$work/source-data"
+          target_sql < "$work/snapshot.sql" > "$work/target-data"
+          test "$(wc -l < "$work/source-data")" = 43
+          cmp -s "$work/source-data" "$work/target-data"
+          pass 'all 43 core table row counts and digests exact'
+          runtime_sql() { docker exec -e PGPASSWORD=disposable-runtime-only "$DST" psql -h 127.0.0.1 -XqAt -v ON_ERROR_STOP=1 -U events_runtime -d sokna_events_qa_ci "$@"; }
+          test "$(runtime_sql -c "SELECT current_user='events_runtime' AND events_core.runtime_actor_enabled('11111111-1111-4111-8111-111111111111')")" = t
+          pass 'fresh runtime role authenticates and scoped function works'
+          if runtime_sql -c 'SELECT * FROM events_core.tickets' > /dev/null 2>"$work/denied"; then exit 1; fi
+          grep -q 'permission denied' "$work/denied"
+          pass 'direct ticket table access denied'
+          if runtime_sql -c 'SET ROLE events_owner' > /dev/null 2>"$work/denied"; then exit 1; fi
+          grep -q 'permission denied' "$work/denied"
+          pass 'runtime cannot assume owner role'
+      - name: Record only check outcomes
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'cluster-evidence'
+          p.mkdir(exist_ok=True)
+          rows=(p/'passed.txt').read_text().splitlines() if (p/'passed.txt').exists() else []
+          checks=[{'name':n,'passed':True} for n in rows]
+          result={'scope':'synthetic 001-009, separate disposable PostgreSQL service clusters; roles-only no passwords, fixture runtime credential re-provisioned; no keyring, no live data, no host disaster recovery','checks':checks,'all_pass':len(checks)==13}
+          (p/'cluster-results.json').write_text(json.dumps(result,indent=2)+'\n')
+          assert result['all_pass']
+          PY
+      - name: Publish only check outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: independent-cluster-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cluster-evidence/cluster-results.json
+            qa/target-v0418/registration/qa/*-results.json
+          if-no-files-found: warn
+          retention-days: 7
+ "$work/roles.sql")" = 1
+          sed '/^CREATE ROLE qa;$/d' "$work/roles.sql" > "$work/roles-import.sql"
+          target_admin < "$work/roles-import.sql"
+          pass 'roles-only export and import without passwords'
+          roles="SELECT rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls,rolconnlimit,rolvaliduntil FROM pg_roles WHERE rolname IN ('events_owner','events_runtime','events_qa_group','events_qa_member') ORDER BY 1"
+          source_sql -c "$roles" > "$work/source-roles"
+          target_admin -c "$roles" > "$work/target-roles"
+          cmp -s "$work/source-roles" "$work/target-roles"
+          pass 'application role attributes exact'
+          members="SELECT r.rolname,m.rolname,g.rolname,a.admin_option,a.inherit_option,a.set_option FROM pg_auth_members a JOIN pg_roles r ON r.oid=a.roleid JOIN pg_roles m ON m.oid=a.member JOIN pg_roles g ON g.oid=a.grantor WHERE m.rolname IN ('events_owner','events_runtime','events_qa_group','events_qa_member') ORDER BY 1,2,3"
+          source_sql -c "$members" > "$work/source-members"
+          target_admin -c "$members" > "$work/target-members"
+          test -s "$work/source-members"
+          cmp -s "$work/source-members" "$work/target-members"
+          pass 'nonempty role membership and grantor exact'
+          test "$(target_admin -c "SELECT rolpassword IS NULL FROM pg_authid WHERE rolname='events_runtime'")" = t
+          pass 'runtime password excluded from roles export'
+          target_admin -c "ALTER ROLE events_runtime PASSWORD 'disposable-runtime-only'"
+          docker exec "$SRC" pg_dump -U qa -d sokna_events_qa_ci -Fc > "$work/database.dump"
+          docker exec "$DST" createdb -U qa -O qa sokna_events_qa_ci
+          docker exec -i "$DST" pg_restore -U qa -d sokna_events_qa_ci --exit-on-error --single-transaction < "$work/database.dump"
           pass 'whole database restored into fresh cluster'
           acl="SELECT defaclrole::regrole,defaclnamespace,defaclobjtype,ARRAY(SELECT x::text FROM unnest(defaclacl) x ORDER BY x::text) FROM pg_default_acl WHERE defaclrole='events_owner'::regrole AND defaclnamespace=0 ORDER BY 1,3"
           source_sql -c "$acl" > "$work/source-acl"
