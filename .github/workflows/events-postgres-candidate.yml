@@ -124,8 +124,6 @@ jobs:
           --health-retries 12
     env:
       SOKNA_DISPOSABLE_DB: 'YES'
-      SOKNA_TEST_DSN: postgresql://qa:disposable-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sokna_events_qa_ci
-      SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
       GROUP: ${{ matrix.group }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -134,6 +132,9 @@ jobs:
       - name: Verify unchanged candidate sources
         run: python3 qa/target-v0418/verify.py "$GROUP" source
       - name: Prepare disposable runtime
+        env:
+          SOKNA_TEST_DSN: postgresql://qa:disposable-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sokna_events_qa_ci
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
         run: |
           set -euo pipefail
           if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
@@ -146,6 +147,9 @@ jobs:
           "$RUNNER_TEMP/qa-venv/bin/python" -m pip install 'psycopg[binary]==3.3.9'
           "$RUNNER_TEMP/qa-venv/bin/python" -c 'import os,psycopg; c=psycopg.connect(os.environ["SOKNA_TEST_DSN"]); print(c.execute("select version()").fetchone()[0]); c.close()'
       - name: Run actual isolated database scenarios
+        env:
+          SOKNA_TEST_DSN: postgresql://qa:disposable-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sokna_events_qa_ci
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
         working-directory: qa/target-v0418/${{ matrix.group }}
         run: |
           set -euo pipefail
