@@ -1,0 +1,13 @@
+# SOKNA EVENTS — Mandatory agent instructions / دستور الزام‌آور مالک
+
+## قانون معماری: سادگی، مگر ضرورت اثبات‌شده
+**حداقل پیچیدگی لازم، حداکثر اطمینان متناسب با ریسک واقعی.** این الزام مالک است (۲ دسامبر ۲۰۲۶)، نه ترجیح اختیاری. برای همه Agentها، توسعه‌دهندگان و مراحل بعدی لازم‌الاجراست. در تعارض با اولویت‌های فنی تاریخی، این قانون بر تصمیم‌های جدید حاکم است؛ هیچ تضمین امنیتی لازم را حذف نکنید.
+- هدف محصول: مدیریت ساده و قابل‌اعتماد رویداد، ثبت رزرو، بلیت، پذیرش و گزارش؛ یک برنامه یکپارچه، یک پایگاه داده و حداقل وابستگی و تنظیمات. UI و بهره‌برداری برای پرسنل ساده بماند.
+- پیش از افزودن جزء، سرویس، Migration، تنظیم، پنل یا وابستگی: نیاز واقعی/ریسک مشخص، شواهد، ساده‌ترین گزینه موجود، هزینه نگهداری و معیار آزمون را ثبت کنید. اگر گزینه ساده نیاز را پوشش می‌دهد، همان را انتخاب کنید. اگر ضرورت اثبات نشده، تعویق؛ برای پیچیدگی معماری یا عملیات مادی، تأیید جداگانه مالک قبل از ساخت.
+- حفاظت مشتری، کنترل مجوز، ظرفیت تراکنشی، جلوگیری از بلیت تکراری، اعتبار بلیت‌های موجود، پشتیبان رمزگذاری‌شده و بازیابی آزموده، و امنیت نشست ضروری‌اند؛ ساده‌سازی نباید این تضمین‌ها را تضعیف کند. آزمون گسترده می‌تواند پیچیده باشد، محصول نباید پیچیدگی آزمایشگاه را به ارث ببرد.
+- پیش‌فرض: مدیریت دستی و کم‌تکرار کلید، کنترل قبل از راه‌اندازی/تغییر، پشتیبان مستقل و امن، رویه کوتاه بازیابی؛ نه سرویس مستقل کلید، پنل مدیریت کلید، چرخش خودکار، microservices، چندسروری، WAL/PITR یا vault سازمانی پیشرفته مگر نیاز مستند و تأیید مالک. تعویق زیرساخت پیشرفته به معنای حذف نسخه پشتیبان خارج میزبان یا نگهداری امن کلید نیست.
+- بخش‌های سالم را بازنویسی نکنید. پس از حداقل کنترل لازم، تمرکز را به اتصال UI موجود به بک‌اند، مدیریت/انتشار رویداد، رزرو، بلیت و پذیرش برگردانید. Scope و گیت واقعی آزمون را دقیق گزارش کنید.
+- فقط مخزن مستقل mobaraki20/SoknaEvents؛ Cafe/SoknaCafeV3، main و محیط عملیاتی بدون تغییر؛ هیچ merge/deploy/install بدون اجازه جداگانه. اطلاعات مشتری و کلید واقعی هرگز در GitHub عمومی. Workspace/Library مرجع، CI فقط synthetic. در پایان مرحله سورس، شواهد، هش‌ها و مراجع جاری را در /SoknaEvents/ ثبت کنید.
+
+## Decision rule (English)
+Simplicity is a binding owner requirement. Prefer a monolith, one database, minimal dependencies, and the simplest tested control that addresses a concrete product need or demonstrated security/reliability risk. Record why a new component is necessary and why a simpler option is insufficient; defer speculative complexity. Obtain separate owner approval before material architectural or operational complexity. Preserve required security guarantees, historical evidence, and working code. Keep test complexity out of the product. Read START-HERE-FA.md and handoff/OPEN-GATES-FA.md in Library. No Cafe changes, main writes, merges, deployment or installation; synthetic QA only.
