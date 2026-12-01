@@ -205,7 +205,7 @@ jobs:
           python3 qa/target-v0418/verify.py registration source
           python3 qa/target-v0418/verify.py ticket source
           (cd qa/backup-v049 && sha256sum -c SHA256SUMS)
-          echo '527586acf411c6c20682255b00dfc2e57e3cba14008dda6a38ab63be4109355f  qa/logical-recovery/test_logical_restore.py' | sha256sum -c -
+          echo '1d26dcf71933e571c7fc0aa263db2195f12eb041afa46b6451f0d84130d1621b  qa/logical-recovery/test_logical_restore.py' | sha256sum -c -
       - name: Prepare disposable runtime
         run: |
           set -euo pipefail
@@ -231,7 +231,7 @@ jobs:
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/recovery-venv/bin/python" qa/logical-recovery/test_logical_restore.py
-          python3 -c 'import json; d=json.load(open("qa/logical-recovery/logical-restore-results.json")); assert d["all_pass"] is True and len(d["checks"])==15 and all(x["passed"] is True for x in d["checks"])'
+          python3 -c 'import json; d=json.load(open("qa/logical-recovery/logical-restore-results.json")); assert d["all_pass"] is True and len(d["checks"])==16 and all(x["passed"] is True for x in d["checks"])'
       - name: Publish only check outcomes
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

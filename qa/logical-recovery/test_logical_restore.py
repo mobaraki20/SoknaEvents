@@ -58,7 +58,7 @@ def catalog(c):
     # Compare normalized owner/ACL entries and actual definitions, not OIDs.
     return [c.execute(q).fetchall() for q in [
         "SELECT nspname,nspowner::regrole::text,ARRAY(SELECT x::text FROM unnest(nspacl) x ORDER BY x::text) FROM pg_namespace WHERE nspname='events_core'",
-        "SELECT relname,relkind,relowner::regrole::text,ARRAY(SELECT x::text FROM unnest(relacl) x ORDER BY x::text) FROM pg_class WHERE relnamespace='events_core'::regnamespace AND relkind IN ('r','S') ORDER BY 1",
+        "SELECT relname,relkind,relowner::regrole::text,ARRAY(SELECT x::text FROM unnest(coalesce(relacl,acldefault(CASE WHEN relkind='S' THEN 'S'::\"char\" ELSE 'r'::\"char\" END,relowner))) x ORDER BY x::text) FROM pg_class WHERE relnamespace='events_core'::regnamespace AND relkind IN ('r','S') ORDER BY 1",
         "SELECT proname,pg_get_function_identity_arguments(oid),proowner::regrole::text,prosecdef,proconfig,ARRAY(SELECT x::text FROM unnest(proacl) x ORDER BY x::text),pg_get_functiondef(oid) FROM pg_proc WHERE pronamespace='events_core'::regnamespace ORDER BY 1,2",
         "SELECT conrelid::regclass::text,conname,pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace='events_core'::regnamespace ORDER BY 1,2",
         "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='events_core' ORDER BY 1",
@@ -120,7 +120,7 @@ try:
         check('paid and partially admitted source',partial==1 and c.execute("SELECT count(*) FROM payment_entries WHERE kind='receipt'").fetchone()[0]>0)
         before=snapshot(c); definitions=catalog(c); global_defaults=default_acl(c)
         check('all core tables and business records',len(before)>=43 and all(before[t][0]>0 for t in ('reservations','tickets','payment_entries','admissions','event_media','audit_events')))
-    dump=cmd('pg_dump','-U','qa','-d',SOURCE,'-n','events_core','-Fc')
+    dump=cmd('pg_dump','-U','qa','-d',SOURCE,'-Fc')
     check('actual custom-format logical dump',dump.startswith(b'PGDMP'))
     with tempfile.TemporaryDirectory() as td:
         # Use the already-tested envelope module, without storing or transporting
@@ -146,7 +146,7 @@ try:
             check('all table contents match',snapshot(c)==before)
             actual_catalog=catalog(c)
             actual_defaults=default_acl(c)
-            print('catalog global default ACLs match',global_defaults==actual_defaults,flush=True)
+            check('database-wide default ACLs preserved',bool(global_defaults) and global_defaults==actual_defaults)
             check('owners ACL definitions constraints indexes triggers match',compare_catalog(definitions,actual_catalog))
             records=c.execute('SELECT storage_key,bytes,sha256 FROM events_core.media_assets').fetchall()
             check('restored media references match',len(records)==len(media) and all(n in media and len((target/'media'/n).read_bytes())==b and digest((target/'media'/n).read_bytes())==h for n,b,h in records))
@@ -163,4 +163,4 @@ try:
         with connect() as c:
             check('source post-capture unchanged',c.execute('SELECT name FROM events_core.organizations').fetchone()[0]=='QA after capture')
 finally:
-    result.write_text(json.dumps({'scope':'001–009 synthetic logical recovery; same disposable cluster; no keyring or original QR token recovery; no clean-host globals or PITR','checks':checks,'all_pass':len(checks)==15 and all(x['passed'] for x in checks)},indent=2)+'\n')
+    result.write_text(json.dumps({'scope':'001–009 whole-database synthetic logical recovery with normalized effective ACL and global default ACL; same disposable cluster; no keyring or original QR token recovery; no clean-host globals or PITR','checks':checks,'all_pass':len(checks)==16 and all(x['passed'] for x in checks)},indent=2)+'\n')
