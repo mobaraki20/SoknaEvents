@@ -1,0 +1,60 @@
+name: Events lifecycle regression
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U qa -d sokna_events_qa_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      SOKNA_DISPOSABLE_DB: 'YES'
+      SOKNA_TEST_DSN: postgresql://qa:disposable-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sokna_events_qa_ci
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify exact sources and prepare environment
+        run: |
+          set -euo pipefail
+          (cd qa/db-v0.4.1 && sha256sum -c SHA256SUMS)
+          (cd qa/lifecycle-v046 && sha256sum -c SHA256SUMS)
+          python3 -m venv "$RUNNER_TEMP/events-qa-venv"
+          "$RUNNER_TEMP/events-qa-venv/bin/python" -m pip install 'psycopg[binary]==3.3.9'
+          "$RUNNER_TEMP/events-qa-venv/bin/python" -c 'import os,psycopg; c=psycopg.connect(os.environ["SOKNA_TEST_DSN"]); print(c.execute("select version()").fetchone()[0]); c.close()'
+      - name: Original 17 scenario regression
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/events-qa-venv/bin/python" qa/db-v0.4.1/qa/test_postgres.py
+          python3 -c 'import json; d=json.load(open("qa/db-v0.4.1/qa/postgres-run-results.json")); assert d["all_pass"] is True and len(d["checks"])==17'
+      - name: Reservation lifecycle 23 scenarios
+        run: |
+          set -euo pipefail
+          cp qa/db-v0.4.1/migrations/00[123]*.sql qa/lifecycle-v046/migrations/
+          "$RUNNER_TEMP/events-qa-venv/bin/python" qa/lifecycle-v046/qa/test_lifecycle.py
+          python3 -c 'import json; d=json.load(open("qa/lifecycle-v046/qa/lifecycle-results.json")); assert d["all_pass"] is True and len(d["checks"])==23'
+      - name: Publish evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lifecycle-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            qa/db-v0.4.1/qa/postgres-run-results.json
+            qa/lifecycle-v046/qa/lifecycle-results.json
+          if-no-files-found: warn
+          retention-days: 7
