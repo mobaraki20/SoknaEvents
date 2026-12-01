@@ -1,0 +1,67 @@
+name: Events minimal keyring preflight
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'qa/keyring-preflight-v0421/**'
+      - '.github/workflows/events-keyring-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify unchanged fixture and resolver
+        run: |
+          set -euo pipefail
+          python3 qa/target-v0418/verify.py ticket source
+          echo '9f8f57debead2859e98fcccc61b33b93ee32ca8bda06b6c2c65a0872ecd44618  qa/keyring-v0419/TicketDelivery.php' | sha256sum -c -
+          echo '389fd8da16d8de644a426f9bf6c4ba370071db9d63ccd53c49d1451031bf7cbc  qa/keyring-preflight-v0421/KeyringPreflight.php' | sha256sum -c -
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql
+          fi
+      - name: Read-only preflight on synthetic PostgreSQL
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/"{src,migrations,qa} "$RUNNER_TEMP/preflight-evidence"
+          cp qa/target-v0418/ticket/src/{Runtime,Registration}.php "$work/src/"
+          cp qa/keyring-v0419/TicketDelivery.php "$work/src/"
+          cp qa/keyring-preflight-v0421/KeyringPreflight.php "$work/src/"
+          cp qa/target-v0418/ticket/migrations/00[12345]*.sql "$work/migrations/"
+          cp qa/target-v0418/ticket/migrations/00[6789]*.sql "$work/qa/"
+          cp qa/target-v0418/ticket/qa/{test_pdo,test_registration_pdo}.php "$work/qa/"
+          cp qa/keyring-preflight-v0421/test_preflight_pdo.php "$work/qa/"
+          status=0
+          php "$work/qa/test_preflight_pdo.php" || status=1
+          cp "$work/qa/"*-results.json "$RUNNER_TEMP/preflight-evidence/"
+          python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1]);[(lambda d,n: (d["all_pass"] is True and len(d["checks"])==n and all(x["passed"] is True for x in d["checks"])) or sys.exit(1))(json.loads((p/f).read_text()),n) for f,n in [("pdo-results.json",14),("registration-pdo-results.json",13),("preflight-pdo-results.json",9)]]' "$RUNNER_TEMP/preflight-evidence"
+          exit "$status"
+      - name: Publish only check outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: keyring-preflight-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preflight-evidence/*-results.json
+          if-no-files-found: warn
+          retention-days: 7
