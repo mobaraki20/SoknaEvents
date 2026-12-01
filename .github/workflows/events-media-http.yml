@@ -1,0 +1,79 @@
+name: Events image media HTTP qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'qa/event-media-v0424/**'
+      - '.github/workflows/events-media-http.yml'
+permissions:
+  contents: read
+jobs:
+  product-http:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify unchanged candidate and prepare driver
+        run: |
+          set -euo pipefail
+          python3 qa/target-v0418/verify.py ticket source
+          test "$(git hash-object qa/event-media-v0424/Bootstrap.php)" = 7a338fdd5733628af7f502fdfe21bb6b592b2e3f
+          test "$(git hash-object qa/event-media-v0424/Web.php)" = 4acc9c8c2f2fe7fb7330d2e89ae5edde895e15fd
+          test "$(git hash-object qa/target-v0418/ticket/src/Runtime.php)" = 1a400e98a888443f5297c34d7d3bbfeaa527c47e
+          test "$(git hash-object qa/target-v0418/ticket/src/Registration.php)" = fefe2917d937d8ba9084bd6578546fa07ca64373
+          test "$(git hash-object qa/keyring-v0419/TicketDelivery.php)" = 0f9d902ebdcd227776625b3357cff1a2a05b9407
+          test "$(git hash-object qa/target-v0418/http-pdo/public/index.php)" = 97d154acb4ab94b2d40bdfa5da54f8f222b7429c
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("gd") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql php-gd
+          fi
+      - name: Execute actual existing HTTP application with PostgreSQL
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/"{src,migrations,public,qa} "$RUNNER_TEMP/media-http-evidence"
+          cp qa/target-v0418/ticket/src/{Runtime,Registration}.php "$work/src/"
+          cp qa/keyring-v0419/TicketDelivery.php "$work/src/"
+          cp qa/event-media-v0424/{Bootstrap,Web,EventMedia}.php "$work/src/"
+          cp qa/event-media-v0424/011_event_media_boundary.sql "$work/qa/"
+          test "$(git hash-object qa/event-media-v0424/EventMedia.php)" = 69fcee2a2e857f24e7e731c603edfea74b88dd99
+          test "$(git hash-object qa/event-media-v0424/011_event_media_boundary.sql)" = ee9964e83b3ea836b393099f71b2340d0eaee355
+          cp qa/event-management-v0423/EventManagement.php "$work/src/"
+          cp qa/event-management-v0423/010_event_management_boundary.sql "$work/qa/"
+          test "$(git hash-object qa/event-management-v0423/EventManagement.php)" = a5a11e846941aa18f1ba21cf5c097dea444d6f38
+          test "$(git hash-object qa/event-management-v0423/010_event_management_boundary.sql)" = 6ef648ada8541277dbfd1c744ead3376aac82e30
+          cp qa/target-v0418/http-pdo/public/index.php "$work/public/"
+          cp qa/target-v0418/ticket/migrations/00[12345]*.sql "$work/migrations/"
+          cp qa/target-v0418/ticket/migrations/00[6789]*.sql "$work/qa/"
+          cp qa/target-v0418/ticket/qa/{test_pdo,test_registration_pdo}.php "$work/qa/"
+          cp qa/event-media-v0424/{seed.php,test_event_media_http.py} "$work/qa/"
+          status=0
+          python3 "$work/qa/test_event_media_http.py" || status=1
+          cp "$work/qa/"*-results.json "$RUNNER_TEMP/media-http-evidence/"
+          python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1]);[(lambda d,n: (d["all_pass"] is True and len(d["checks"])==n and all(x["passed"] is True for x in d["checks"])) or sys.exit(1))(json.loads((p/f).read_text()),n) for f,n in [("pdo-results.json",14),("registration-pdo-results.json",13),("event-media-http-results.json",31)]]' "$RUNNER_TEMP/media-http-evidence"
+          exit "$status"
+      - name: Publish only check outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: event-media-http-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/media-http-evidence/*-results.json
+          if-no-files-found: warn
+          retention-days: 7
