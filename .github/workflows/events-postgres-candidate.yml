@@ -205,7 +205,7 @@ jobs:
           python3 qa/target-v0418/verify.py registration source
           python3 qa/target-v0418/verify.py ticket source
           (cd qa/backup-v049 && sha256sum -c SHA256SUMS)
-          echo 'f1caf49367885b25655cd8ac89618209dc9c34851eb79abaeb5c653cdea83321  qa/logical-recovery/test_logical_restore.py' | sha256sum -c -
+          echo '527586acf411c6c20682255b00dfc2e57e3cba14008dda6a38ab63be4109355f  qa/logical-recovery/test_logical_restore.py' | sha256sum -c -
       - name: Prepare disposable runtime
         run: |
           set -euo pipefail

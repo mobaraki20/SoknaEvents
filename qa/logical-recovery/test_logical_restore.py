@@ -65,6 +65,34 @@ def catalog(c):
         "SELECT tgrelid::regclass::text,tgname,tgenabled,pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal AND tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace='events_core'::regnamespace) ORDER BY 1,2"
     ]]
 
+def compare_catalog(before, after):
+    groups=['schema','tables','functions','constraints','indexes','triggers']
+    for group,left,right in zip(groups,before,after):
+        if left==right:
+            print('catalog',group,'MATCH',len(left),flush=True)
+            continue
+        print('catalog',group,'DIFFERENCE',len(left),len(right),flush=True)
+        nkey=2 if group in ('functions','constraints','triggers') else 1
+        a={tuple(x[:nkey]):x for x in left}; b={tuple(x[:nkey]):x for x in right}
+        for k in sorted(a.keys() | b.keys()):
+            x=a.get(k); y=b.get(k)
+            if x==y:continue
+            if x is None or y is None:
+                print('catalog missing object',group,k,x is None,y is None,flush=True)
+            else:
+                for i,(l,r) in enumerate(zip(x,y)):
+                    if l==r:continue
+                    if group=='functions' and i==5:
+                        print('catalog synthetic ACL',group,k,i,l,r,flush=True)
+                    elif group=='tables' and i==3 or group=='schema' and i==2:
+                        print('catalog synthetic ACL',group,k,i,l,r,flush=True)
+                    else:
+                        print('catalog value hash mismatch',group,k,i,digest(repr(l).encode()),digest(repr(r).encode()),flush=True)
+    return before==after
+
+def default_acl(c):
+    return c.execute("SELECT defaclrole::regrole::text, defaclnamespace, defaclobjtype, ARRAY(SELECT x::text FROM unnest(defaclacl) x ORDER BY x::text) FROM pg_default_acl WHERE defaclrole='events_owner'::regrole AND defaclnamespace=0 ORDER BY 1,3").fetchall()
+
 try:
     # Existing verified registration runner applies 001–008 and leaves a paid,
     # partially admitted ticket in the disposable database. Apply 009 unchanged.
@@ -90,7 +118,7 @@ try:
         check('001-009 fixture and prerequisite checks', c.execute("SELECT count(*) FROM pg_proc WHERE pronamespace='events_core'::regnamespace AND proname='runtime_ticket_material'").fetchone()[0]==1)
         partial=c.execute("SELECT count(*) FROM reservations WHERE status='confirmed' AND admitted_count>0 AND admitted_count<quantity").fetchone()[0]
         check('paid and partially admitted source',partial==1 and c.execute("SELECT count(*) FROM payment_entries WHERE kind='receipt'").fetchone()[0]>0)
-        before=snapshot(c); definitions=catalog(c)
+        before=snapshot(c); definitions=catalog(c); global_defaults=default_acl(c)
         check('all core tables and business records',len(before)>=43 and all(before[t][0]>0 for t in ('reservations','tickets','payment_entries','admissions','event_media','audit_events')))
     dump=cmd('pg_dump','-U','qa','-d',SOURCE,'-n','events_core','-Fc')
     check('actual custom-format logical dump',dump.startswith(b'PGDMP'))
@@ -116,7 +144,10 @@ try:
         check('actual restore completed',True)
         with connect(DEST) as c:
             check('all table contents match',snapshot(c)==before)
-            check('owners ACL definitions constraints indexes triggers match',catalog(c)==definitions)
+            actual_catalog=catalog(c)
+            actual_defaults=default_acl(c)
+            print('catalog global default ACLs match',global_defaults==actual_defaults,flush=True)
+            check('owners ACL definitions constraints indexes triggers match',compare_catalog(definitions,actual_catalog))
             records=c.execute('SELECT storage_key,bytes,sha256 FROM events_core.media_assets').fetchall()
             check('restored media references match',len(records)==len(media) and all(n in media and len((target/'media'/n).read_bytes())==b and digest((target/'media'/n).read_bytes())==h for n,b,h in records))
             check('admission ledger matches counter',c.execute('SELECT count(*) FROM events_core.reservations r WHERE admitted_count <> coalesce((SELECT sum(delta) FROM events_core.admissions a WHERE a.reservation_id=r.id),0)').fetchone()[0]==0)
