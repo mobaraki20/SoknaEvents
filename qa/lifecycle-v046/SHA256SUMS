@@ -1,0 +1,2 @@
+f3a18bf0e3ef7cddf3274c098f1c30105cd32db429564034941fcf9e7950deb5  migrations/004_reservation_lifecycle.sql
+f51efa4beba15a786cd21541dfc20ca64595f20240ea4e7e7738e1488ee418ff  qa/test_lifecycle.py
