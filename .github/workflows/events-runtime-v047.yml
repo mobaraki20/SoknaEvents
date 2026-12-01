@@ -1,0 +1,81 @@
+name: Events runtime qualification v047
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'qa/runtime-v047/**'
+      - '.github/workflows/events-runtime-v047.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U qa -d sokna_events_qa_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    defaults:
+      run:
+        working-directory: qa/runtime-v047
+    env:
+      SOKNA_DISPOSABLE_DB: 'YES'
+      SOKNA_TEST_DSN: postgresql://qa:disposable-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sokna_events_qa_ci
+      SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify source hashes and environment
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          python3 -m venv "$RUNNER_TEMP/events-qa-venv"
+          "$RUNNER_TEMP/events-qa-venv/bin/python" -m pip install 'psycopg[binary]==3.3.9'
+          "$RUNNER_TEMP/events-qa-venv/bin/python" -c 'import os,psycopg; c=psycopg.connect(os.environ["SOKNA_TEST_DSN"]); print(c.execute("select version()").fetchone()[0]); c.close()'
+      - name: Unchanged database regressions in isolated copies
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qa041/"{migrations,qa} "$RUNNER_TEMP/qa046/"{migrations,qa}
+          cp migrations/00[123]*.sql "$RUNNER_TEMP/qa041/migrations/"
+          cp migrations/00[1234]*.sql "$RUNNER_TEMP/qa046/migrations/"
+          cp qa/test_postgres.py "$RUNNER_TEMP/qa041/qa/"
+          cp qa/test_lifecycle.py "$RUNNER_TEMP/qa046/qa/"
+          status=0
+          "$RUNNER_TEMP/events-qa-venv/bin/python" "$RUNNER_TEMP/qa041/qa/test_postgres.py" || status=1
+          "$RUNNER_TEMP/events-qa-venv/bin/python" "$RUNNER_TEMP/qa046/qa/test_lifecycle.py" || status=1
+          cp "$RUNNER_TEMP/qa041/qa/postgres-run-results.json" qa/ || status=1
+          cp "$RUNNER_TEMP/qa046/qa/lifecycle-results.json" qa/ || status=1
+          exit "$status"
+      - name: PHP runtime and restricted role PDO integration
+        if: always()
+        run: |
+          set -euo pipefail
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql
+          fi
+          php -v
+          php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'
+          php qa/test_runtime.php
+          php qa/test_pdo.php
+          python3 -c 'import json; d=json.load(open("qa/pdo-results.json")); assert d["all_pass"] is True and len(d["checks"])==14'
+      - name: Publish evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-v047-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/runtime-v047/qa/*-results.json
+          if-no-files-found: warn
+          retention-days: 7
