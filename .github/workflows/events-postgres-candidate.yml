@@ -7,6 +7,7 @@ on:
       - 'qa/backup-v049/**'
       - 'qa/runtime-v049/**'
       - 'qa/target-v0418/**'
+      - 'qa/logical-recovery/**'
       - '.github/workflows/events-postgres-candidate.yml'
   workflow_dispatch:
 permissions:
@@ -169,5 +170,75 @@ jobs:
         with:
           name: target-v0418-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: qa/target-v0418/${{ matrix.group }}/qa/*-results.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  logical-recovery:
+    name: Logical recovery 001-009 (synthetic only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U qa -d sokna_events_qa_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      SOKNA_DISPOSABLE_DB: 'YES'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify source hashes
+        run: |
+          set -euo pipefail
+          python3 qa/target-v0418/verify.py registration source
+          python3 qa/target-v0418/verify.py ticket source
+          (cd qa/backup-v049 && sha256sum -c SHA256SUMS)
+          echo 'f1caf49367885b25655cd8ac89618209dc9c34851eb79abaeb5c653cdea83321  qa/logical-recovery/test_logical_restore.py' | sha256sum -c -
+      - name: Prepare disposable runtime
+        run: |
+          set -euo pipefail
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql
+          fi
+          php -v
+          php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'
+          python3 -m venv "$RUNNER_TEMP/recovery-venv"
+          "$RUNNER_TEMP/recovery-venv/bin/python" -m pip install 'psycopg[binary]==3.3.9' 'cryptography==46.0.4'
+      - name: Seed original verified fixture 001-008
+        env:
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+        run: |
+          set -euo pipefail
+          (cd qa/target-v0418/registration && bash qa/run_registration_pdo.sh)
+          python3 qa/target-v0418/verify.py registration results
+      - name: Apply 009 and verify isolated logical recovery
+        env:
+          SOKNA_TEST_DSN: postgresql://qa:disposable-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/sokna_events_qa_ci
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/recovery-venv/bin/python" qa/logical-recovery/test_logical_restore.py
+          python3 -c 'import json; d=json.load(open("qa/logical-recovery/logical-restore-results.json")); assert d["all_pass"] is True and len(d["checks"])==15 and all(x["passed"] is True for x in d["checks"])'
+      - name: Publish only check outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: logical-recovery-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            qa/logical-recovery/logical-restore-results.json
+            qa/target-v0418/registration/qa/*-results.json
           if-no-files-found: warn
           retention-days: 7
