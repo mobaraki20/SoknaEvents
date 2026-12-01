@@ -1,0 +1,60 @@
+name: PostgreSQL runtime smoke qualification
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: qa
+        options: >-
+          --health-cmd "pg_isready -U qa -d qa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PG_CONTAINER: ${{ job.services.postgres.id }}
+    steps:
+      - name: Synthetic two-session transaction and restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql_qa() { docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U qa -d qa "$@"; }
+          psql_qa <<'SQL'
+          SELECT version();
+          CREATE TABLE capacity_test(id integer PRIMARY KEY, remaining integer NOT NULL CHECK(remaining >= 0));
+          INSERT INTO capacity_test VALUES (1,5);
+          SQL
+          psql_qa > /tmp/qa-a.log <<'SQL' &
+          BEGIN;
+          UPDATE capacity_test SET remaining=remaining-4 WHERE id=1 AND remaining>=4;
+          SELECT pg_sleep(2);
+          COMMIT;
+          SQL
+          a=$!
+          psql_qa > /tmp/qa-b.log <<'SQL' &
+          BEGIN;
+          UPDATE capacity_test SET remaining=remaining-4 WHERE id=1 AND remaining>=4;
+          COMMIT;
+          SQL
+          b=$!
+          wait "$a"
+          wait "$b"
+          cat /tmp/qa-a.log /tmp/qa-b.log
+          test "$(grep -c '^UPDATE 1$' /tmp/qa-a.log /tmp/qa-b.log | awk -F: '{s+=$2} END{print s}')" = 1
+          test "$(psql_qa -Atc 'SELECT remaining FROM capacity_test WHERE id=1')" = 1
+          echo "PASS: exactly one transaction reserved four units"
+          docker exec "$PG_CONTAINER" pg_dump -U qa -d qa -Fc > /tmp/qa.dump
+          docker exec "$PG_CONTAINER" createdb -U qa qa_restore
+          docker exec -i "$PG_CONTAINER" pg_restore -U qa -d qa_restore --exit-on-error < /tmp/qa.dump
+          test "$(docker exec "$PG_CONTAINER" psql -X -U qa -d qa_restore -Atc 'SELECT remaining FROM capacity_test WHERE id=1')" = 1
+          echo "PASS: dump restored to separate database"
+          echo "Synthetic runtime smoke only; no product migrations were tested."
