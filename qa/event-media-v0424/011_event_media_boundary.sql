@@ -3,7 +3,7 @@ CREATE FUNCTION runtime_manage_media(p_actor uuid,p_event uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,events_core,pg_temp AS $$
 BEGIN
  PERFORM require_event_permission(p_actor,p_event,'events.manage');
- RETURN (SELECT jsonb_build_object('version',e.version,'images',coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'role',m.role,'sort_order',m.sort_order) ORDER BY m.role,m.sort_order) FROM event_media m JOIN media_assets a ON a.id=m.asset_id WHERE m.event_id=e.id AND m.role IN('cover','gallery') AND a.status='ready' AND a.access_class='public_derivative' AND a.org_id=e.org_id AND a.mime='image/jpeg' AND a.storage_key=a.id::text||'.jpg'),'[]'::jsonb)) FROM events e WHERE e.id=p_event);
+ RETURN (SELECT jsonb_build_object('version',e.version,'status',e.status,'visibility',(SELECT c.visibility FROM event_public_content c WHERE c.event_id=e.id),'images',coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'role',m.role,'sort_order',m.sort_order) ORDER BY m.role,m.sort_order) FROM event_media m JOIN media_assets a ON a.id=m.asset_id WHERE m.event_id=e.id AND m.role IN('cover','gallery') AND a.status='ready' AND a.access_class='public_derivative' AND a.org_id=e.org_id AND a.mime='image/jpeg' AND a.storage_key=a.id::text||'.jpg'),'[]'::jsonb)) FROM events e WHERE e.id=p_event);
 END; $$;
 CREATE FUNCTION runtime_public_media() RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,events_core,pg_temp AS $$
