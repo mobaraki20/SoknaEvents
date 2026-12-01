@@ -31,7 +31,7 @@ final class EventMedia {
   if(!is_int($b['version']??null)||$b['version']<1||$b['version']>=2147483647)throw new RuntimeException('invalid version');
   if($op==='remove'&&self::fields($b,['event','version','asset'])&&self::uuid($b['asset']))return $this->call('SELECT events_core.runtime_change_media(?,?,?,?,?,NULL,NULL,NULL,NULL)',[$actor,$b['event'],$b['version'],'remove',$b['asset']])??throw new RuntimeException('unavailable');
   if($op!=='upload'||!self::fields($b,['event','version','role','image'])||!in_array($b['role'],['cover','gallery'],true)||!is_string($b['image']))throw new RuntimeException('invalid media request');
-  $current=$this->list($actor,$b['event']);if($current['version']!==$b['version'])throw new RuntimeException('stale version');
+  $current=$this->list($actor,$b['event']);if($current['version']!==$b['version']||!in_array($current['status'],['draft','scheduled'],true))throw new RuntimeException('stale version');
   if($b['role']==='gallery'&&count(array_filter($current['images'],fn($v)=>$v['role']==='gallery'))>=8)throw new RuntimeException('gallery limit');
   $d=self::derivative($b['image']);$hex=bin2hex(random_bytes(16));$id=substr($hex,0,8).'-'.substr($hex,8,4).'-4'.substr($hex,13,3).'-8'.substr($hex,17,3).'-'.substr($hex,20,12);
   $path=$this->root.DIRECTORY_SEPARATOR.$id.'.jpg';$mask=umask(0077);try{$f=@fopen($path,'xb');}finally{umask($mask);}
