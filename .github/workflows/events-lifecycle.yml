@@ -2,6 +2,11 @@ name: Events lifecycle regression
 on:
   pull_request:
     branches: [main]
+    paths:
+      - 'qa/db-v0.4.1/**'
+      - 'qa/lifecycle-v046/**'
+      - '.github/workflows/events-lifecycle.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
