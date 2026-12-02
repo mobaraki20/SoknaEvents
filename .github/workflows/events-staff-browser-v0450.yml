@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   staff-browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       postgres:
@@ -21,7 +21,7 @@ jobs:
           POSTGRES_DB: sokna_events_qa_ci
         ports:
           - 5432/tcp
-        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
+        options: --health-cmd "pg_isready -U qa -d sokna_events_qa_ci" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -146,7 +146,7 @@ jobs:
           cp 'qa/staff-browser-v0450/public/tokens.css' "$work/public/tokens.css"
           test "$(sha256sum 'qa/staff-browser-v0450/qa/lab_router.php' | cut -d' ' -f1)" = '88e121e9c495ebdda87c621ee0b38f1a17b767a39d71407e866d4026b832af76'
           cp 'qa/staff-browser-v0450/qa/lab_router.php' "$work/qa/lab_router.php"
-          test "$(sha256sum 'qa/staff-browser-v0450/qa/test_staff_browser.py' | cut -d' ' -f1)" = '4cdd5c0b6a7178f2166f390fb45efbbd5755a669d088b90ff1e68b76066625ab'
+          test "$(sha256sum 'qa/staff-browser-v0450/qa/test_staff_browser.py' | cut -d' ' -f1)" = '2625769bb22f430f2b53b9e7352a7ac385f90c6d24ebe52083cebcdff4983de6'
           cp 'qa/staff-browser-v0450/qa/test_staff_browser.py' "$work/qa/test_staff_browser.py"
           cd "$work"
           cat > seed.php <<'PHP'
@@ -169,8 +169,10 @@ jobs:
           q($p,"UPDATE organizations SET active_brand_profile_id=? WHERE id='installation'",[$b]);
           PHP
           php seed.php
+          sudo apt-get update
+          sudo apt-get install -y libzbar0t64
           python3 -m venv "$RUNNER_TEMP/events-browser-venv"
-          "$RUNNER_TEMP/events-browser-venv/bin/pip" install playwright==1.51.0 opencv-python-headless==4.11.0.86 numpy==2.2.6
+          "$RUNNER_TEMP/events-browser-venv/bin/pip" install playwright==1.51.0 opencv-python-headless==4.11.0.86 numpy==2.2.6 pyzbar==0.1.9
           "$RUNNER_TEMP/events-browser-venv/bin/python" -m playwright install --with-deps chromium
           "$RUNNER_TEMP/events-browser-venv/bin/python" qa/test_staff_browser.py
       - name: Upload safe outcomes only

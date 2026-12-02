@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import cv2
 import numpy as np
 from playwright.sync_api import sync_playwright, expect
+from pyzbar.pyzbar import decode, ZBarSymbol
 
 R=pathlib.Path.cwd(); out=pathlib.Path(os.environ['RUNNER_TEMP'])/'staff-browser-evidence';out.mkdir(exist_ok=True)
 checks=[]; errors=[]; evidence={}; complete=False
@@ -20,9 +21,12 @@ def read_png(download,expected_name):
     data=pathlib.Path(download.path()).read_bytes()
     image=cv2.imdecode(np.frombuffer(data,np.uint8),cv2.IMREAD_COLOR)
     check('actual '+expected_name+' PNG download',download.suggested_filename==expected_name and data.startswith(b'\x89PNG\r\n\x1a\n') and image is not None)
-    token=cv2.QRCodeDetector().detectAndDecode(image)[0]
-    check('independent OpenCV decode '+expected_name,bool(re.fullmatch('[a-f0-9]{64}',token)))
-    evidence[expected_name]={'sha256':hashlib.sha256(data).hexdigest(),'width':int(image.shape[1]),'height':int(image.shape[0])}
+    cv_token=cv2.QRCodeDetector().detectAndDecode(image)[0]
+    zbar=decode(cv2.cvtColor(image,cv2.COLOR_BGR2GRAY),symbols=[ZBarSymbol.QRCODE])
+    token=zbar[0].data.decode('ascii') if len(zbar)==1 else ''
+    check('independent ZBar decode '+expected_name,bool(re.fullmatch('[a-f0-9]{64}',token)))
+    check('OpenCV never yields conflicting QR '+expected_name,not cv_token or cv_token==token)
+    evidence[expected_name]={'sha256':hashlib.sha256(data).hexdigest(),'width':int(image.shape[1]),'height':int(image.shape[0]),'opencv_decoded':bool(cv_token),'zbar_decoded':bool(token)}
     return token
 
 def response(page,path,action):
@@ -58,7 +62,7 @@ try:
                 page.fill('#username','qa-staff');page.fill('#password','disposable-staff-only')
                 login=response(page,'/api/login',lambda:page.locator('#login button').click());expect(page.locator('#new')).to_be_enabled();check('real UI login',login['authenticated'] is True and page.input_value('#password')=='')
                 page.click('#new');expect(page.locator('#editor')).to_be_visible()
-                start=(dt.datetime.now(ZoneInfo('Asia/Tehran'))+dt.timedelta(minutes=4)).replace(second=0,microsecond=0);end=start+dt.timedelta(hours=1)
+                start=(dt.datetime.now(ZoneInfo('Asia/Tehran'))+dt.timedelta(minutes=3)).replace(second=0,microsecond=0);end=start+dt.timedelta(hours=1)
                 # Use production date widget and actual form submission, no injected transport.
                 page.evaluate("([s,e])=>{calendar('start-date',s);calendar('end-date',e)}",[start.isoformat(),end.isoformat()])
                 for sel,val in {'title':'رویداد آزمایشی یکپارچه','venue':'سالن آزمایشی','slug':'qa-browser-journey','summary':'صرفاً داده ساختگی','start-time':start.strftime('%H:%M'),'end-time':end.strftime('%H:%M'),'capacity':'۳','price':'۱۰۰۰۰'}.items():page.fill('#'+sel,val)
