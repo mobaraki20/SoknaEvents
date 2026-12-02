@@ -19,7 +19,9 @@ class Client:
    if keep:
     for k,v in hs:
      if k.lower()=='set-cookie':
-      pair=v.split(';',1)[0];name,val=pair.split('=',1);self.cookies[name]=val
+      pair=v.split(';',1)[0];name,val=pair.split('=',1)
+      if 'max-age=0' in v.lower():self.cookies.pop(name,None)
+      else:self.cookies[name]=val
    try:d=json.loads(raw)
    except ValueError:d=None
    return status,d,hs,raw
@@ -62,7 +64,7 @@ try:
     check('reload sees authenticated account',a.session()[1]['authenticated'] is True)
     b.cookies[sk]=saved[sk];check('copied session alone cannot authenticate',b.session()[1]['authenticated'] is False)
     check('logout requires CSRF',a.call('/api/account/logout',{},csrf='bad')[0]==403 and a.session()[1]['authenticated'] is True)
-    check('logout revokes and expires both cookies',a.call('/api/account/logout',{})[1]=={'authenticated':False} and a.cookies[sk]=='' and a.cookies[bk]=='')
+    status,d,h,raw=a.call('/api/account/logout',{});deleted={v.split('=',1)[0] for k,v in h if k.lower()=='set-cookie' and 'max-age=0' in v.lower()};check('logout revokes and expires both cookies',status==200 and d=={'authenticated':False} and {sk,bk}<=deleted and sk not in a.cookies and bk not in a.cookies)
     a.cookies=saved;check('old cookies cannot restore revoked session',a.session()[1]['authenticated'] is False)
     check('wrong host denied',a.call('/api/account/session',extra={'Host':'invalid.example'})[0]==404)
     check('no ticket access route',a.call('/api/account/tickets')[0]==404)
