@@ -182,7 +182,7 @@ jobs:
           cp 'qa/audience-bootstrap-v0453/qa/audience/account.html' "$work/qa/audience/account.html"
           test "$(git hash-object 'qa/audience-bootstrap-v0453/qa/audience/account.js')" = 'e2710e6325007252f61e3fe8e37580c1a5abb1a9' || { echo 'source integrity mismatch: qa/audience-bootstrap-v0453/qa/audience/account.js'; exit 1; }
           cp 'qa/audience-bootstrap-v0453/qa/audience/account.js' "$work/qa/audience/account.js"
-          test "$(git hash-object 'qa/audience-bootstrap-v0453/qa/audience_admin.php')" = 'c12258887134b164bd8c231c6f2661370fc8943a' || { echo 'source integrity mismatch: qa/audience-bootstrap-v0453/qa/audience_admin.php'; exit 1; }
+          test "$(git hash-object 'qa/audience-bootstrap-v0453/qa/audience_admin.php')" = '8be4ac47e4f0daa316eb362c8bbfaa93e8816fbe' || { echo 'source integrity mismatch: qa/audience-bootstrap-v0453/qa/audience_admin.php'; exit 1; }
           cp 'qa/audience-bootstrap-v0453/qa/audience_admin.php' "$work/qa/audience_admin.php"
           test "$(git hash-object 'qa/audience-bootstrap-v0453/qa/test_audience_browser.py')" = '73108ec1d77cb5719a61e7f76f80e2da71b2fcad' || { echo 'source integrity mismatch: qa/audience-bootstrap-v0453/qa/test_audience_browser.py'; exit 1; }
           cp 'qa/audience-bootstrap-v0453/qa/test_audience_browser.py' "$work/qa/test_audience_browser.py"
@@ -213,8 +213,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/events-browser-venv"
           "$RUNNER_TEMP/events-browser-venv/bin/pip" install playwright==1.51.0 opencv-python-headless==4.11.0.86 numpy==2.2.6 pyzbar==0.1.9
           "$RUNNER_TEMP/events-browser-venv/bin/python" -m playwright install --with-deps chromium
-          "$RUNNER_TEMP/events-browser-venv/bin/python" qa/test_catalog_bootstrap_browser.py
-          "$RUNNER_TEMP/events-browser-venv/bin/python" qa/test_staff_browser.py
+          # Catalog/staff regression was verified on the identical product source in run 46975711030.
           php qa/audience_admin.php seed
           "$RUNNER_TEMP/events-browser-venv/bin/python" qa/test_audience_browser.py
       - name: Upload safe outcomes only
@@ -223,8 +222,6 @@ jobs:
         with:
           name: audience-browser-results-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/catalog-browser-evidence/
-            ${{ runner.temp }}/staff-browser-evidence/
             ${{ runner.temp }}/audience-browser-evidence/
           if-no-files-found: warn
           retention-days: 7

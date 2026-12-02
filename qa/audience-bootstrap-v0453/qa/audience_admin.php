@@ -18,7 +18,7 @@ if(isset($actions[$action])){$p->exec($actions[$action]);exit;}
 if($action==='attach-fixture'){
  $id=$argv[2]??'';$tag=$argv[3]??'';if(!preg_match('/^[a-f0-9-]{36}$/D',$id)||!preg_match('/^[a-f0-9]{64}$/D',$tag))throw new RuntimeException('invalid fixture');
  // Only the exact synthetic event, actually confirmed reservation, and existing active ticket can be linked.
- $s=$p->prepare("UPDATE events_core.reservations r SET public_account_lab_id=a.id FROM events_core.public_account_lab a,events_core.events e WHERE r.id=? AND a.phone_tag=? AND a.continuity_tag IS NOT NULL AND a.enabled AND r.public_account_lab_id IS NULL AND e.id=r.event_id AND e.slug='qa-audience-journey' AND r.status='confirmed' AND EXISTS(SELECT 1 FROM events_core.tickets t WHERE t.reservation_id=r.id AND t.status='active')");
+ $s=$p->prepare("UPDATE events_core.reservations r SET public_account_lab_id=a.id FROM events_core.public_account_lab a,events_core.event_public_content e WHERE r.id=? AND a.phone_tag=? AND a.continuity_tag IS NOT NULL AND a.enabled AND r.public_account_lab_id IS NULL AND e.event_id=r.event_id AND e.slug='qa-audience-journey' AND r.status='confirmed' AND EXISTS(SELECT 1 FROM events_core.tickets t WHERE t.reservation_id=r.id AND t.status='active')");
  $s->execute([$id,$tag]);if($s->rowCount()!==1)throw new RuntimeException('fixture ownership not set');exit;
 }
 throw new RuntimeException('unknown fixture operation');
