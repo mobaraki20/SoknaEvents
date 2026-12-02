@@ -20,7 +20,7 @@ jobs:
           set -euo pipefail
           cd qa/sms-http-lab-v0438
           test "$(git hash-object src/SmsContract.php)" = 51143f5ac6054770656de82d292f2f4d79c2ad13
-          test "$(git hash-object src/SmsHttpLab.php)" = 4d3ebf9199b2fe3180fee14b1e49644ef86104e9
+          test "$(git hash-object src/SmsHttpLab.php)" = a48c7aa1c7e0b2c7ae4292cf74ceac9921d0ac3f
           test "$(git hash-object qa/test_sms_http.php)" = 9a49c31dceeb9813f10739f10f795c4503e0d1f4
           test "$(git hash-object qa/test_sms_tls.py)" = 3dc4962416aa70f65fa829fa4b29ec95beb40983
           if ! php -r 'exit(extension_loaded("curl") ? 0 : 1);'; then
