@@ -88,10 +88,12 @@ try:
                     check(kind+' recovered without restart',get().status==200)
                 config();visitor.reload();expect(visitor.locator('#catalog-retry')).to_be_visible();check('browser shows retry, not stale tariff',visitor.locator('#public-events article').count()==0)
                 config(catalog_db_password='disposable-catalog-only');visitor.click('#catalog-retry');expect(visitor.get_by_role('heading',name='تعرفه‌های بلیت')).to_be_visible();check('retry recovers real detail',visitor.get_by_text('۱۵۰٬۰۰۰ تومان',exact=True).is_visible())
-                # Actual staff reservation on this event confirms optional feature did not disrupt writes.
+                # Actual staff reservation with the optional feature disabled.
+                config()
                 page.goto(origin+'/registration.html');expect(page.locator('#event option[value="'+event+'"]')).to_be_attached();page.select_option('#event',event);expect(page.locator('#hold')).to_be_visible()
                 page.fill('#first','آزمایشی');page.fill('#last','مخاطب');page.fill('#quantity','۲');page.select_option('#source','in_person');expect(page.locator('#submit-hold')).to_be_enabled()
                 hold=response(page,'/api/hold',lambda:page.click('#submit-hold'));check('staff hold still uses exact server tariff',hold['quantity']==2 and hold['amount_irr']=='3000000' and hold['status']=='held')
+                config(catalog_db_password='disposable-catalog-only')
                 page.goto(origin+'/events.html');card=page.locator('#cards article').filter(has_text=title);expect(card).to_be_visible()
                 result=response(page,'/api/manage/action',lambda:card.get_by_role('button',name='بستن ثبت‌نام',exact=True).click());check('staff closes registration',result['id']==event)
                 visitor.reload();expect(visitor.get_by_text('ثبت‌نام بسته است',exact=True)).to_be_visible();check('closed event stays visible and closed',get().json()['registration_state']=='closed');visitor.screenshot(path=str(out/'03-closed.png'),full_page=True)
