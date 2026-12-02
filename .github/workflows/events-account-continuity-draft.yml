@@ -9,6 +9,7 @@ on:
       - 'qa/public-catalog-http-v0444/**'
       - 'qa/owner-ticket-detail-v0444/**'
       - 'qa/owner-ticket-material-v0444/**'
+      - 'qa/cumulative-v046/**'
       - '.github/workflows/events-account-continuity-draft.yml'
   pull_request:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - 'qa/public-catalog-http-v0444/**'
       - 'qa/owner-ticket-detail-v0444/**'
       - 'qa/owner-ticket-material-v0444/**'
+      - 'qa/cumulative-v046/**'
       - '.github/workflows/events-account-continuity-draft.yml'
 permissions:
   contents: read
@@ -149,11 +151,29 @@ jobs:
             test "$(git hash-object "$work/qa/test_catalog_http_seed.php")" = fc9c08ea9834d420b8a67556a50651ecad597166
             cp qa/public-catalog-http-v0444/test_catalog_http.py "$work/qa/"
             test "$(git hash-object "$work/qa/test_catalog_http.py")" = ec74f0e7fb871fe831fce41ed5b73b718389a546
+            # Prove the fixture SQL is identical to the cumulative archive before applying it.
+            test "$(cd "$work" && LC_ALL=C sha256sum migrations/*.sql qa/0*.sql candidate/catalog_read_lab.sql | sha256sum | cut -d\  -f1)" = b83887397a1d0bdcafbd3a5a97f1315b52a296ec6a576305d5245941bf20907e
             php "$work/qa/test_catalog_http_seed.php" || status=1
             if [ "$status" = 0 ]; then
               python3 "$work/qa/test_catalog_http.py" || status=1
             fi
-            expected=catalog-http-seed-results.json:9,catalog-http-pdo-results.json:24
+            # Keep historical seed unchanged; test the exact cumulative runtime after the seed.
+            cp qa/cumulative-v046/Web.php "$work/src/"
+            test "$(git hash-object "$work/src/Web.php")" = c8dd31ccbdc5359ea574822af59805cc56ec4509
+            cp qa/cumulative-v046/Runtime.php "$work/src/"
+            test "$(git hash-object "$work/src/Runtime.php")" = 6aa485f30facd67b4c5cd87bb1b53861ca943cc3
+            cp qa/cumulative-v046/EventManagement.php "$work/src/"
+            test "$(git hash-object "$work/src/EventManagement.php")" = bb238d6fe73f83bfb03957857765e8b566db57e1
+            cp qa/cumulative-v046/CatalogLab.php "$work/src/"
+            test "$(git hash-object "$work/src/CatalogLab.php")" = fffb041129eb6de354e6fdb8ad831d8d03025236
+            cp qa/cumulative-v046/catalog_web_pdo_fixture.php "$work/qa/"
+            test "$(git hash-object "$work/qa/catalog_web_pdo_fixture.php")" = a0690f6a3a12aa643fe3de397934ca78aff7e5bc
+            cp qa/cumulative-v046/test_catalog_web_pdo.py "$work/qa/"
+            test "$(git hash-object "$work/qa/test_catalog_web_pdo.py")" = 5d8ba54b5684debd9a95225599bdd3aac80acff8
+            if [ "$status" = 0 ]; then
+              python3 "$work/qa/test_catalog_web_pdo.py" || status=1
+            fi
+            expected=catalog-http-seed-results.json:9,catalog-http-pdo-results.json:24,catalog-web-pdo-results.json:28
           elif [ "${{ matrix.suite }}" = owner-detail ]; then
             cp qa/account-continuity-draft-v0444/024_account_continuity_lab.sql "$work/candidate/"
             test "$(git hash-object "$work/candidate/024_account_continuity_lab.sql")" = 3e0543784bd2185ecf9ee1082a06718053141229
