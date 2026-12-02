@@ -1,10 +1,11 @@
-name: Events isolated account continuity and read-only catalog qualification
+name: Events isolated account continuity and read-only catalog and HTTP qualification
 on:
   pull_request:
     branches: [main]
     paths:
       - 'qa/account-continuity-draft-v0444/**'
       - 'qa/public-catalog-lab-v0444/**'
+      - 'qa/public-catalog-http-v0444/**'
       - '.github/workflows/events-account-continuity-draft.yml'
 permissions:
   contents: read
@@ -13,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [continuity, catalog]
+        suite: [continuity, catalog, catalog-http]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -112,7 +113,7 @@ jobs:
             php "$work/qa/test_continuity_local.php" > "$work/qa/continuity-local-results.json" || status=1
             php "$work/qa/test_continuity_pdo.php" || status=1
             expected=continuity-pdo-results.json:14,continuity-local-results.json:9
-          else
+          elif [ "${{ matrix.suite }}" = catalog ]; then
             cp qa/public-catalog-lab-v0444/catalog_read_lab.sql "$work/candidate/"
             test "$(git hash-object "$work/candidate/catalog_read_lab.sql")" = c6d4daedf8f39c6ccac124c07db5f42b14bab016
             cp qa/public-catalog-lab-v0444/CatalogLab.php "$work/src/"
@@ -124,6 +125,22 @@ jobs:
             php "$work/src/test_catalog_local.php" > "$work/qa/catalog-local-results.json" || status=1
             php "$work/qa/test_catalog_pdo.php" || status=1
             expected=catalog-pdo-results.json:31,catalog-local-results.json:14
+          else
+            cp qa/public-catalog-lab-v0444/catalog_read_lab.sql "$work/candidate/"
+            test "$(git hash-object "$work/candidate/catalog_read_lab.sql")" = c6d4daedf8f39c6ccac124c07db5f42b14bab016
+            cp qa/public-catalog-lab-v0444/CatalogLab.php "$work/src/"
+            test "$(git hash-object "$work/src/CatalogLab.php")" = 45ed5df019265a3807e52c10ce4919fe9a83df03
+            cp qa/public-catalog-http-v0444/catalog_http.php "$work/public/"
+            test "$(git hash-object "$work/public/catalog_http.php")" = d39f3254dcade81e42dabf8502f5a80e222e92c2
+            cp qa/public-catalog-http-v0444/test_catalog_http_seed.php "$work/qa/"
+            test "$(git hash-object "$work/qa/test_catalog_http_seed.php")" = fc9c08ea9834d420b8a67556a50651ecad597166
+            cp qa/public-catalog-http-v0444/test_catalog_http.py "$work/qa/"
+            test "$(git hash-object "$work/qa/test_catalog_http.py")" = ec74f0e7fb871fe831fce41ed5b73b718389a546
+            php "$work/qa/test_catalog_http_seed.php" || status=1
+            if [ "$status" = 0 ]; then
+              python3 "$work/qa/test_catalog_http.py" || status=1
+            fi
+            expected=catalog-http-seed-results.json:9,catalog-http-pdo-results.json:24
           fi
           cp "$work/qa/"*-results.json "$RUNNER_TEMP/public-hold-evidence/"
           python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1]);pairs=[x.split(":") for x in sys.argv[2].split(",")]+[("pdo-results.json",14),("registration-pdo-results.json",13)];[(lambda d,n: (d["all_pass"] is True and len(d["checks"])==int(n) and all(x["passed"] is True for x in d["checks"])) or sys.exit(1))(json.loads((p/f).read_text()),n) for f,n in pairs]' "$RUNNER_TEMP/public-hold-evidence" "$expected"
