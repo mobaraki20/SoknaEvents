@@ -144,8 +144,8 @@ jobs:
           cp 'qa/staff-browser-v0450/public/ticket-delivery.js' "$work/public/ticket-delivery.js"
           test "$(sha256sum 'qa/staff-browser-v0450/public/tokens.css' | cut -d' ' -f1)" = '541a6d6ea7f8293ea9eedd5e0278ebf458de7c62d14808fea5911c35381c2998' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/tokens.css'; exit 1; }
           cp 'qa/staff-browser-v0450/public/tokens.css' "$work/public/tokens.css"
-          test "$(git hash-object 'qa/audience-bootstrap-v0453/qa/lab_router.php')" = 'f7c2eb077f9b4865162056d593b983b17c60c0ae' || { echo 'source integrity mismatch: qa/audience-bootstrap-v0453/qa/lab_router.php'; exit 1; }
-          cp 'qa/audience-bootstrap-v0453/qa/lab_router.php' "$work/qa/lab_router.php"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/lab_router-v0457.php')" = '607fcd495f69650552aab851572a81d1877d76eb' || { echo 'source integrity mismatch: qa/owner-material-v0456/qa/lab_router-v0457.php'; exit 1; }
+          cp 'qa/owner-material-v0456/qa/lab_router-v0457.php' "$work/qa/lab_router.php"
           test "$(sha256sum 'qa/cumulative-v046/CatalogLab.php' | cut -d' ' -f1)" = '952047e07e0224fe8d89f7745635d2ac26cca7df824b795bdd1b55ab2fe8f9b0' || { echo 'source integrity mismatch: qa/cumulative-v046/CatalogLab.php'; exit 1; }
           cp 'qa/cumulative-v046/CatalogLab.php' "$work/src/CatalogLab.php"
           test "$(sha256sum 'qa/public-catalog-lab-v0444/catalog_read_lab.sql' | cut -d' ' -f1)" = '837e4d79ed2b087a9e7ba5cf932b1afabc6a6ba944bcdcaeafd5b7df3f076fcc' || { echo 'source integrity mismatch: qa/public-catalog-lab-v0444/catalog_read_lab.sql'; exit 1; }
@@ -190,8 +190,8 @@ jobs:
           cp 'qa/owner-ticket-material-v0444/OwnerTicketMaterialLab.php' "$work/src/OwnerTicketMaterialLab.php"
           test "$(git hash-object 'qa/owner-ticket-material-v0444/owner_ticket_material_lab.sql')" = '86bdcec1c017f8bc9bf35927cf24ff1b6121fdb3' || { echo 'source integrity mismatch: qa/owner-ticket-material-v0444/owner_ticket_material_lab.sql'; exit 1; }
           cp 'qa/owner-ticket-material-v0444/owner_ticket_material_lab.sql' "$work/candidate/owner_ticket_material_lab.sql"
-          test "$(git hash-object 'qa/owner-material-v0456/qa/test_owner_material_browser.py')" = '2ab4417e0121c638e212e242546e62fd0a475dfc' || { echo 'source integrity mismatch: qa/owner-material-v0456/qa/test_owner_material_browser.py'; exit 1; }
-          cp 'qa/owner-material-v0456/qa/test_owner_material_browser.py' "$work/qa/test_owner_material_browser.py"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/test_owner_navigation_browser.py')" = 'd7e4cc5b9491eb96fbeca4aa8c6e688e50256c94' || { echo 'source integrity mismatch: qa/owner-material-v0456/qa/test_owner_navigation_browser.py'; exit 1; }
+          cp 'qa/owner-material-v0456/qa/test_owner_navigation_browser.py' "$work/qa/test_owner_navigation_browser.py"
           cd "$work"
           cat > seed.php <<'PHP'
           <?php
@@ -221,7 +221,7 @@ jobs:
           "$RUNNER_TEMP/events-browser-venv/bin/python" -m playwright install --with-deps chromium
           # Catalog/staff regression was verified on the identical product source in run 46975711030.
           php qa/audience_admin.php seed
-          timeout --signal=TERM --kill-after=10s 420s "$RUNNER_TEMP/events-browser-venv/bin/python" -u qa/test_owner_material_browser.py
+          timeout --signal=TERM --kill-after=10s 420s "$RUNNER_TEMP/events-browser-venv/bin/python" -u qa/test_owner_navigation_browser.py
       - name: Upload safe outcomes only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
