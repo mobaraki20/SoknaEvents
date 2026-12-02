@@ -9,7 +9,7 @@ def check(name,ok):
 dsn=os.environ.get('SOKNA_PDO_DSN','')
 assert os.getenv('SOKNA_DISPOSABLE_DB')=='YES' and re.fullmatch(r'pgsql:host=127\.0\.0\.1;port=[0-9]+;dbname=sokna_events_qa_[a-z0-9_]+',dsn)
 try:
-    subprocess.run(['php',str(R/'qa/seed.php')],check=True)
+    assert os.getenv('SOKNA_PRESEEDED')=='YES'
     with tempfile.TemporaryDirectory() as td:
         d=pathlib.Path(td)
         for folder in ('sessions','media'):(d/folder).mkdir(mode=0o700)
