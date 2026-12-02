@@ -1,4 +1,4 @@
-name: Events isolated account continuity and read-only catalog, HTTP and owner detail qualification
+name: Events isolated account continuity and read-only catalog, HTTP owner detail and material qualification
 on:
   pull_request:
     branches: [main]
@@ -7,6 +7,7 @@ on:
       - 'qa/public-catalog-lab-v0444/**'
       - 'qa/public-catalog-http-v0444/**'
       - 'qa/owner-ticket-detail-v0444/**'
+      - 'qa/owner-ticket-material-v0444/**'
       - '.github/workflows/events-account-continuity-draft.yml'
 permissions:
   contents: read
@@ -15,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [continuity, catalog, catalog-http, owner-detail]
+        suite: [continuity, catalog, catalog-http, owner-detail, owner-material]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -142,7 +143,7 @@ jobs:
               python3 "$work/qa/test_catalog_http.py" || status=1
             fi
             expected=catalog-http-seed-results.json:9,catalog-http-pdo-results.json:24
-          else
+          elif [ "${{ matrix.suite }}" = owner-detail ]; then
             cp qa/account-continuity-draft-v0444/024_account_continuity_lab.sql "$work/candidate/"
             test "$(git hash-object "$work/candidate/024_account_continuity_lab.sql")" = 3e0543784bd2185ecf9ee1082a06718053141229
             cp qa/account-continuity-draft-v0444/ContinuityLab.php "$work/src/"
@@ -158,6 +159,26 @@ jobs:
             php "$work/qa/test_owner_ticket_detail_local.php" > "$work/qa/owner-ticket-detail-local-results.json" || status=1
             php "$work/qa/test_owner_ticket_detail_pdo.php" || status=1
             expected=owner-ticket-detail-pdo-results.json:21,owner-ticket-detail-local-results.json:9
+          else
+            cp qa/account-continuity-draft-v0444/024_account_continuity_lab.sql "$work/candidate/"
+            test "$(git hash-object "$work/candidate/024_account_continuity_lab.sql")" = 3e0543784bd2185ecf9ee1082a06718053141229
+            cp qa/account-continuity-draft-v0444/ContinuityLab.php "$work/src/"
+            test "$(git hash-object "$work/src/ContinuityLab.php")" = 804672f03129f1646e184d70135b23446ae11f10
+            cp qa/owner-ticket-detail-v0444/OwnerTicketDetailLab.php "$work/src/"
+            test "$(git hash-object "$work/src/OwnerTicketDetailLab.php")" = 0a248eda78cff64d2ecf7f2aa0da357be76efd22
+            cp qa/owner-ticket-material-v0444/owner_ticket_material_lab.sql "$work/candidate/"
+            test "$(git hash-object "$work/candidate/owner_ticket_material_lab.sql")" = 86bdcec1c017f8bc9bf35927cf24ff1b6121fdb3
+            cp qa/owner-ticket-material-v0444/TicketDelivery.php "$work/src/"
+            test "$(git hash-object "$work/src/TicketDelivery.php")" = 95761904a42fdb5ffa58d16a9726a7583ded02d8
+            cp qa/owner-ticket-material-v0444/OwnerTicketMaterialLab.php "$work/src/"
+            test "$(git hash-object "$work/src/OwnerTicketMaterialLab.php")" = 32af72011b4aa33ad3d69c4cbf20b8cf1fa6a4ce
+            cp qa/owner-ticket-material-v0444/test_owner_material_pdo.php "$work/qa/"
+            test "$(git hash-object "$work/qa/test_owner_material_pdo.php")" = f72f2b79858c6f4d46aa8f661e8112553607cf64
+            cp qa/owner-ticket-material-v0444/test_owner_material_local.php "$work/qa/"
+            test "$(git hash-object "$work/qa/test_owner_material_local.php")" = c81ee7c1c6576e32975baf249dae33763d96303c
+            php "$work/qa/test_owner_material_local.php" > "$work/qa/owner-material-local-results.json" || status=1
+            php "$work/qa/test_owner_material_pdo.php" || status=1
+            expected=owner-material-pdo-results.json:22,owner-material-local-results.json:10
           fi
           cp "$work/qa/"*-results.json "$RUNNER_TEMP/public-hold-evidence/"
           python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1]);pairs=[x.split(":") for x in sys.argv[2].split(",")]+[("pdo-results.json",14),("registration-pdo-results.json",13)];[(lambda d,n: (d["all_pass"] is True and len(d["checks"])==int(n) and all(x["passed"] is True for x in d["checks"])) or sys.exit(1))(json.loads((p/f).read_text()),n) for f,n in pairs]' "$RUNNER_TEMP/public-hold-evidence" "$expected"
