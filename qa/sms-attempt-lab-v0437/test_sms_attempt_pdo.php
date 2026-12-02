@@ -58,6 +58,6 @@ try{
  reject_sms('disabled actor cannot read report','42501',fn()=>$report());
  reject_sms('disabled actor cannot replay claim','42501',fn()=>$claim($id1));
 }finally{
- file_put_contents(__DIR__.'/sms-attempt-pdo-results.json',json_encode(['scope'=>'disposable PostgreSQL 001-019 lab only; trusted fake receipt input; no real messages, no transport, no HTTP or OTP','checks'=>$checks,'all_pass'=>count($checks)===38&&!in_array(false,array_column($checks,'passed'),true)],JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR));
- if(count($checks)!==38||in_array(false,array_column($checks,'passed'),true))exit(1);
+ file_put_contents(__DIR__.'/sms-attempt-pdo-results.json',json_encode(['scope'=>'disposable PostgreSQL 001-019 lab only; trusted fake receipt input; no real messages, no transport, no HTTP or OTP','checks'=>$checks,'all_pass'=>count($checks)===39&&!in_array(false,array_column($checks,'passed'),true)],JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR));
+ if(count($checks)!==39||in_array(false,array_column($checks,'passed'),true))exit(1);
 }
