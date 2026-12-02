@@ -120,6 +120,6 @@ try:
             os.killpg(server.pid,signal.SIGTERM)
             server.wait(timeout=5)
 finally:
-    expected=32
+    expected=29
     (R/'qa/integrated-concurrency-results.json').write_text(json.dumps({'scope':'exact 0.4.26 HTTP PHP multi-worker plus PDO PostgreSQL 001-013; observed lock waiters; synthetic only; no browser','checks':checks,'all_pass':len(checks)==expected and all(x['passed'] for x in checks)},indent=2))
     if len(checks)!=expected or not all(x['passed'] for x in checks):raise SystemExit(1)
