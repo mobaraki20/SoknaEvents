@@ -1,7 +1,18 @@
-name: Events isolated account continuity and read-only catalog, HTTP owner detail and material qualification
+name: Events public account and ticket QA
 on:
+  # Only the approved QA branch; no production push or deployment trigger.
+  push:
+    branches: [qa/postgres-candidate-v041]
+    paths:
+      - 'qa/account-continuity-draft-v0444/**'
+      - 'qa/public-catalog-lab-v0444/**'
+      - 'qa/public-catalog-http-v0444/**'
+      - 'qa/owner-ticket-detail-v0444/**'
+      - 'qa/owner-ticket-material-v0444/**'
+      - '.github/workflows/events-account-continuity-draft.yml'
   pull_request:
     branches: [main]
+    types: [opened, reopened]
     paths:
       - 'qa/account-continuity-draft-v0444/**'
       - 'qa/public-catalog-lab-v0444/**'
