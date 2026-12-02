@@ -79,7 +79,7 @@ jobs:
           test "$(git hash-object "$work/qa/account_seed.php")" = e6003628cff3b9fdafb24fc487700bbc23454aee
           test "$(git hash-object "$work/qa/test_account_pdo.php")" = d1784c5d67930dbc1ef52ccb2f72f730b549f413
           test "$(git hash-object "$work/public/index.php")" = c96ec5ad42008e65b2dcad45c50f9afb355a0e72
-          test "$(git hash-object "$work/qa/test_account_http.py")" = 943dbda030ec66ab75c35510f6715799e3e07c83
+          test "$(git hash-object "$work/qa/test_account_http.py")" = 2cd2e1b9f7679b43b9c87870e73f9280889b607b
           status=0
           php "$work/qa/test_account_pdo.php" || status=1
           if [ "$status" = 0 ]; then python3 "$work/qa/test_account_http.py" || status=1; fi
