@@ -69,11 +69,11 @@ jobs:
           test "$(git hash-object "$work/qa/017_automatic_offers.sql")" = 0fbf01b82c9ca414483521249b16be78a6af6aac
           test "$(git hash-object "$work/qa/018_discount_codes.sql")" = 994bee49c2a40b2104d659de4effefbcae98bea8
           test "$(git hash-object "$work/qa/019_ticket_sms_attempt_lab.sql")" = 5bf0336b4dffe76abd1841dd935f6c49c3d97a30
-          test "$(git hash-object "$work/qa/test_sms_attempt_pdo.php")" = 64f35527978f3e0662a59cd0d34e6d706f60a23a
+          test "$(git hash-object "$work/qa/test_sms_attempt_pdo.php")" = 3857833acf51955549db60c9d93f1a9af3a019af
           status=0
           php "$work/qa/test_sms_attempt_pdo.php" || status=1
           cp "$work/qa/"*-results.json "$RUNNER_TEMP/sms-attempt-evidence/"
-          python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1]);[(lambda d,n: (d["all_pass"] is True and len(d["checks"])==n and all(x["passed"] is True for x in d["checks"])) or sys.exit(1))(json.loads((p/f).read_text()),n) for f,n in [("pdo-results.json",14),("registration-pdo-results.json",13),("sms-attempt-pdo-results.json",38)]]' "$RUNNER_TEMP/sms-attempt-evidence"
+          python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1]);[(lambda d,n: (d["all_pass"] is True and len(d["checks"])==n and all(x["passed"] is True for x in d["checks"])) or sys.exit(1))(json.loads((p/f).read_text()),n) for f,n in [("pdo-results.json",14),("registration-pdo-results.json",13),("sms-attempt-pdo-results.json",39)]]' "$RUNNER_TEMP/sms-attempt-evidence"
           exit "$status"
       - name: Publish only check outcomes
         if: always()
