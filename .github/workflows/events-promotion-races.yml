@@ -70,7 +70,7 @@ jobs:
           cp qa/promotion-races-v0434/{seed.php,lock_gate.php,test_promotion_races.py} "$work/qa/"
           test "$(git hash-object "$work/qa/seed.php")" = ebcd908a3017f5899989ee831dd4e5d20d361219
           test "$(git hash-object "$work/qa/lock_gate.php")" = 14d1d0be6fc69eec635c6b5fa82a85afa757a64d
-          test "$(git hash-object "$work/qa/test_promotion_races.py")" = f646e684e8c5dbae3fa4e185ca214215e4cf7363
+          test "$(git hash-object "$work/qa/test_promotion_races.py")" = eee63e255483106bf7dcfe789bacba6001d43278
           mkdir -p "$work/seed/"{src,migrations,qa}
           cp -a "$work/src/." "$work/seed/src/"
           cp -a "$work/migrations/." "$work/seed/migrations/"
