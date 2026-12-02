@@ -99,7 +99,7 @@ try:
                 check(label+' idempotent winning replay',request(route,req,client)==res)
                 v=report(e)
                 check(label+' no oversell and no premature receipt',v['held_people']==qty and v['available']==cap-qty and v['finance']['net_irr']=='0')
-                check(label+' exact payment or zero confirmation',client.req('/api/confirm',dict(event=e,reservation=rid,amount_irr=amount,method='none' if amount=='0' else 'cash',reference=None,key=f'confirm-{i}'))[0]==200)
+                check(label+' exact payment or zero confirmation',client.req('/api/confirm',dict(event=e,reservation=rid,amount_irr=amount,method='none' if amount=='0' else 'cash',reference=None,key=f'promotion-race-confirm-{i}'))[0]==200)
                 c,ticket,h=client.req('/api/ticket/retrieve',dict(event=e,reservation=rid))
                 check(label+' ticket material valid',c==200 and 'no-store' in h['Cache-Control'] and re.fullmatch('[a-f0-9]{64}',ticket['token']) is not None)
                 v=report(e);f=v['finance'];gross=100000*qty
