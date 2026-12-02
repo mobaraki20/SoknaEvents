@@ -13,7 +13,7 @@ on:
       - '.github/workflows/events-account-continuity-draft.yml'
   pull_request:
     branches: [main]
-    types: [opened, reopened]
+    types: [opened, reopened, synchronize]
     paths:
       - 'qa/account-continuity-draft-v0444/**'
       - 'qa/public-catalog-lab-v0444/**'
