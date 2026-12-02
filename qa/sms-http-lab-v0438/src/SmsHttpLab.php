@@ -93,7 +93,7 @@ final class SmsHttpLab {
                 else $opts[CURLOPT_HTTPGET]=true;
                 if(!curl_setopt_array($ch,$opts)||curl_exec($ch)===false||$oversize)throw new RuntimeException('sms transport result unknown');
                 return ['http'=>(int)curl_getinfo($ch,CURLINFO_RESPONSE_CODE),'body'=>$body];
-            } finally {try {if($ch instanceof \CurlHandle)curl_close($ch);}finally{restore_error_handler();}}
+            } finally {try {unset($ch);}finally{restore_error_handler();}}
         });
     }
 }
