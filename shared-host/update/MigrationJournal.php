@@ -39,7 +39,7 @@ final class MigrationJournal {
   return hash('sha256',json_encode($d,JSON_THROW_ON_ERROR));
  }
  private static function digest(mixed $v):bool{return is_string($v)&&preg_match('/^[a-f0-9]{64}$/D',$v)===1;}
- private function plan(string $raw,string $sig,string $from,string $to):array{
+ public function validatePlan(string $raw,string $sig,string $from,string $to):array{
   if(strlen($raw)>65536||strlen($sig)!==64)throw new RuntimeException('migration signature');
   $key=$this->root.'/release-trust.pub';if(!is_file($key)||is_link($key)||filesize($key)>256)throw new RuntimeException('migration trust');
   $pk=base64_decode(trim(file_get_contents($key)),true);if(!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,$raw,$pk))throw new RuntimeException('migration signature');
@@ -49,28 +49,28 @@ final class MigrationJournal {
   foreach($m['steps'] as $step){
    if(!is_array($step)||!self::digest($step['before']??null)||!self::digest($step['after']??null)||$step['before']===$step['after']||($prior!==null&&$prior!==$step['before'])||!is_string($step['sql']??null)||strlen($step['sql'])>8192)throw new RuntimeException('migration step');
    // Narrow initial gate: factory-approved additive DDL only. Not a general SQL sanitizer.
-   if(!preg_match('/^ALTER TABLE [a-z_][a-z0-9_]* ADD COLUMN [a-z_][a-z0-9_]* [A-Z][A-Z0-9(), ]*(?: NULL| NOT NULL)$/D',$step['sql'])||str_contains($step['sql'],';'))throw new RuntimeException('unsupported DDL');
+   if(!preg_match('/^ALTER TABLE [a-z_][a-z0-9_]* ADD COLUMN [a-z_][a-z0-9_]* (?:INT|BIGINT|VARCHAR\([1-9][0-9]{0,2}\)) NULL$/D',$step['sql'])||str_contains($step['sql'],';'))throw new RuntimeException('unsupported DDL');
    $prior=$step['after'];
   }
   return $m;
  }
  /** Caller holds the exclusive fixed runtime lock, and the archive was previously verified.
   * The journal persists before any database mutation. No automatic ambiguous retry. */
- public function start(PDO $p,string $raw,string $sig,string $from,string $to,array $receipt):array{
+ public function start(PDO $p,string $raw,string $sig,string $from,string $to,array $receipt,array $context=[]):array{
   if($this->state()!==null)throw new RuntimeException('migration already recorded');
-  $m=$this->plan($raw,$sig,$from,$to);
+  $m=$this->validatePlan($raw,$sig,$from,$to);
   if(self::fingerprint($p)!==$m['steps'][0]['before'])throw new RuntimeException('schema drift');
   $name=$receipt['name']??'';$hash=$receipt['sha256']??null;
   if(!is_string($name)||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$name)||!self::digest($hash)||($receipt['verified']??null)!==true)throw new RuntimeException('recovery point');
   $path=$this->root.'/backups/'.$name;
   if(!is_file($path)||is_link($path)||!is_file($path.'.json')||is_link($path.'.json')||hash_file('sha256',$path)!==$hash||json_decode(file_get_contents($path.'.json'),true,16,JSON_THROW_ON_ERROR)!==$receipt)throw new RuntimeException('recovery point');
-  $s=['phase'=>'checkpoint','next'=>0,'plan'=>hash('sha256',$raw),'from'=>$from,'to'=>$to,'fingerprint'=>$m['steps'][0]['before'],'recovery'=>['name'=>$name,'sha256'=>$hash]];
+  $s=['phase'=>'checkpoint','next'=>0,'plan'=>hash('sha256',$raw),'from'=>$from,'to'=>$to,'fingerprint'=>$m['steps'][0]['before'],'recovery'=>['name'=>$name,'sha256'=>$hash],'context'=>$context];
   $this->save($s);return $s;
  }
  public function step(PDO $p,string $raw,string $sig):array{
   $s=$this->state();if(!$s||$s['phase']!=='checkpoint')throw new RuntimeException('migration requires reconciliation');
   if(hash('sha256',$raw)!==$s['plan'])throw new RuntimeException('migration plan changed');
-  $m=$this->plan($raw,$sig,$s['from'],$s['to']);$i=$s['next'];$step=$m['steps'][$i]??null;
+  $m=$this->validatePlan($raw,$sig,$s['from'],$s['to']);$i=$s['next'];$step=$m['steps'][$i]??null;
   if(!$step||self::fingerprint($p)!==$s['fingerprint']||$s['fingerprint']!==$step['before'])throw new RuntimeException('schema drift');
   $recovery=$s['recovery'];$path=$this->root.'/backups/'.$recovery['name'];
   if(!is_file($path)||is_link($path)||hash_file('sha256',$path)!==$recovery['sha256'])throw new RuntimeException('recovery point');
@@ -81,5 +81,14 @@ final class MigrationJournal {
   if(self::fingerprint($p)!==$step['after'])throw new RuntimeException('unexpected schema after DDL');
   $s['fingerprint']=$step['after'];$s['next']=$i+1;$s['phase']=$s['next']===count($m['steps'])?'schema_complete':'checkpoint';$this->save($s);
   return $s;
+ }
+
+ /** Publication closes only after the actual database matches the final signed fingerprint.
+  * Caller has already committed the new config and pointer; journal remains the final gate. */
+ public function close(PDO $p,array $expected):void{
+  $s=$this->state();
+  if(!$s||$s!==$expected||$s['phase']!=='schema_complete'||self::fingerprint($p)!==$s['fingerprint'])throw new RuntimeException('migration publication contract');
+  $dest=$this->root.'/migration-history-'.$s['plan'].'.json';
+  if(file_exists($dest)||is_link($dest)||!rename($this->path(),$dest))throw new RuntimeException('migration history');
  }
 }

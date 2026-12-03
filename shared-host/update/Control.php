@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace SoknaEvents\Update;
 use RuntimeException;use Throwable;
 require_once __DIR__.'/Slots.php';
+require_once __DIR__.'/MigrationControl.php';
 /** Independent control; no application classes loaded for status or rollback. */
 final class Control {
  private Slots $slots;
@@ -31,7 +32,8 @@ final class Control {
  public function status():array{
   $s=$this->slots->state();$healthy=false;
   try{$this->slots->verifySlot($s['current'],$s['schema']);$healthy=true;}catch(Throwable){}
-  return ['phase'=>$s['phase'],'current'=>$s['current'],'previous'=>$s['previous'],'candidate'=>$s['candidate'],'current_files_verified'=>$healthy,'recovery_recorded'=>$s['recovery']!==null];
+  $j=(new MigrationJournal($this->root))->state();
+  return ['migration_phase'=>$j['phase']??null,'migration_next'=>$j['next']??null,'phase'=>$j?'migration_pending':$s['phase'],'current'=>$s['current'],'previous'=>$s['previous'],'candidate'=>$s['candidate'],'current_files_verified'=>$healthy,'recovery_recorded'=>$s['recovery']!==null||$j!==null];
  }
  public function execute(string $action,?string $archive=null):array{
   $lock=Slots::runtimeLock($this->root,true);
@@ -39,12 +41,19 @@ final class Control {
    if($action==='status')return $this->status();
    if($action==='rollback'){$this->slots->rollback();return $this->status();}
    $cfg=$this->privateJson('config.json');$s=$this->slots->state();
+   $migration=new MigrationControl($this->root);$j=(new MigrationJournal($this->root))->state();
+   if($j!==null){
+    if($action==='migrate'){$migration->advance($cfg);return $this->status();}
+    if($action==='probe'){$migration->publish($cfg);return $this->status();}
+    throw new RuntimeException('database recovery required');
+   }
    if(($cfg['schema']??null)!==$s['schema'])throw new RuntimeException('schema contract');
    if($action==='stage'){
     if($archive===null)throw new RuntimeException('archive required');$this->slots->activeCore();$this->slots->stage($archive);return $this->status();
    }
    if($action==='prepare'){
     if($s['phase']!=='staged')throw new RuntimeException('not staged');
+    $m=$this->slots->candidateManifest($s['candidate']);if($m['mode']==='migration'){$migration->prepare($cfg,$m);return $this->status();}
     $dir=$this->slots->activeCore();
     require_once $dir.'/TransactionCore.php';require_once $dir.'/Installer.php';require_once $dir.'/BackupWorker.php';
     $p=\SoknaEvents\Install\Installer::connect($cfg['db']);

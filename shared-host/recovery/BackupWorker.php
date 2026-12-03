@@ -35,16 +35,16 @@ final class BackupWorker {
   return $d;
  }
  /** Verifies the actual current encrypted bytes, not just the sidecar. */
- private static function lastAutomatic(string $root,array $vault,array $rows):?array{
-  foreach($rows as $r)if($r['kind']==='automatic'&&($r['vault_id']??null)===$vault['id']&&hash_equals($r['sha256'],hash_file('sha256',$root.'/backups/'.$r['name'])))return $r;
+ private static function lastAutomatic(string $root,array $vault,array $rows,?string $schema=null):?array{
+  foreach($rows as $r)if($r['kind']==='automatic'&&($schema===null||($r['schema']??null)===$schema)&&($r['vault_id']??null)===$vault['id']&&hash_equals($r['sha256'],hash_file('sha256',$root.'/backups/'.$r['name'])))return $r;
   return null;
  }
  public static function status(string $root):array{
   $rows=self::inventory($root);$last=$rows[0]['created_at']??null;$worker=self::read($root.'/backup-worker.json');
   $s=BackupPolicy::status(time(),$last,$worker['last_run_at']??null,$worker['status']??'unknown',null);
   // Sidecar indicates prior verified creation, not a fresh full revalidation.
-  $available=false;
-  try{$vault=self::vault($root,false);foreach($rows as $r)if($r['kind']==='automatic'&&($r['vault_id']??null)===$vault['id']){$available=true;break;}}catch(RuntimeException){}
+  $available=false;$schema=self::read($root.'/config.json')['schema']??null;
+  try{$vault=self::vault($root,false);foreach($rows as $r)if($r['kind']==='automatic'&&($r['schema']??null)===$schema&&($r['vault_id']??null)===$vault['id']){$available=true;break;}}catch(RuntimeException){}
   if(!$available)$s['worker_active']=false;
   return $s+['worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>$available];
  }
@@ -76,7 +76,7 @@ final class BackupWorker {
    try{$lock=$ownedRuntimeLock??Maintenance::lock($root,true);}catch(RuntimeException){self::heartbeat($root,'busy');return 'busy';}
    $i=new Installer($root);if(!$i->installed())throw new RuntimeException('not installed');$cfg=$i->readPrivate('config.json');
    if($cfg['release']!==Installer::RELEASE)throw new RuntimeException('release mismatch');
-   $vault=self::vault($root,true);$latest=self::lastAutomatic($root,$vault,self::inventory($root));
+   $vault=self::vault($root,true);$latest=self::lastAutomatic($root,$vault,self::inventory($root),$cfg['schema']);
    if($latest&&time()-$latest['created_at']<BackupPolicy::INTERVAL){self::heartbeat($root,'not_due');return 'not_due';}
    $p=Installer::connect($cfg['db']);Maintenance::capture($p,$root,$cfg,$vault['password'],'automatic',$vault['id']);
    self::prune($root,$vault);self::heartbeat($root,'completed');return 'completed';
@@ -87,12 +87,12 @@ final class BackupWorker {
   * Caller owns exclusive runtime lock and must reauthenticate manager. */
  public static function exportAutomatic(string $root,array $cfg,string $password):array{
   maintenance_secure_backup_validate_passphrase($password);$vault=self::vault($root,false);
-  $r=self::lastAutomatic($root,$vault,self::inventory($root));if(!$r)throw new RuntimeException('automatic backup unavailable');
+  $r=self::lastAutomatic($root,$vault,self::inventory($root),$cfg['schema']);if(!$r)throw new RuntimeException('automatic backup unavailable');
   $work=Maintenance::workspace($root.'/backups');
   try{
    $plain=$work.'/payload.zip';$export=$work.'/export.skb';$verify=$work.'/verify.zip';
    maintenance_secure_backup_decrypt_file($root.'/backups/'.$r['name'],$plain,$vault['password']);
-   $schema=file_get_contents($root.'/core/schema.sql');if(hash('sha256',$schema)!==$cfg['schema'])throw new RuntimeException('schema mismatch');
+   $schema=file_get_contents(__DIR__.'/schema.sql');if(hash('sha256',$schema)!==$cfg['schema'])throw new RuntimeException('schema mismatch');
    BusinessSnapshot::inspect($plain,$schema,$cfg['release']);
    maintenance_secure_backup_encrypt_file($plain,$export,$password);
    maintenance_secure_backup_decrypt_file($export,$verify,$password);BusinessSnapshot::inspect($verify,$schema,$cfg['release']);

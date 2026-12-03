@@ -58,13 +58,19 @@ final class Slots {
  }
  private function manifest(string $raw,string $signature):array{
   if(strlen($signature)!==SODIUM_CRYPTO_SIGN_BYTES||!sodium_crypto_sign_verify_detached($signature,$raw,$this->publicKey()))self::fail('signature');
-  $m=self::decode($raw);self::exact($m,['format','product','from','release','sequence','schema','mode','files']);
-  if($m['format']!==self::FORMAT||$m['product']!=='sokna-events'||$m['mode']!=='code-only')self::fail('unsupported update');
+  $m=self::decode($raw);self::exact($m,($m['mode']??null)==='migration'?['format','product','from','release','sequence','schema','mode','files','source_schema','plan','plan_sig']:['format','product','from','release','sequence','schema','mode','files']);
+  if($m['format']!==self::FORMAT||$m['product']!=='sokna-events'||!in_array($m['mode'],['code-only','migration'],true))self::fail('unsupported update');
   self::id($m['from']);self::id($m['release']);self::digest($m['schema']);
   if($m['from']===$m['release']||!is_int($m['sequence'])||$m['sequence']<1||$m['sequence']>2147483647||!is_array($m['files']))self::fail('release contract');
   self::exact($m['files'],self::CORE_FILES);$sum=0;
   foreach($m['files'] as $name=>$r){if(!is_array($r))self::fail('file entry');self::exact($r,['bytes','sha256']);self::digest($r['sha256']);if(!is_int($r['bytes'])||$r['bytes']<1||$r['bytes']>self::MAX_BYTES)self::fail('file size');$sum+=$r['bytes'];}
   if($sum>self::MAX_BYTES||$m['files']['schema.sql']['sha256']!==$m['schema'])self::fail('schema contract');
+  if($m['mode']==='migration'){
+   self::digest($m['source_schema']);if(!is_string($m['plan'])||!is_string($m['plan_sig']))self::fail('migration contract');
+   $sig=base64_decode($m['plan_sig'],true);if($sig===false)self::fail('migration signature');
+   require_once __DIR__.'/MigrationJournal.php';
+   (new MigrationJournal($this->root))->validatePlan($m['plan'],$sig,$m['source_schema'],$m['schema']);
+  }
   return $m;
  }
  /** Fixed loader never scans arbitrary releases and never silently falls back. */
@@ -122,7 +128,7 @@ final class Slots {
    $raw=$z->getFromName('manifest.json',65537);$sig=$z->getFromName('manifest.sig',65);
    if(!is_string($raw)||strlen($raw)>65536||!is_string($sig))self::fail('manifest');
    $m=$this->manifest($raw,$sig);
-   if($m['from']!==$s['current']||$m['sequence']<=$s['high_water']||$m['schema']!==$s['schema']||$m['release']==='baseline')self::fail('incompatible source or schema');
+   if($m['from']!==$s['current']||$m['sequence']<=$s['high_water']||($m['mode']==='migration'?$m['source_schema']:$m['schema'])!==$s['schema']||$m['release']==='baseline')self::fail('incompatible source or schema');
    $dest=$this->base.'/'.$m['release'];if(file_exists($dest)||is_link($dest))self::fail('release exists');
    $expected=['manifest.json'=>strlen($raw),'manifest.sig'=>strlen($sig)];foreach($m['files'] as $n=>$r)$expected['core/'.$n]=$r['bytes'];
    $seen=[];for($j=0;$j<$z->numFiles;$j++){$v=$z->statIndex($j);$n=$v['name'];if(isset($seen[$n])||!isset($expected[$n])||$v['size']!==$expected[$n]||$v['comp_method']!==ZipArchive::CM_STORE||$v['comp_size']!==$v['size'])self::fail('archive entry');$seen[$n]=true;
@@ -139,7 +145,7 @@ final class Slots {
  /** Record the actual verified recovery artifact before any candidate is allowed to execute. */
  public function beginProbe(array $receipt):array{
   $this->migrationGuard();
-  $s=$this->state();if($s['phase']!=='staged')self::fail('not staged');$this->verifySlot($s['candidate'],$s['schema']);
+  $s=$this->state();if($s['phase']!=='staged')self::fail('not staged');$m=$this->candidateManifest($s['candidate']);if($m['mode']!=='code-only')self::fail('migration required');$this->verifySlot($s['candidate'],$s['schema']);
   $name=$receipt['name']??'';$hash=self::digest($receipt['sha256']??null);
   if(!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$name)||($receipt['verified']??null)!==true)self::fail('recovery point');
   $path=$this->root.'/backups/'.$name;
@@ -165,5 +171,21 @@ final class Slots {
   }
   if($s['previous']===null)self::fail('no previous release');
   $v=$this->verifySlot($s['previous'],$s['schema']);$s['current']=$s['previous'];$s['previous']=null;$s['sequence']=$v['sequence'];$this->writeState($s);return $s;
+ }
+
+ /** Read only an explicitly named and fully verified signed candidate. */
+ public function candidateManifest(string $id):array{
+  self::id($id);if($id==='baseline')self::fail('candidate required');
+  $slot=$this->base.'/'.$id;self::privateDir($slot);
+  $m=$this->manifest(self::read($slot.'/manifest.json'),self::read($slot.'/manifest.sig',64));
+  if($m['release']!==$id)self::fail('slot contract');
+  $this->verifyFiles($slot.'/core',$m['files']);return $m;
+ }
+ public function publishMigrated(array $j):array{
+  $s=$this->state();$ctx=$j['context'];$m=$this->candidateManifest($ctx['candidate']);
+  if($j['phase']!=='schema_complete'||$m['mode']!=='migration'||$m['schema']!==$j['to']||$m['source_schema']!==$j['from']||$m['sequence']!==$ctx['sequence']||hash('sha256',$m['plan'])!==$j['plan']||hash('sha256',json_encode($m,JSON_THROW_ON_ERROR))!==$ctx['manifest'])self::fail('migration publication contract');
+  if($s['phase']==='ready'&&$s['current']===$m['release']&&$s['schema']===$m['schema']&&$s['sequence']===$m['sequence']&&$s['previous']===null&&$s['recovery']===$j['recovery'])return $s;
+  if($s['phase']!=='staged'||$s['candidate']!==$m['release']||$s['current']!==$m['from']||$s['schema']!==$j['from']||$s['high_water']!==$m['sequence'])self::fail('migration publication contract');
+  $s['current']=$m['release'];$s['previous']=null;$s['sequence']=$m['sequence'];$s['schema']=$m['schema'];$s['phase']='ready';$s['candidate']=null;$s['recovery']=$j['recovery'];$this->writeState($s);return $s;
  }
 }

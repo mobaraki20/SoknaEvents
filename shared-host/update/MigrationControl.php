@@ -1,0 +1,55 @@
+<?php
+declare(strict_types=1);
+namespace SoknaEvents\Update;
+use RuntimeException;use PDO;
+require_once __DIR__.'/Slots.php';require_once __DIR__.'/MigrationJournal.php';
+/** Fixed control coordinates signed plan, actual DB, version pointer, and config.
+ * All methods are invoked under the exclusive runtime lock. */
+final class MigrationControl {
+ private Slots $slots;private MigrationJournal $journal;
+ public function __construct(private string $root){$this->slots=new Slots($root);$this->journal=new MigrationJournal($root);}
+ private function context(array $cfg,array $m):array{
+  $stable=$cfg;unset($stable['schema']);
+  return ['candidate'=>$m['release'],'sequence'=>$m['sequence'],'manifest'=>hash('sha256',json_encode($m,JSON_THROW_ON_ERROR)),'installation'=>hash('sha256',json_encode($stable,JSON_THROW_ON_ERROR))];
+ }
+ private function load(array $cfg,array $m):array{
+  $dir=$this->slots->verifySlot($m['release'],$m['schema'])['path'];
+  require_once $dir.'/TransactionCore.php';require_once $dir.'/Installer.php';require_once $dir.'/BackupWorker.php';
+  $p=\SoknaEvents\Install\Installer::connect($cfg['db']);if($p->query('SELECT DATABASE()')->fetchColumn()!==$cfg['db']['db_name'])throw new RuntimeException('database identity');
+  return [$p,$dir];
+ }
+ public function prepare(array $cfg,array $m):void{
+  $s=$this->slots->state();if($s['phase']!=='staged'||$s['candidate']!==$m['release']||$cfg['schema']!==$s['schema']||$m['source_schema']!==$s['schema'])throw new RuntimeException('migration contract');
+  $dir=$this->slots->activeCore();require_once $dir.'/TransactionCore.php';require_once $dir.'/Installer.php';require_once $dir.'/BackupWorker.php';
+  $p=\SoknaEvents\Install\Installer::connect($cfg['db']);
+  $plan=$this->journal->validatePlan($m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema']);
+  if(MigrationJournal::fingerprint($p)!==$plan['steps'][0]['before'])throw new RuntimeException('schema drift');
+  $r=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($p,$this->root,$cfg);
+  $this->journal->start($p,$m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema'],$r['receipt'],$this->context($cfg,$m));
+ }
+ public function advance(array $cfg):void{
+  $j=$this->journal->state();if(!$j||$j['phase']!=='checkpoint')throw new RuntimeException('migration requires reconciliation');
+  $m=$this->slots->candidateManifest($j['context']['candidate']);if($this->context($cfg,$m)!==$j['context']||$cfg['schema']!==$j['from'])throw new RuntimeException('migration identity');
+  [$p]=$this->load($cfg,$m);$this->journal->step($p,$m['plan'],base64_decode($m['plan_sig'],true));
+ }
+ public function publish(array $cfg):void{
+  $j=$this->journal->state();if(!$j||$j['phase']!=='schema_complete')throw new RuntimeException('migration requires reconciliation');
+  $m=$this->slots->candidateManifest($j['context']['candidate']);if($this->context($cfg,$m)!==$j['context']||!in_array($cfg['schema'],[$j['from'],$j['to']],true))throw new RuntimeException('migration identity');
+  [$p,$dir]=$this->load($cfg,$m);
+  if(MigrationJournal::fingerprint($p)!==$j['fingerprint'])throw new RuntimeException('schema drift');
+  $point=$this->root.'/backups/'.$j['recovery']['name'];
+  if(!is_file($point)||is_link($point)||hash_file('sha256',$point)!==$j['recovery']['sha256'])throw new RuntimeException('recovery point');
+  require_once $dir.'/PortableWeb.php';
+  $core=new \SoknaEvents\SharedHost\TransactionCore($p);
+  $p->exec('SET TRANSACTION READ ONLY');$p->beginTransaction();
+  try{
+   $brand=$core->publishedBrand();$events=$core->publishedEvents();
+   if(!isset($brand['display_name'])||!is_array($events)||(int)$p->query('SELECT COUNT(*) FROM users')->fetchColumn()<1)throw new RuntimeException('health failed');
+   $p->rollBack();
+  }finally{if($p->inTransaction())$p->rollBack();}
+  // The journal blocks runtime even if interruption occurs between these writes.
+  $cfg['schema']=$j['to'];\SoknaEvents\Recovery\Maintenance::writePrivate($this->root.'/config.json',$cfg,true);
+  $this->slots->publishMigrated($j);
+  $this->journal->close($p,$j);
+ }
+}
