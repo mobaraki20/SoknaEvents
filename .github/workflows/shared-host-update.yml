@@ -1,0 +1,21 @@
+name: Events signed version slots QA
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/update/**','.github/workflows/shared-host-update.yml']
+permissions:
+  contents: read
+jobs:
+  slots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-zip
+          php8.3 -l shared-host/update/Slots.php
+          php8.3 -l shared-host/update/test-slots.php
+          php8.3 shared-host/update/test-slots.php

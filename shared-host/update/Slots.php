@@ -1,0 +1,155 @@
+<?php
+declare(strict_types=1);
+namespace SoknaEvents\Update;
+use RuntimeException;use Throwable;use ZipArchive;
+/**
+ * Fixed control plane, independent of application and its DB login.
+ * DEV26 principle: never overwrite code executing a request. Only named,
+ * verified slots are selectable. This stage accepts CODE-ONLY releases.
+ * Schema migration packages are explicitly rejected.
+ */
+final class Slots {
+ public const FORMAT='sokna-events-code-update-v1';
+ public const MAX_BYTES=33554432;
+ public const MAX_FILES=128;
+ public const CORE_FILES=['Appearance.php','AutomaticOffers.php','BackupPolicy.php','BackupWorker.php','BusinessSnapshot.php','EventCatalog.php','ImageCodec.php','Installer.php','Maintenance.php','PortableWeb.php','ReadBoundary.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php','TransactionCore.php','backup-worker.php','schema.sql'];
+ private string $base;
+ public function __construct(private string $root){
+  self::privateDir($root);$this->base=$root.'/releases';self::privateDir($this->base);
+ }
+ private static function privateDir(string $p):void{
+  if(realpath($p)!==$p||is_link($p)||!is_dir($p)||(fileperms($p)&0077)!==0)throw new RuntimeException('private directory');
+ }
+ private static function fail(string $m):never{throw new RuntimeException($m);}
+ private static function id(mixed $v):string{
+  if(!is_string($v)||!preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D',$v))self::fail('release id');return $v;
+ }
+ private static function digest(mixed $v):string{
+  if(!is_string($v)||!preg_match('/^[a-f0-9]{64}$/D',$v))self::fail('digest');return $v;
+ }
+ private static function read(string $path,int $limit=65536):string{
+  if(!is_file($path)||is_link($path)||realpath($path)!==$path||filesize($path)>$limit)self::fail('private file');
+  $data=file_get_contents($path,false,null,0,$limit+1);if(!is_string($data)||strlen($data)>$limit)self::fail('private file');return $data;
+ }
+ private static function decode(string $s):array{
+  $d=json_decode($s,true,16,JSON_THROW_ON_ERROR);if(!is_array($d)||array_is_list($d))self::fail('document');return $d;
+ }
+ private static function exact(array $d,array $keys):void{
+  $a=array_keys($d);sort($a);sort($keys);if($a!==$keys)self::fail('document fields');
+ }
+ private static function put(string $path,string $s,bool $replace=false):void{
+  $tmp=$path.'.'.bin2hex(random_bytes(12));$old=umask(0077);
+  try{$f=fopen($tmp,'xb');}finally{umask($old);}
+  if(!$f)self::fail('write');
+  try{try{for($i=0,$n=strlen($s);$i<$n;){$w=fwrite($f,substr($s,$i));if(!$w)self::fail('write');$i+=$w;}if(!fflush($f)||!fsync($f))self::fail('write');}finally{fclose($f);}
+   if(is_link($path)||(!$replace&&file_exists($path))||!rename($tmp,$path))self::fail('publish');
+  }finally{if(is_file($tmp))unlink($tmp);}
+ }
+ private function writeState(array $s):void{self::put($this->root.'/release-state.json',json_encode($s,JSON_THROW_ON_ERROR),true);}
+ private function publicKey():string{
+  $raw=trim(self::read($this->root.'/release-trust.pub',256));$pk=base64_decode($raw,true);
+  if(!is_string($pk)||strlen($pk)!==SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES||base64_encode($pk)!==$raw)self::fail('trust key');return $pk;
+ }
+ private function manifest(string $raw,string $signature):array{
+  if(strlen($signature)!==SODIUM_CRYPTO_SIGN_BYTES||!sodium_crypto_sign_verify_detached($signature,$raw,$this->publicKey()))self::fail('signature');
+  $m=self::decode($raw);self::exact($m,['format','product','from','release','sequence','schema','mode','files']);
+  if($m['format']!==self::FORMAT||$m['product']!=='sokna-events'||$m['mode']!=='code-only')self::fail('unsupported update');
+  self::id($m['from']);self::id($m['release']);self::digest($m['schema']);
+  if($m['from']===$m['release']||!is_int($m['sequence'])||$m['sequence']<1||$m['sequence']>2147483647||!is_array($m['files']))self::fail('release contract');
+  self::exact($m['files'],self::CORE_FILES);$sum=0;
+  foreach($m['files'] as $name=>$r){if(!is_array($r))self::fail('file entry');self::exact($r,['bytes','sha256']);self::digest($r['sha256']);if(!is_int($r['bytes'])||$r['bytes']<1||$r['bytes']>self::MAX_BYTES)self::fail('file size');$sum+=$r['bytes'];}
+  if($sum>self::MAX_BYTES||$m['files']['schema.sql']['sha256']!==$m['schema'])self::fail('schema contract');
+  return $m;
+ }
+ /** Fixed loader never scans arbitrary releases and never silently falls back. */
+ public function state():array{
+  $s=self::decode(self::read($this->root.'/release-state.json'));
+  self::exact($s,['format','current','previous','sequence','high_water','schema','phase','candidate','recovery']);
+  if($s['format']!==1||!in_array($s['phase'],['ready','staged','probing','recovery_required'],true)||!is_int($s['sequence'])||!is_int($s['high_water'])||$s['sequence']<0||$s['high_water']<$s['sequence'])self::fail('state');
+  self::id($s['current']);if($s['previous']!==null)self::id($s['previous']);if($s['candidate']!==null)self::id($s['candidate']);self::digest($s['schema']);
+  if(($s['phase']==='ready')!==($s['candidate']===null))self::fail('state');
+  if($s['recovery']!==null){if(!is_array($s['recovery']))self::fail('state');self::exact($s['recovery'],['name','sha256']);if(!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$s['recovery']['name']??''))self::fail('state');self::digest($s['recovery']['sha256']);}
+  return $s;
+ }
+ /** Initial trusted baseline comes from the exact first-use package. */
+ public function initialize(string $schema):void{
+  if(file_exists($this->root.'/release-state.json')||is_link($this->root.'/release-state.json'))self::fail('already initialized');
+  $schema=self::digest($schema);$this->publicKey();
+  $dir=$this->root.'/core';self::privateDir($dir);
+  if(hash_file('sha256',$dir.'/schema.sql')!==$schema)self::fail('schema contract');
+  $files=[];foreach(self::CORE_FILES as $n){$p=$dir.'/'.$n;$v=self::read($p,self::MAX_BYTES);if(str_ends_with($n,'.php'))token_get_all($v,TOKEN_PARSE);$files[$n]=['bytes'=>strlen($v),'sha256'=>hash('sha256',$v)];}
+  self::put($this->root.'/baseline-core.json',json_encode(['schema'=>$schema,'files'=>$files],JSON_THROW_ON_ERROR));
+  $this->writeState(['format'=>1,'current'=>'baseline','previous'=>null,'sequence'=>0,'high_water'=>0,'schema'=>$schema,'phase'=>'ready','candidate'=>null,'recovery'=>null]);
+ }
+ private function verifyFiles(string $dir,array $files):void{
+  self::privateDir($dir);$actual=array_values(array_diff(scandir($dir),['.','..']));sort($actual);$want=array_keys($files);sort($want);if($actual!==$want)self::fail('file set');
+  foreach($files as $n=>$r){$p=$dir.'/'.$n;if(!is_file($p)||is_link($p)||realpath($p)!==$p||filesize($p)!==$r['bytes']||hash_file('sha256',$p)!==$r['sha256'])self::fail('file integrity');if(str_ends_with($n,'.php'))token_get_all(self::read($p,self::MAX_BYTES),TOKEN_PARSE);}
+ }
+ public function verifySlot(string $id,string $schema):array{
+  self::id($id);self::digest($schema);
+  if($id==='baseline'){
+   $m=self::decode(self::read($this->root.'/baseline-core.json'));if(($m['schema']??null)!==$schema||!is_array($m['files']??null))self::fail('baseline contract');self::exact($m['files'],self::CORE_FILES);
+   $dir=$this->root.'/core';$this->verifyFiles($dir,$m['files']);return ['path'=>$dir,'sequence'=>0,'schema'=>$schema];
+  }
+  $slot=$this->base.'/'.$id;self::privateDir($slot);
+  $m=$this->manifest(self::read($slot.'/manifest.json'),self::read($slot.'/manifest.sig',64));
+  if($m['release']!==$id||$m['schema']!==$schema)self::fail('slot contract');
+  $this->verifyFiles($slot.'/core',$m['files']);return ['path'=>$slot.'/core','sequence'=>$m['sequence'],'schema'=>$schema];
+ }
+ public function activeCore():string{
+  $s=$this->state();if(!in_array($s['phase'],['ready','staged'],true))self::fail('maintenance pending');
+  $v=$this->verifySlot($s['current'],$s['schema']);if($v['sequence']!==$s['sequence'])self::fail('slot sequence');return $v['path'];
+ }
+ /** Caller holds the same exclusive runtime.lock used by every writer. */
+ public function stage(string $zip):array{
+  $s=$this->state();if($s['phase']!=='ready')self::fail('pending update');
+  if(!is_file($zip)||is_link($zip)||filesize($zip)>self::MAX_BYTES+1048576)self::fail('archive size');
+  $z=new ZipArchive();if($z->open($zip,ZipArchive::RDONLY)!==true)self::fail('archive');
+  $work=null;
+  try{
+   if($z->numFiles!==count(self::CORE_FILES)+2||$z->numFiles>self::MAX_FILES)self::fail('archive file set');
+   $raw=$z->getFromName('manifest.json',65537);$sig=$z->getFromName('manifest.sig',65);
+   if(!is_string($raw)||strlen($raw)>65536||!is_string($sig))self::fail('manifest');
+   $m=$this->manifest($raw,$sig);
+   if($m['from']!==$s['current']||$m['sequence']<=$s['high_water']||$m['schema']!==$s['schema']||$m['release']==='baseline')self::fail('incompatible source or schema');
+   $dest=$this->base.'/'.$m['release'];if(file_exists($dest)||is_link($dest))self::fail('release exists');
+   $expected=['manifest.json'=>strlen($raw),'manifest.sig'=>strlen($sig)];foreach($m['files'] as $n=>$r)$expected['core/'.$n]=$r['bytes'];
+   $seen=[];for($j=0;$j<$z->numFiles;$j++){$v=$z->statIndex($j);$n=$v['name'];if(isset($seen[$n])||!isset($expected[$n])||$v['size']!==$expected[$n]||$v['comp_method']!==ZipArchive::CM_STORE||$v['comp_size']!==$v['size'])self::fail('archive entry');$seen[$n]=true;
+    if($z->getExternalAttributesIndex($j,$os,$attr)&&$os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000)self::fail('archive entry type');
+   }
+   if(disk_free_space($this->base)<array_sum($expected)+1048576)self::fail('disk space');
+   $work=$this->base.'/.stage-'.bin2hex(random_bytes(16));if(!mkdir($work,0700)||!mkdir($work.'/core',0700))self::fail('stage directory');
+   foreach($m['files'] as $n=>$r){$data=$z->getFromName('core/'.$n,$r['bytes']+1);if(!is_string($data)||strlen($data)!==$r['bytes']||hash('sha256',$data)!==$r['sha256'])self::fail('file integrity');if(str_ends_with($n,'.php'))token_get_all($data,TOKEN_PARSE);self::put($work.'/core/'.$n,$data);}
+   self::put($work.'/manifest.json',$raw);self::put($work.'/manifest.sig',$sig);$this->verifyFiles($work.'/core',$m['files']);
+   if(!rename($work,$dest))self::fail('stage publish');$work=null;
+   $s['candidate']=$m['release'];$s['phase']='staged';$s['high_water']=$m['sequence'];$s['recovery']=null;$this->writeState($s);return $s;
+  }finally{$z->close();if($work!==null&&is_dir($work)){foreach(self::CORE_FILES as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');rmdir($work);}}
+ }
+ /** Record the actual verified recovery artifact before any candidate is allowed to execute. */
+ public function beginProbe(array $receipt):array{
+  $s=$this->state();if($s['phase']!=='staged')self::fail('not staged');$this->verifySlot($s['candidate'],$s['schema']);
+  $name=$receipt['name']??'';$hash=self::digest($receipt['sha256']??null);
+  if(!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$name)||($receipt['verified']??null)!==true)self::fail('recovery point');
+  $path=$this->root.'/backups/'.$name;
+  if(!is_file($path)||is_link($path)||hash_file('sha256',$path)!==$hash)self::fail('recovery point');
+  $side=self::decode(self::read($path.'.json'));if($side!==$receipt)self::fail('recovery receipt');
+  $s['recovery']=['name'=>$name,'sha256'=>$hash];$s['phase']='probing';$this->writeState($s);return $s;
+ }
+ public function probeCore():string{$s=$this->state();if($s['phase']!=='probing')self::fail('not probing');return $this->verifySlot($s['candidate'],$s['schema'])['path'];}
+ /** A separate request/process probes candidate; no writes permitted by probe contract. */
+ public function completeProbe(callable $health):array{
+  $s=$this->state();if($s['phase']!=='probing')self::fail('not probing');
+  $candidate=$this->verifySlot($s['candidate'],$s['schema']);
+  if($health($candidate['path'])!==true)self::fail('health failed');
+  $s['previous']=$s['current'];$s['current']=$s['candidate'];$s['sequence']=$candidate['sequence'];$s['candidate']=null;$s['phase']='ready';$this->writeState($s);return $s;
+ }
+ /** Only code-only rollback. No database restoration or migration replay here. */
+ public function rollback():array{
+  $s=$this->state();if($s['phase']==='recovery_required')self::fail('database recovery required');
+  if(in_array($s['phase'],['staged','probing'],true)){
+   $this->verifySlot($s['current'],$s['schema']);$s['candidate']=null;$s['phase']='ready';$this->writeState($s);return $s;
+  }
+  if($s['previous']===null)self::fail('no previous release');
+  $v=$this->verifySlot($s['previous'],$s['schema']);$s['current']=$s['previous'];$s['previous']=null;$s['sequence']=$v['sequence'];$this->writeState($s);return $s;
+ }
+}
