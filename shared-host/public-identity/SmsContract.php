@@ -1,0 +1,113 @@
+<?php
+declare(strict_types=1);
+namespace SoknaEvents\SmsLab;
+use InvalidArgumentException;
+
+/** Offline candidate only. No transport, credentials, database or production entrypoint. */
+final class SmsContract {
+    public const PROVIDERS = ['kavenegar','faraz','melipayamak','smsir'];
+    public const STATES = ['not_requested','requesting','accepted','sent','delivered','failed','unknown'];
+    private static function require(bool $valid): void { if (!$valid) throw new InvalidArgumentException('invalid sms contract input'); }
+    public static function mobile(string $value): string {
+        $value = strtr(trim($value),array_combine(preg_split('//u','۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩',-1,PREG_SPLIT_NO_EMPTY),str_split('01234567890123456789')));
+        $value = str_replace([' ','-'],'',$value);
+        if (str_starts_with($value,'+98')) $value = '0'.substr($value,3);
+        elseif (str_starts_with($value,'0098')) $value = '0'.substr($value,4);
+        self::require((bool)preg_match('/^09[0-9]{9}$/D',$value));
+        return $value;
+    }
+    private static function identifier(mixed $v): ?string {
+        if (is_int($v)) $v=(string)$v;
+        return is_string($v) && preg_match('/^[1-9][0-9]{0,19}$/D',$v) ? $v : null;
+    }
+    private static function token(string $v,int $max=64): string {
+        self::require(strlen($v)<=$max && preg_match('/^[A-Za-z0-9_-]+$/D',$v)===1);return $v;
+    }
+    private static function numberTemplate(string $v): int {
+        self::require(preg_match('/^[1-9][0-9]{0,8}$/D',$v)===1);return (int)$v;
+    }
+    /** Request descriptor deliberately carries credential placeholders, not actual secrets. */
+    public static function otpRequest(string $provider,string $phone,string $code,string $template,string $parameter='Code',?string $line=null): array {
+        self::require(in_array($provider,self::PROVIDERS,true)&&preg_match('/^[0-9]{6}$/D',$code)===1);
+        $mobile=self::mobile($phone);
+        $parameter=self::token($parameter,32);
+        return match($provider) {
+            'kavenegar'=>['method'=>'POST','url'=>'https://api.kavenegar.com/v1/{API_KEY}/verify/lookup.json','encoding'=>'form','headers'=>[], 'body'=>['receptor'=>$mobile,'token'=>$code,'template'=>self::token($template),'type'=>'sms']],
+            'faraz'=>['method'=>'POST','url'=>'https://api.iranpayamak.com/ws/v1/sms/pattern','encoding'=>'json','headers'=>['Api-Key'=>'{API_KEY}'],'body'=>['code'=>self::token($template),'attributes'=>[$parameter=>$code],'recipient'=>$mobile,'line_number'=>self::line($line),'number_format'=>'english']],
+            'melipayamak'=>['method'=>'POST','url'=>'https://rest.payamak-panel.com/api/SendSMS/BaseServiceNumber','encoding'=>'form','headers'=>[],'body'=>['username'=>'{USERNAME}','password'=>'{API_KEY}','text'=>$code,'to'=>$mobile,'bodyId'=>self::numberTemplate($template)]],
+            'smsir'=>['method'=>'POST','url'=>'https://api.sms.ir/v1/send/verify','encoding'=>'json','headers'=>['x-api-key'=>'{API_KEY}'],'body'=>['mobile'=>$mobile,'templateId'=>self::numberTemplate($template),'parameters'=>[['name'=>$parameter,'value'=>$code]]]],
+        };
+    }
+    private static function line(?string $v): string {self::require(is_string($v)&&preg_match('/^[0-9]{5,20}$/D',$v)===1);return $v;}
+    public static function reportRequest(string $provider,string $messageId): array {
+        self::require(self::identifier($messageId)!==null);
+        return match($provider) {
+            'kavenegar'=>['method'=>'GET','url'=>'https://api.kavenegar.com/v1/{API_KEY}/sms/status.json','encoding'=>'query','headers'=>[],'body'=>['messageid'=>$messageId]],
+            'melipayamak'=>['method'=>'POST','url'=>'https://rest.payamak-panel.com/api/SendSMS/GetDeliveries2','encoding'=>'form','headers'=>[],'body'=>['username'=>'{USERNAME}','password'=>'{API_KEY}','recId'=>$messageId]],
+            'smsir'=>['method'=>'GET','url'=>'https://api.sms.ir/v1/send/'.$messageId,'encoding'=>'query','headers'=>['x-api-key'=>'{API_KEY}'],'body'=>[]],
+            default=>throw new InvalidArgumentException('report contract not verified'),
+        };
+    }
+    public static function result(string $provider,string $state,?string $messageId=null,?string $code=null): array {
+        self::require(in_array($provider,self::PROVIDERS,true)&&in_array($state,self::STATES,true));
+        self::require($messageId===null||self::identifier($messageId)!==null);
+        self::require($code===null||preg_match('/^-?[0-9]{1,6}$/D',$code)===1);
+        self::require(!in_array($state,['accepted','sent','delivered'],true)||$messageId!==null);
+        return ['provider'=>$provider,'state'=>$state,'message_id'=>$messageId,'provider_code'=>$code];
+    }
+    /** Only documented provider states. Never map a successful HTTP response alone to delivered. */
+    public static function deliveryState(string $provider,int $code): string {
+        self::require(in_array($provider,self::PROVIDERS,true));
+        return match($provider) {
+            'kavenegar'=>match($code) {1,2=>'accepted',4,5=>'sent',10=>'delivered',6,11,13,14=>'failed',default=>'unknown'},
+            'melipayamak'=>match($code) {400=>'accepted',0,8,200=>'sent',1=>'delivered',-1,2,3,16,35,300,500=>'failed',default=>'unknown'},
+            // No guessed status mappings. SMS.ir and Faraz wire/state dictionaries are outstanding.
+            default=>'unknown',
+        };
+    }
+    private static function intCode(mixed $v): ?int {return is_int($v)&&abs($v)<=999999?$v:null;}
+    /** Kavenegar documented wire envelope; synthetic test input only. Reject malformed or unmatched results. */
+    public static function kavenegarResponse(int $httpCode,string $json,?string $expectedId=null): array {
+        if ($expectedId!==null) self::require(self::identifier($expectedId)!==null);
+        $unknown=self::result('kavenegar','unknown',$expectedId);
+        if (strlen($json)>65536) return $unknown;
+        try{$b=json_decode($json,true,16,JSON_THROW_ON_ERROR|JSON_BIGINT_AS_STRING);}catch(\JsonException){return $unknown;}
+        if(!is_array($b)||!is_array($b['return']??null))return $unknown;
+        $status=self::intCode($b['return']['status']??null);
+        if($status!==200||$httpCode!==200){
+            // Known definite request rejection only for a send, not a failed report request.
+            if($expectedId===null&&$status!==null&&($httpCode===200||$httpCode===$status)&&in_array($status,[400,401,403,411,412,413,414,416,418,420,422,424,426,427,428,431,432],true))return self::result('kavenegar','failed',null,(string)$status);
+            return $unknown;
+        }
+        $rows=$b['entries']??null;if(!is_array($rows)||!array_is_list($rows)||count($rows)!==1||!is_array($rows[0]))return $unknown;
+        $id=self::identifier($rows[0]['messageid']??null);$code=self::intCode($rows[0]['status']??null);
+        if($id===null||$code===null||($expectedId!==null&&$id!==$expectedId))return $unknown;
+        return self::result('kavenegar',self::deliveryState('kavenegar',$code),$id,(string)$code);
+    }
+    /** National provider's documented return value, after envelope is verified separately. */
+    public static function meliSendValue(string $value): array {
+        if(preg_match('/^[1-9][0-9]{15,19}$/D',$value))return self::result('melipayamak','accepted',$value);
+        // Unverified/ambiguous values stay unknown; documented insufficient credit etc. are rejected.
+        if(in_array($value,['-110','-109','-108','-10','-7','-5','-4','-3','-2','-1','0','2','7','10','11','12','16','17','18','19','35'],true))return self::result('melipayamak','failed',null,$value);
+        return self::result('melipayamak','unknown');
+    }
+    /** Receipt reconciliation, never use current provider configuration for a prior provider's receipt.
+     * Caller MUST enforce identical persisted attempt/account revision and chronological ordering.
+     * Terminal results are never downgraded. Contradictions require operator review.
+     */
+    public static function reconcile(array $previous,array $observed): array {
+        foreach([$previous,$observed] as $v)self::require(array_keys($v)===['provider','state','message_id','provider_code']&&$v===self::result($v['provider'],$v['state'],$v['message_id'],$v['provider_code']));
+        self::require($previous['provider']===$observed['provider']&&$previous['message_id']!==null&&$previous['message_id']===$observed['message_id']);
+        $p=$previous['state'];$n=$observed['state'];
+        if(in_array($p,['delivered','failed'],true))return ['receipt'=>$previous,'review'=>in_array($n,['delivered','failed'],true)&&$p!==$n];
+        if(in_array($n,['unknown','not_requested','requesting'],true)||($p==='sent'&&$n==='accepted'))return ['receipt'=>$previous,'review'=>false];
+        return ['receipt'=>$observed,'review'=>false];
+    }
+    /** Project only safe operational fields; no raw response/body, URL, OTP, credentials, recipient. */
+    public static function safeReport(array $receipt,string $purpose,string $phone): array {
+        self::require(in_array($purpose,['otp','ticket_link','registration','reminder','event_change','event_cancel','refund'],true));
+        self::require(array_keys($receipt)===['provider','state','message_id','provider_code']&&$receipt===self::result($receipt['provider'],$receipt['state'],$receipt['message_id'],$receipt['provider_code']));
+        $phone=self::mobile($phone);
+        return ['purpose'=>$purpose,'provider'=>$receipt['provider'],'state'=>$receipt['state'],'recipient_mask'=>substr($phone,0,4).'*****'.substr($phone,-2),'may_offer_manual_resend'=>$receipt['state']==='failed'&&$purpose!=='otp'];
+    }
+}
