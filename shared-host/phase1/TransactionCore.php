@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace SoknaEvents\SharedHost;
 use PDO; use PDOException; use RuntimeException; use Throwable; use DateTimeImmutable; use DateTimeZone;
 require_once __DIR__.'/AutomaticOffers.php';
+require_once __DIR__.'/EventCatalog.php';
 require_once __DIR__.'/TicketCrypto.php';
 use SoknaEvents\TicketCrypto;
 
@@ -11,6 +12,7 @@ use SoknaEvents\TicketCrypto;
  * Caller is a trusted server adapter; actor and epoch MUST originate in server-side session.
  */
 final class TransactionCore {
+ use EventCatalog;
  public function __construct(private PDO $db) {
   if(PHP_INT_SIZE!==8 || $db->getAttribute(PDO::ATTR_DRIVER_NAME)!=='mysql' || $db->inTransaction())throw new RuntimeException('unsupported connection');
   $db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
@@ -382,6 +384,7 @@ final class TransactionCore {
    $expired=$this->q("UPDATE reservations SET status='expired',expires_at=NULL,version=version+1 WHERE event_id=? AND status='held' AND expires_at<=?",[$event,$moment])->rowCount();
    $revoked=$this->q("UPDATE tickets SET status='revoked',revoked_at=? WHERE event_id=? AND status='active'",[$moment,$event])->rowCount();
    $cancelled=$this->q("UPDATE reservations SET status='cancelled',expires_at=NULL,version=version+1 WHERE event_id=? AND status IN('held','confirmed')",[$event])->rowCount();
+   $this->q("UPDATE event_public_content SET visibility='archived',publish_at=NULL,version=version+1 WHERE event_id=?",[$event]);
    $this->q("UPDATE events SET status='cancelled',registration_status='closed',version=version+1 WHERE id=?",[$event]);
    $response=['id'=>$event,'version'=>$version+1,'status'=>'cancelled','cancelled_bookings'=>$cancelled,'expired_bookings'=>$expired,'revoked_tickets'=>$revoked,'rejected_requests'=>0];
    $this->auditAdjustment($ev,$actor,'event.cancelled','event',$event,$key,$moment,$reason,['version'=>$version,'status'=>$ev['status']],$response);

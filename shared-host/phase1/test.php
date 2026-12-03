@@ -34,7 +34,7 @@ if(($argv[1]??'')==='adjust-race-worker'){
 $p=db();$g=new TransactionCore($p);
 check('dedicated empty schema and ordinary non-root account',(string)$p->query('SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&str_starts_with((string)$p->query('SELECT CURRENT_USER()')->fetchColumn(),'events_qa@')&&(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===0);
 $sql=preg_replace('/^--.*$/m','',file_get_contents(__DIR__.'/schema.sql'));foreach(explode(';',$sql) as $statement){$statement=trim($statement);if($statement!=='')$p->exec($statement);}
-check('all 21 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===21);
+check('all 22 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===22);
 $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");
 $p->exec("INSERT INTO iam_mutex VALUES('installation')");
 $hash=password_hash('disposable-test-only',PASSWORD_ARGON2ID);
@@ -353,3 +353,36 @@ try{
  check('IAM mutex does not block unrelated event audit foreign keys',$holdWhileIam['status']==='held');
 }finally{$lockDb->rollBack();}
 echo "SHARED_HOST_IAM_LOCK_ISOLATION_PASS; NOT INSTALLABLE\n";
+
+$start=(new DateTimeImmutable('now',new DateTimeZone('Asia/Tehran')))->modify('+2 days')->format('Y-m-d\TH:i');
+$end=(new DateTimeImmutable($start,new DateTimeZone('Asia/Tehran')))->modify('+2 hours')->format('Y-m-d\TH:i');
+$eb=['id'=>id(61),'version'=>0,'title'=>'رویداد آزمایشی','venue'=>'کافه','starts_at'=>$start,'ends_at'=>$end,'capacity'=>10,'slug'=>'portable-event','summary'=>'معرفی','price_irr'=>'250000'];
+reject(fn()=>$g->saveEvent($staff,'5',$eb),'forbidden');check('event creation requires manager permission',true);
+$e=$g->saveEvent(id(1),'1',$eb);
+check('create event with draft catalog and creator scope without epoch change',$e['version']===1&&$g->valid(id(1),'1')&&$g->tariffList(id(1),'1',id(61))['editable']===true&&$g->publishedEvents()['events']===[]);
+$dup=$eb;$dup['id']=id(62);reject(fn()=>$g->saveEvent(id(1),'1',$dup),'event or slug already exists');check('duplicate slug refused',true);
+$tar=$g->tariffList(id(1),'1',id(61));$first=$tar['tariffs'][0]['id'];
+reject(fn()=>$g->saveTariff(id(1),'1',id(61),1,$first,'عمومی','250000',false),'one enabled tariff required');check('cannot disable last enabled tariff',true);
+$second=$g->saveTariff(id(1),'1',id(61),1,null,'VIP','500000',true);
+check('second tariff independent price and version',$second['version']===2&&count($g->tariffList(id(1),'1',id(61))['tariffs'])===2);
+reject(fn()=>$g->saveTariff(id(1),'1',id(61),2,null,'vip','300000',true),'duplicate tariff name');check('case-insensitive duplicate tariff denied',true);
+reject(fn()=>$g->saveTariff(id(1),'1',id(61),1,$first,'عمومی','260000',true),'stale or immutable tariff catalog');check('stale tariff write rejected',true);
+$pricesBefore=array_column($g->tariffList(id(1),'1',id(61))['tariffs'],'price_irr','id');
+$m=$eb;unset($m['price_irr']);$m['version']=2;$m['title']='عنوان تازه';
+check('metadata update does not overwrite tariff prices',$g->saveEvent(id(1),'1',$m)['version']===3&&array_column($g->tariffList(id(1),'1',id(61))['tariffs'],'price_irr','id')===$pricesBefore);
+check('catalog cannot publish before schedule', (function()use($g){reject(fn()=>$g->eventAction(id(1),'1',id(61),3,'publish'),'cannot publish');return true;})());
+check('schedule then open registration',$g->eventAction(id(1),'1',id(61),3,'schedule')['version']===4&&$g->eventAction(id(1),'1',id(61),4,'open')['version']===5);
+reject(fn()=>$g->saveTariff(id(1),'1',id(61),5,$first,'عمومی','260000',true),'stale or immutable tariff catalog');check('scheduled tariff catalog frozen',true);
+$g->eventAction(id(1),'1',id(61),5,'publish');
+$public=$g->publishedEvents()['events'];
+check('published catalog exposes only allowed fields and minimum enabled price',count($public)===1&&$public[0]['slug']==='portable-event'&&$public[0]['price_irr']==='250000'&&!isset($public[0]['id'])&&!isset($public[0]['version']));
+$rows=$g->manageEvents(id(1),'1')['events'];check('management date round trip in Tehran',count($rows)===1&&$rows[0]['starts_at']===$start&&$rows[0]['type_count']===2&&$rows[0]['title']==='عنوان تازه');
+$h=$g->holdStandard(id(1),'1',['event'=>id(61),'type'=>$second['type_id'],'first'=>'QA','last'=>'Guest','phone'=>null,'source'=>'in_person','quantity'=>2,'key'=>'catalog-hold']);
+check('new tariff actually used in reservation',$h['amount_irr']==='1000000');
+$m['version']=6;$m['venue']='دیگر';reject(fn()=>$g->saveEvent(id(1),'1',$m),'active reservations');check('active reservation protects venue',true);
+$m['venue']=$eb['venue'];$m['capacity']=1;reject(fn()=>$g->saveEvent(id(1),'1',$m),'active reservations');check('active reservation protects capacity',true);
+$g->eventAction(id(1),'1',id(61),6,'unpublish');check('unpublished catalog disappears',$g->publishedEvents()['events']===[]);
+$g->eventAction(id(1),'1',id(61),7,'publish');
+$g->cancelEvent(id(1),'1',id(61),8,'QA cancellation',key32(301));
+check('cancel archives public catalog and removes public listing',$g->publishedEvents()['events']===[]&&$p->query("SELECT visibility FROM event_public_content WHERE event_id='".id(61)."'")->fetchColumn()==='archived');
+echo "SHARED_HOST_EVENT_CATALOG_PASS; NOT INSTALLABLE\n";

@@ -201,3 +201,13 @@ CREATE TABLE iam_mutex (
  org_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
  FOREIGN KEY(org_id) REFERENCES organizations(id)
 ) ENGINE=InnoDB;
+
+CREATE TABLE event_public_content (
+ event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ slug VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+ visibility VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(visibility IN('draft','public','archived')),
+ summary VARCHAR(1000) NOT NULL, publish_at DATETIME(6) NULL,
+ policy_revision INT NOT NULL DEFAULT 1 CHECK(policy_revision>0), version INT NOT NULL CHECK(version>0),
+ CHECK((visibility='public' AND publish_at IS NOT NULL) OR (visibility<>'public' AND publish_at IS NULL)),
+ FOREIGN KEY(event_id) REFERENCES events(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
