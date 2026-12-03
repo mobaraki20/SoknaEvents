@@ -40,13 +40,23 @@ final class TransactionCore {
   $r=$this->row('SELECT auth_epoch FROM users WHERE id=? AND enabled=1',[$actor]);
   return $r!==null&&(string)$r['auth_epoch']===$epoch;
  }
- public function holdStandard(string $actor,string $epoch,array $b):array {return $this->hold($actor,$epoch,$b,null);}
+ public function holdStandard(string $actor,string $epoch,array $b):array {return $this->hold($actor,$epoch,$b,null,null,null);}
  public function holdDiscount(string $actor,string $epoch,array $b,string $kind,int $value,string $reason):array {
   $reason=trim($reason);
-  if(!preg_match('/^[a-f0-9]{32}$/D',$b['key']??'')||!in_array($kind,['percent','fixed'],true)||$value<1||$value>100000000000000000||($kind==='percent'&&$value>99)||$reason===''||!preg_match('//u',$reason)||preg_match('/\p{Cc}/u',$reason)||mb_strlen($reason,'UTF-8')>250)throw new RuntimeException('invalid discount');
-  return $this->hold($actor,$epoch,$b,[$kind,$value,$reason]);
+  if(!is_string($b['key']??null)||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!in_array($kind,['percent','fixed'],true)||$value<1||$value>100000000000000000||($kind==='percent'&&$value>99)||$reason===''||!preg_match('//u',$reason)||preg_match('/\p{Cc}/u',$reason)||!self::privateNote($reason,250))throw new RuntimeException('invalid discount');
+  return $this->hold($actor,$epoch,$b,[$kind,$value,$reason],null,null);
  }
- private function hold(string $actor,string $epoch,array $b,?array $manual):array {
+ public function holdGuest(string $actor,string $epoch,array $b,string $category,?string $inviter,string $reason):array{
+  $reason=trim($reason);$inviter=$inviter===null?null:trim($inviter);
+  if(!is_string($b['key']??null)||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!in_array($category,['free','invited'],true)||!self::privateNote($reason,250)||($category==='invited'&&($inviter===null||!self::privateNote($inviter,120)))||($category==='free'&&$inviter!==null))throw new RuntimeException('invalid complimentary request');
+  return $this->hold($actor,$epoch,$b,null,[$category,$inviter,$reason],null);
+ }
+ private static function privateNote(string $value,int $max):bool{return $value!==''&&preg_match('//u',$value)===1&&!preg_match('/\p{Cc}/u',$value)&&preg_match('/\A.{1,'. $max .'}\z/us',$value)===1;}
+ public function holdCode(string $actor,string $epoch,array $b,string $code):array{
+  if(!is_string($b['key']??null)||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code))throw new RuntimeException('invalid code request');
+  return $this->hold($actor,$epoch,$b,null,null,$code);
+ }
+ private function hold(string $actor,string $epoch,array $b,?array $manual,?array $guest,?string $code):array {
   self::id($actor);
   $fields=['event','type','first','last','phone','source','quantity','key'];
   if(array_diff($fields,array_keys($b))||array_diff(array_keys($b),$fields))throw new RuntimeException('invalid fields');
@@ -54,7 +64,9 @@ final class TransactionCore {
   $first=self::field($b['first'],256);$last=self::field($b['last'],256);
   $phone=$b['phone']===null?null:self::field($b['phone'],64);$source=$b['source'];$qty=$b['quantity'];$key=self::field($b['key'],128);
   if(!in_array($source,['whatsapp','instagram','phone','in_person','other'],true)||!is_int($qty)||$qty<1||$qty>100000)throw new RuntimeException('invalid fields');
-  $fingerprint=hash('sha256',json_encode($manual===null?[$event,$type,$first,$last,$phone,$source,$qty]:['manual-discount-v1',$event,$type,$first,$last,$phone,$source,$qty,...$manual],JSON_THROW_ON_ERROR));
+  $common=[$event,$type,$first,$last,$phone,$source,$qty];
+  $args=match(true){$manual!==null=>['manual-discount-v1',...$common,...$manual],$guest!==null=>['complimentary-v1',...$common,...$guest],$code!==null=>['discount-code-v1',...$common,$code],default=>$common};
+  $fingerprint=hash('sha256',json_encode($args,JSON_THROW_ON_ERROR));
   if($this->db->inTransaction())throw new RuntimeException('nested transaction');
   $this->db->beginTransaction();
   try{
@@ -66,6 +78,7 @@ final class TransactionCore {
    if(!$ev||$ev['org_id']!==$user['org_id'])throw new RuntimeException('forbidden');
    if(!$this->row('SELECT 1 FROM event_access ea JOIN user_roles ur ON ur.user_id=ea.user_id JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ea.user_id=? AND ea.event_id=? AND rp.permission=? LIMIT 1',[$actor,$event,'reservations.write']))throw new RuntimeException('forbidden');
    if($manual!==null)$this->requirePermission($actor,$event,'reservations.discount');
+   if($guest!==null)$this->requirePermission($actor,$event,'reservations.complimentary');
    $moment=(string)$this->q('SELECT UTC_TIMESTAMP(6)')->fetchColumn();
    try{$this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at) VALUES('hold',?,?,?,'in_progress',?)",[$actor,$key,$fingerprint,$moment]);}
    catch(PDOException $e){
@@ -83,22 +96,36 @@ final class TransactionCore {
    $typeOccupied=(int)$this->q("SELECT COALESCE(SUM(i.quantity),0) FROM reservation_items i JOIN reservations r ON r.id=i.reservation_id WHERE i.ticket_type_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?))",[$type,$moment])->fetchColumn();
    if($occupied+$qty>(int)$ev['capacity']||($tt['quota']!==null&&$typeOccupied+$qty>(int)$tt['quota']))throw new RuntimeException('capacity insufficient');
    $rid=self::uuid();$price=(int)$tt['price_irr'];$gross=$price*$qty;
-   $offer=$manual===null?AutomaticOffers::calculate($qty,$price,(int)$ev['group_min'],(int)$ev['group_percent'],(int)$ev['gift_paid'],(int)$ev['gift_free']):null;
+   $offer=$manual===null&&$guest===null?AutomaticOffers::calculate($qty,$price,(int)$ev['group_min'],(int)$ev['group_percent'],(int)$ev['gift_paid'],(int)$ev['gift_free']):null;
    $delta=$offer===null?0:(int)$offer['discount_irr'];
    if($offer!==null){if($delta<=0||$delta>=$gross)throw new RuntimeException('invalid offer amount');$offer['event_version']=(int)$ev['version'];}
    $manualAudit=null;
    if($manual!==null){[$kind,$value,$reason]=$manual;$delta=$kind==='fixed'?$value:intdiv($gross,100)*$value+intdiv(($gross%100)*$value,100);if($delta<1||$delta>=$gross)throw new RuntimeException('discount outside paid amount');$manualAudit=['kind'=>$kind,'value'=>(string)$value,'gross_irr'=>(string)$gross,'discount_irr'=>(string)$delta,'amount_irr'=>(string)($gross-$delta)];}
+   $codeId=null;$codeApplied=null;
+   if($guest!==null)$delta=$gross;
+   if($code!==null){
+    $coupon=$this->row("SELECT * FROM event_discount_codes WHERE event_id=? AND code=? AND enabled=1 AND expires_at>?",[$event,$code,$moment]);
+    if(!$coupon)throw new RuntimeException('code unavailable');
+    $used=(int)$this->q("SELECT COUNT(*) FROM reservations r WHERE r.discount_code_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?) OR (r.status='cancelled' AND EXISTS(SELECT 1 FROM tickets t WHERE t.reservation_id=r.id)))",[$coupon['id'],$moment])->fetchColumn();
+    if($used>=(int)$coupon['max_uses'])throw new RuntimeException('code unavailable');
+    $value=(int)$coupon['value'];$discount=$coupon['kind']==='fixed'?$value:intdiv($gross,100)*$value+intdiv(($gross%100)*$value,100);
+    if($discount<=0||$discount>=$gross)throw new RuntimeException('invalid code amount');
+    $codeApplied=$discount>$delta;
+    if($codeApplied){$delta=$discount;$codeId=$coupon['id'];$offer=['kind'=>'code','code'=>$code,'code_id'=>$codeId,'discount_irr'=>(string)$delta,'event_version'=>(int)$ev['version'],'value'=>(string)$value,'value_kind'=>$coupon['kind']];}
+   }
    $amount=$gross-$delta;$expires=$now->modify('+24 hours')->format('Y-m-d H:i:s.u');
-   $this->q("INSERT INTO reservations(id,event_id,booking_code,first_name_snapshot,last_name_snapshot,phone_snapshot,source,category,status,quantity,expires_at,version,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,'held',?,?,1,?,?)",[$rid,$event,'EV-'.str_replace('-','',$rid),$first,$last,$phone,$source,$price===0?'free':'paid',$qty,$expires,$actor,$moment]);
+   $this->q("INSERT INTO reservations(id,event_id,booking_code,first_name_snapshot,last_name_snapshot,phone_snapshot,source,category,status,quantity,expires_at,version,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,'held',?,?,1,?,?)",[$rid,$event,'EV-'.str_replace('-','',$rid),$first,$last,$phone,$source,$guest!==null?$guest[0]:($price===0?'free':'paid'),$qty,$expires,$actor,$moment]);
    $this->q('INSERT INTO reservation_items(id,reservation_id,event_id,ticket_type_id,quantity,unit_price_irr,discount_irr,line_total_irr) VALUES(?,?,?,?,?,?,?,?)',[self::uuid(),$rid,$event,$type,$qty,$price,$delta,$amount]);
    $response=['reservation_id'=>$rid,'status'=>'held','amount_irr'=>(string)$amount,'quantity'=>$qty];
    $this->q("INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at) VALUES(?,?,?,'reservation.held','reservation',?,?,?)",[self::uuid(),$ev['org_id'],$actor,$rid,$key,$moment]);
    if($offer!==null){
     $json=json_encode($offer,JSON_THROW_ON_ERROR);
-    $this->q('UPDATE reservations SET automatic_offer=? WHERE id=? AND event_id=?',[$json,$rid,$event]);
+    $this->q('UPDATE reservations SET automatic_offer=?,discount_code_id=? WHERE id=? AND event_id=?',[$json,$codeId,$rid,$event]);
     $response+=['gross_irr'=>(string)$gross,'discount_irr'=>(string)$delta,'automatic_offer'=>$offer];
-    $this->q("INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at,safe_after_json) VALUES(?,?,?,'reservation.automatic_offer','reservation',?,?,?,?)",[self::uuid(),$ev['org_id'],$actor,$rid,$key,$moment,$json]);
+    $this->audit($ev,$actor,$codeApplied===true?'reservation.discount_code':'reservation.automatic_offer','reservation',$rid,$key,$moment,$offer);
    }
+   if($codeApplied!==null)$response['code_applied']=$codeApplied;
+   if($guest!==null){$this->q('UPDATE reservations SET inviter_name=?,complimentary_reason=? WHERE id=? AND event_id=?',[$guest[1],$guest[2],$rid,$event]);$this->audit($ev,$actor,'reservation.complimentary','reservation',$rid,$key,$moment,['category'=>$guest[0],'amount_irr'=>'0']);}
    if($manualAudit!==null){
     $this->q('UPDATE reservations SET manual_discount_reason=? WHERE id=? AND event_id=?',[$manual[2],$rid,$event]);
     $response+=['gross_irr'=>(string)$gross,'discount_irr'=>(string)$delta];
@@ -243,6 +270,32 @@ final class TransactionCore {
    $rows=$this->q("SELECT id FROM reservations WHERE event_id=? AND status='held' AND expires_at<=? ORDER BY expires_at,id LIMIT ".$limit." FOR UPDATE",[$event,$moment])->fetchAll(PDO::FETCH_COLUMN);
    foreach($rows as $id){$this->q("UPDATE reservations SET status='expired',version=version+1 WHERE id=?",[$id]);$this->audit($ev,$actor,'reservation.expired','reservation',$id,'expiry:'.$id,$moment);}
    return count($rows);
+  });
+ }
+
+ /** Expiration is a strict local Asia/Tehran YYYY-MM-DDTHH:MM value, as in the original UI. */
+ public function setDiscountCode(string $actor,string $epoch,string $event,int $version,string $code,?string $kind,?int $value,?int $limit,?string $expires,bool $disable):array{
+  if(!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code))throw new RuntimeException('invalid code');
+  return $this->atomic(function()use($actor,$epoch,$event,$version,$code,$kind,$value,$limit,$expires,$disable){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');
+   if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
+   $moment=$this->moment();
+   if($disable){
+    if($kind!==null||$value!==null||$limit!==null||$expires!==null)throw new RuntimeException('invalid disable');
+    $r=$this->row('SELECT id FROM event_discount_codes WHERE event_id=? AND code=? AND enabled=1',[$event,$code]);if(!$r)throw new RuntimeException('unavailable code');$cid=$r['id'];
+    $this->q('UPDATE event_discount_codes SET enabled=0 WHERE id=?',[$cid]);
+   }else{
+    $local=$expires===null?false:DateTimeImmutable::createFromFormat('!Y-m-d\TH:i',$expires,new DateTimeZone('Asia/Tehran'));
+    if(!$local||$local->format('Y-m-d\TH:i')!==$expires||!in_array($kind,['percent','fixed'],true)||$value===null||$value<1||$value>100000000000000000||($kind==='percent'&&$value>99)||$limit===null||$limit<1||$limit>100000)throw new RuntimeException('invalid code terms');
+    $until=$local->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.u');
+    if($until<=$moment||$until>$ev['ends_at'])throw new RuntimeException('invalid code terms');
+    if((int)$this->q('SELECT COUNT(*) FROM event_discount_codes WHERE event_id=?',[$event])->fetchColumn()>=50)throw new RuntimeException('code limit');
+    if($this->row('SELECT id FROM event_discount_codes WHERE event_id=? AND code=?',[$event,$code]))throw new RuntimeException('code already exists');
+    $cid=self::uuid();$this->q('INSERT INTO event_discount_codes(id,event_id,code,kind,value,max_uses,expires_at,enabled,created_at) VALUES(?,?,?,?,?,?,?,1,?)',[$cid,$event,$code,$kind,$value,$limit,$until,$moment]);
+   }
+   $new=$version+1;$this->q('UPDATE events SET version=? WHERE id=?',[$new,$event]);
+   $this->audit($ev,$actor,'event.discount_code','event',$event,self::uuid(),$moment,['code_id'=>$cid,'disabled'=>$disable,'version'=>$new]);
+   return ['id'=>$event,'version'=>$new];
   });
  }
 }

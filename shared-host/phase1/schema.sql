@@ -57,6 +57,17 @@ CREATE TABLE ticket_types (
  quota INT NULL CHECK(quota>0), enabled TINYINT NOT NULL CHECK(enabled IN(0,1)),
  UNIQUE(id,event_id), FOREIGN KEY(event_id) REFERENCES events(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE event_discount_codes (
+ id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ code VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(kind IN('percent','fixed')),
+ value BIGINT NOT NULL CHECK(value BETWEEN 1 AND 100000000000000000),
+ max_uses INT NOT NULL CHECK(max_uses BETWEEN 1 AND 100000),
+ expires_at DATETIME(6) NOT NULL, enabled TINYINT NOT NULL CHECK(enabled IN(0,1)), created_at DATETIME(6) NOT NULL,
+ CHECK(kind<>'percent' OR value<=99),
+ UNIQUE(event_id,code), UNIQUE(id,event_id), FOREIGN KEY(event_id) REFERENCES events(id)
+) ENGINE=InnoDB;
 CREATE TABLE reservations (
  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
  event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -70,6 +81,10 @@ CREATE TABLE reservations (
  created_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL, created_at DATETIME(6) NOT NULL,
  automatic_offer JSON NULL,
  manual_discount_reason VARCHAR(250) NULL,
+ inviter_name VARCHAR(120) NULL, complimentary_reason VARCHAR(250) NULL,
+ discount_code_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ FOREIGN KEY(discount_code_id,event_id) REFERENCES event_discount_codes(id,event_id),
+ INDEX reservation_discount_code(discount_code_id),
  CHECK(admitted_count>=0 AND admitted_count<=quantity), CHECK(status<>'held' OR expires_at IS NOT NULL),
  FOREIGN KEY(event_id) REFERENCES events(id), FOREIGN KEY(created_by) REFERENCES users(id),
  UNIQUE(id,event_id), INDEX reservation_capacity(event_id,status,expires_at)

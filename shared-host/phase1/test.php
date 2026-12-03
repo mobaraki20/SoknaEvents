@@ -18,7 +18,7 @@ if(($argv[1]??'')==='worker'){
 $p=db();$g=new TransactionCore($p);
 check('dedicated empty schema and ordinary non-root account',(string)$p->query('SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&str_starts_with((string)$p->query('SELECT CURRENT_USER()')->fetchColumn(),'events_qa@')&&(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===0);
 $sql=preg_replace('/^--.*$/m','',file_get_contents(__DIR__.'/schema.sql'));foreach(explode(';',$sql) as $statement){$statement=trim($statement);if($statement!=='')$p->exec($statement);}
-check('all 17 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===17);
+check('all 18 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===18);
 $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");
 $hash=password_hash('disposable-test-only',PASSWORD_ARGON2ID);
 foreach([1,2,3] as $i)execq($p,"INSERT INTO users VALUES(?,'installation',?,?,1,1,UTC_TIMESTAMP(6))",[id($i),'qa-'.$i,$hash]);
@@ -144,3 +144,31 @@ reject(fn()=>$g->admitQr(id(1),'1',id(16),$token,2,'too-many'),'admission exceed
 $ad2=$g->admitQr(id(1),'1',id(16),$token,1,'admit-last');check('full admission and used state',$ad2['remaining']===0&&$g->previewQr(id(1),'1',id(16),$token)['status']==='used');
 reject(fn()=>$g->retrieveTicket(id(1),'1',id(16),$manual['reservation_id'],$crypto,'qa-v1'),'ticket unavailable');check('used ticket cannot be redistributed',true);
 echo "SHARED_HOST_PAYMENT_TICKET_ADMISSION_PASS; NOT INSTALLABLE\n";
+
+execq($p,"INSERT INTO role_permissions VALUES(?,'reservations.complimentary')",[id(4)]);
+$guestBody=body(16,27,str_repeat('c',32),2);
+reject(fn()=>$g->holdGuest(id(1),'1',$guestBody,'invited',null,'QA'),'invalid complimentary request');check('invited guest requires inviter',true);
+$guest=$g->holdGuest(id(1),'1',$guestBody,'invited','QA inviter','QA event invitation');
+$guestRow=$p->query("SELECT r.category,r.inviter_name,r.complimentary_reason,i.unit_price_irr,i.discount_irr,i.line_total_irr FROM reservations r JOIN reservation_items i ON i.reservation_id=r.id WHERE r.id='".$guest['reservation_id']."'")->fetch(PDO::FETCH_ASSOC);
+check('complimentary retains base price and inviter with zero payable',$guest['amount_irr']==='0'&&$guestRow['category']==='invited'&&$guestRow['inviter_name']==='QA inviter'&&$guestRow['complimentary_reason']==='QA event invitation'&&(string)$guestRow['unit_price_irr']==='125001'&&(string)$guestRow['discount_irr']==='250002'&&(string)$guestRow['line_total_irr']==='0');
+check('guest exact replay',$g->holdGuest(id(1),'1',$guestBody,'invited','QA inviter','QA event invitation')==$guest);
+reject(fn()=>$g->holdStandard(id(1),'1',$guestBody),'idempotency mismatch');check('guest cannot be changed by replay',true);
+$guestConf=$g->confirmManual(id(1),'1',cb($guest['reservation_id'],'0','none','guest-confirm'),$crypto);
+check('complimentary ticket without payment',$guestConf['status']==='confirmed'&&(int)$p->query('SELECT COUNT(*) FROM payment_entries')->fetchColumn()===1);
+execq($p,"INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,capacity,status,registration_status,version,group_min,group_percent) VALUES(?,'installation','QA codes','QA','Asia/Tehran',UTC_TIMESTAMP(6)+INTERVAL 1 DAY,UTC_TIMESTAMP(6)+INTERVAL 2 DAY,50,'scheduled','open',1,2,20)",[id(17)]);
+execq($p,'INSERT INTO event_access VALUES(?,?)',[id(1),id(17)]);
+execq($p,"INSERT INTO ticket_types VALUES(?,?,'QA code type',100000,NULL,1)",[id(29),id(17)]);
+$until=(new DateTimeImmutable('now',new DateTimeZone('Asia/Tehran')))->modify('+1 day')->format('Y-m-d\TH:i');
+check('versioned event discount code creation',$g->setDiscountCode(id(1),'1',id(17),1,'SAVE10','percent',10,1,$until,false)['version']===2);
+$weak=$g->holdCode(id(1),'1',body(17,29,str_repeat('d',32),2),'SAVE10');
+check('automatic offer beats weaker code and consumes no code quota',$weak['code_applied']===false&&$weak['discount_irr']==='40000'&&(int)$p->query('SELECT COUNT(*) FROM reservations WHERE discount_code_id IS NOT NULL')->fetchColumn()===0);
+$strong=$g->holdCode(id(1),'1',body(17,29,str_repeat('e',32)),'SAVE10');
+check('winning code applied with exact price and durable identity',$strong['code_applied']===true&&$strong['amount_irr']==='90000'&&$strong['automatic_offer']['kind']==='code');
+reject(fn()=>$g->holdCode(id(1),'1',body(17,29,str_repeat('f',32)),'SAVE10'),'code unavailable');check('code maximum uses enforced',true);
+execq($p,'UPDATE reservations SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=?',[$strong['reservation_id']]);
+$next=$g->holdCode(id(1),'1',body(17,29,str_repeat('1',32)),'SAVE10');
+check('expired hold releases code quota',$next['code_applied']===true);
+check('code disable versioned',$g->setDiscountCode(id(1),'1',id(17),2,'SAVE10',null,null,null,null,true)['version']===3);
+check('disabled code preserves historical replay',$g->holdCode(id(1),'1',body(17,29,str_repeat('1',32)),'SAVE10')==$next);
+reject(fn()=>$g->holdCode(id(1),'1',body(17,29,str_repeat('2',32)),'SAVE10'),'code unavailable');check('disabled code rejects new reservations',true);
+echo "SHARED_HOST_COMPLIMENTARY_AND_CODES_PASS; NOT INSTALLABLE\n";
