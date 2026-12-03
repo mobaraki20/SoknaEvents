@@ -34,7 +34,7 @@ if(($argv[1]??'')==='adjust-race-worker'){
 $p=db();$g=new TransactionCore($p);
 check('dedicated empty schema and ordinary non-root account',(string)$p->query('SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&str_starts_with((string)$p->query('SELECT CURRENT_USER()')->fetchColumn(),'events_qa@')&&(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===0);
 $sql=preg_replace('/^--.*$/m','',file_get_contents(__DIR__.'/schema.sql'));foreach(explode(';',$sql) as $statement){$statement=trim($statement);if($statement!=='')$p->exec($statement);}
-check('all 22 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===22);
+check('all 24 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===24);
 $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");
 $p->exec("INSERT INTO iam_mutex VALUES('installation')");
 $hash=password_hash('disposable-test-only',PASSWORD_ARGON2ID);
@@ -103,7 +103,7 @@ echo "SHARED_HOST_STANDARD_HOLD_AND_OFFERS_PASS; NOT INSTALLABLE\n";
 use SoknaEvents\TicketCrypto;
 $crypto=new TicketCrypto(random_bytes(32),'qa-v1');
 foreach(['reservations.confirm','payments.manual','tickets.distribute','admission.confirm:event','reservations.discount'] as $perm)execq($p,'INSERT INTO role_permissions VALUES(?,?)',[id(4),$perm]);
-execq($p,"INSERT INTO brand_profiles VALUES(?,'installation',1,'QA historical','Events','{}',UTC_TIMESTAMP(6))",[id(31)]);
+execq($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',1,'QA historical','Events','{}',UTC_TIMESTAMP(6))",[id(31)]);
 execq($p,"INSERT INTO active_brands VALUES('installation',?)",[id(31)]);
 execq($p,"INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,admission_from,admission_to,capacity,status,registration_status,version,group_min,group_percent) VALUES(?,'installation','QA financial','QA venue','Asia/Tehran',UTC_TIMESTAMP(6)+INTERVAL 1 DAY,UTC_TIMESTAMP(6)+INTERVAL 2 DAY,UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,20,'scheduled','open',1,2,20)",[id(16)]);
 execq($p,'INSERT INTO event_access VALUES(?,?)',[id(1),id(16)]);
@@ -137,7 +137,7 @@ $material=$g->retrieveTicket(id(1),'1',id(16),$manual['reservation_id'],$crypto,
 $stored=$p->query('SELECT token_hash,token_ciphertext FROM tickets')->fetch(PDO::FETCH_ASSOC);
 check('token encrypted and hash matches, never in confirm response',hash_equals($stored['token_hash'],hash('sha256',$material['token']))&&!str_contains($stored['token_ciphertext'],$material['token'])&&!str_contains(json_encode($confirmed),$material['token']));
 reject(fn()=>$g->retrieveTicket(id(3),'1',id(16),$manual['reservation_id'],$crypto,'qa-v1'),'forbidden');check('ticket distribution scope enforced',true);
-execq($p,"INSERT INTO brand_profiles VALUES(?,'installation',2,'QA new','Events','{}',UTC_TIMESTAMP(6))",[id(32)]);
+execq($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',2,'QA new','Events','{}',UTC_TIMESTAMP(6))",[id(32)]);
 execq($p,"UPDATE active_brands SET brand_profile_id=? WHERE org_id='installation'",[id(32)]);
 check('historical ticket display and token unchanged after brand switch',$g->retrieveTicket(id(1),'1',id(16),$manual['reservation_id'],$crypto,'qa-v1')===$material&&$material['display']['brand']==='QA historical');
 $free=$g->holdStandard(id(1),'1',body(16,28,'free-confirm'));
@@ -386,3 +386,41 @@ $g->eventAction(id(1),'1',id(61),7,'publish');
 $g->cancelEvent(id(1),'1',id(61),8,'QA cancellation',key32(301));
 check('cancel archives public catalog and removes public listing',$g->publishedEvents()['events']===[]&&$p->query("SELECT visibility FROM event_public_content WHERE event_id='".id(61)."'")->fetchColumn()==='archived');
 echo "SHARED_HOST_EVENT_CATALOG_PASS; NOT INSTALLABLE\n";
+
+execq($p,"INSERT INTO role_permissions VALUES(?,'brand.manage')",[id(4)]);
+$root=sys_get_temp_dir().'/sokna-media-'.bin2hex(random_bytes(12));mkdir($root,0700);
+try{
+ $im=imagecreatetruecolor(32,24);imagefill($im,0,0,imagecolorallocate($im,12,34,56));ob_start();imagepng($im);$img=base64_encode(ob_get_clean());
+ $brand=$g->readBrand(id(1),'1');$b=['revision'=>$brand['revision'],'display_name'=>'سکنا آزمایشی','product_name'=>'رویدادها','palette'=>'navy','phone'=>'+989123456789','email'=>'qa@example.invalid','logo_action'=>'replace','image'=>$img];
+ reject(fn()=>$g->saveBrand($staff,'5',$b,$root),'forbidden');check('brand permission before file write',glob($root.'/*')===[]);
+ $a=$g->saveBrand(id(1),'1',$b,$root);$logo=$a['logo_id'];$raw=$g->brandImage($logo,$root);
+ check('brand logo immutable JPEG and settings revision',$a['revision']===$brand['revision']+1&&$a['palette']==='navy'&&getimagesizefromstring($raw)[2]===IMAGETYPE_JPEG&&hash('sha256',$raw)===hash_file('sha256',$root.'/'.$logo.'.jpg'));
+ reject(fn()=>$g->saveBrand(id(1),'1',$b,$root),'stale profile');check('stale brand revision blocked without new file',count(glob($root.'/*'))===1);
+ $b['revision']=$a['revision'];$b['logo_action']='keep';$b['image']=null;
+ check('unchanged brand does not create revision',$g->saveBrand(id(1),'1',$b,$root)==$a);
+ $eb2=$eb;$eb2['id']=id(62);$eb2['slug']='portable-media';$g->saveEvent(id(1),'1',$eb2);
+ $g->changeMedia(id(1),'1',id(62),1,'cover',null,$img,$root);
+ $cover=$g->manageMedia(id(1),'1',id(62))['images'][0]['id'];
+ check('draft cover restricted to authorized staff',$g->eventImage(null,null,$cover,$root)===null&&is_string($g->eventImage(id(1),'1',$cover,$root)));
+ $g->changeMedia(id(1),'1',id(62),2,'gallery',null,$img,$root);
+ check('independent gallery and cover stored',$g->manageMedia(id(1),'1',id(62))['version']===3&&count($g->manageMedia(id(1),'1',id(62))['images'])===2);
+ reject(fn()=>$g->changeMedia(id(1),'1',id(62),2,'cover',null,$img,$root),'stale or immutable event');check('media stale revision rejected',true);
+ $g->eventAction(id(1),'1',id(62),3,'schedule');$g->eventAction(id(1),'1',id(62),4,'open');$g->eventAction(id(1),'1',id(62),5,'publish');
+ check('published event media visible without account',count($g->publishedMedia()['images'])===2&&is_string($g->eventImage(null,null,$cover,$root)));
+ $type=$g->tariffList(id(1),'1',id(62))['tariffs'][0]['id'];$h=$g->holdStandard(id(1),'1',['event'=>id(62),'type'=>$type,'first'=>'QA','last'=>'Visual','phone'=>null,'source'=>'in_person','quantity'=>1,'key'=>'visual-hold']);
+ $k1=random_bytes(32);$k2=random_bytes(32);$ring=new \SoknaEvents\TicketKeyring([['version'=>'visual1','key'=>base64_encode($k1)],['version'=>'visual2','key'=>base64_encode($k2)]],'visual1');
+ $g->confirmManual(id(1),'1',cb($h['reservation_id'],'250000','cash','visual-confirm',62),$ring->activeCrypto());
+ $hist=$g->retrieveTicket(id(1),'1',id(62),$h['reservation_id'],$ring,null,$root);
+ check('ticket includes revision palette and verified embedded historical logo',$hist['visual']['palette']==='navy'&&$hist['visual']['revision']===$a['revision']&&base64_decode($hist['visual']['logo_jpeg'],true)===$raw);
+ $b['display_name']='برند تازه';$b['palette']='plum';$b['logo_action']='remove';
+ $new=$g->saveBrand(id(1),'1',$b,$root);$ring2=new \SoknaEvents\TicketKeyring([['version'=>'visual1','key'=>base64_encode($k1)],['version'=>'visual2','key'=>base64_encode($k2)]],'visual2');
+ check('historic ticket unchanged after key rotation and logo removal',$g->retrieveTicket(id(1),'1',id(62),$h['reservation_id'],$ring2,null,$root)===$hist&&$g->brandImage($logo,$root)===null&&$new['logo_id']===null);
+ execq($p,'INSERT INTO event_access VALUES(?,?)',[id(42),id(62)]);
+ $report=$g->eventReport(id(42),'1',id(62),$root);
+ check('current report uses new brand without exposing finance',$report['visual']['revision']===$new['revision']&&$report['visual']['palette']==='plum'&&$report['visual']['logo_jpeg']===null&&$report['finance']===null);
+ $path=$root.'/'.$logo.'.jpg';file_put_contents($path,'corrupt');reject(fn()=>$g->retrieveTicket(id(1),'1',id(62),$h['reservation_id'],$ring2,null,$root),'historical logo unavailable');check('corrupted historical logo fails closed',true);file_put_contents($path,$raw);
+ $g->eventAction(id(1),'1',id(62),6,'unpublish');
+ check('unpublish withdraws public media immediately',$g->publishedMedia()['images']===[]&&$g->eventImage(null,null,$cover,$root)===null);
+ $g->changeMedia(id(1),'1',id(62),7,'remove',$cover,null,$root);check('removed cover no longer accessible but immutable bytes retained',$g->eventImage(id(1),'1',$cover,$root)===null&&is_file($root.'/'.$cover.'.jpg'));
+}finally{foreach(glob($root.'/*') as $path)unlink($path);rmdir($root);}
+echo "SHARED_HOST_VISUAL_MEDIA_PASS; NOT INSTALLABLE\n";

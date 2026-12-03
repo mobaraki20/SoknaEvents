@@ -211,3 +211,28 @@ CREATE TABLE event_public_content (
  CHECK((visibility='public' AND publish_at IS NOT NULL) OR (visibility<>'public' AND publish_at IS NULL)),
  FOREIGN KEY(event_id) REFERENCES events(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE media_assets (
+ id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ org_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ storage_key VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+ mime VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(mime='image/jpeg'),
+ bytes INT NOT NULL CHECK(bytes BETWEEN 1 AND 1048576),
+ sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ width INT NOT NULL CHECK(width BETWEEN 1 AND 1600), height INT NOT NULL CHECK(height BETWEEN 1 AND 1600),
+ status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(status='ready'),
+ access_class VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(access_class='public_derivative'),
+ created_at DATETIME(6) NOT NULL,
+ UNIQUE(id,org_id), FOREIGN KEY(org_id) REFERENCES organizations(id)
+) ENGINE=InnoDB;
+ALTER TABLE brand_profiles ADD COLUMN organizer_logo_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ ADD FOREIGN KEY(organizer_logo_id,org_id) REFERENCES media_assets(id,org_id);
+CREATE TABLE event_media (
+ event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ asset_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ role VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(role IN('cover','gallery')),
+ sort_order INT NOT NULL CHECK(sort_order>=0),
+ PRIMARY KEY(event_id,asset_id), UNIQUE(event_id,role,sort_order),
+ FOREIGN KEY(event_id) REFERENCES events(id), FOREIGN KEY(asset_id) REFERENCES media_assets(id),
+ CHECK(role<>'cover' OR sort_order=0)
+) ENGINE=InnoDB;

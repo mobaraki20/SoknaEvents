@@ -4,6 +4,12 @@ namespace SoknaEvents\SharedHost;
 use PDO; use PDOException; use RuntimeException; use Throwable; use DateTimeImmutable; use DateTimeZone;
 require_once __DIR__.'/AutomaticOffers.php';
 require_once __DIR__.'/EventCatalog.php';
+require_once __DIR__.'/ImageCodec.php';
+require_once __DIR__.'/VisualSnapshot.php';
+require_once __DIR__.'/TicketKeyring.php';
+require_once __DIR__.'/Appearance.php';
+use SoknaEvents\TicketKeyring;
+use SoknaEvents\VisualSnapshot;
 require_once __DIR__.'/TicketCrypto.php';
 use SoknaEvents\TicketCrypto;
 
@@ -12,7 +18,7 @@ use SoknaEvents\TicketCrypto;
  * Caller is a trusted server adapter; actor and epoch MUST originate in server-side session.
  */
 final class TransactionCore {
- use EventCatalog;
+ use EventCatalog, Appearance;
  public function __construct(private PDO $db) {
   if(PHP_INT_SIZE!==8 || $db->getAttribute(PDO::ATTR_DRIVER_NAME)!=='mysql' || $db->inTransaction())throw new RuntimeException('unsupported connection');
   $db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
@@ -219,18 +225,20 @@ final class TransactionCore {
    return $this->finish('manual-confirm',$actor,$key,['reservation_id'=>$res,'ticket_id'=>$tid,'status'=>'confirmed','amount_irr'=>$amount,'quantity'=>$qty]);
   });
  }
- public function retrieveTicket(string $actor,string $epoch,string $event,string $res,TicketCrypto $crypto,string $keyVersion):array{
+ public function retrieveTicket(string $actor,string $epoch,string $event,string $res,TicketCrypto|TicketKeyring $crypto,?string $keyVersion=null,?string $mediaRoot=null):array{
   self::id($res);
-  return $this->atomic(function()use($actor,$epoch,$event,$res,$crypto,$keyVersion){
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$crypto,$keyVersion,$mediaRoot){
    $ev=$this->lockScope($actor,$epoch,$event,'tickets.distribute');
    $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
    if(!in_array($ev['status'],['scheduled','active'],true)||!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']>=(int)$r['quantity'])throw new RuntimeException('ticket unavailable');
-   $t=$this->row("SELECT t.*,b.display_name,b.revision,b.profile_json FROM tickets t JOIN brand_profiles b ON b.id=t.brand_profile_id WHERE t.reservation_id=? AND t.event_id=? AND t.status='active' AND b.org_id=? FOR UPDATE",[$res,$event,$ev['org_id']]);
-   if(!$t||$t['key_version']!==$keyVersion)throw new RuntimeException('ticket unavailable');
+   $t=$this->row("SELECT t.*,b.display_name,b.product_name,b.org_id,b.revision,b.profile_json,b.organizer_logo_id FROM tickets t JOIN brand_profiles b ON b.id=t.brand_profile_id WHERE t.reservation_id=? AND t.event_id=? AND t.status='active' AND b.org_id=? FOR UPDATE",[$res,$event,$ev['org_id']]);
+   if(!$t)throw new RuntimeException('ticket unavailable');
+   if($crypto instanceof TicketKeyring){if($keyVersion!==null)throw new RuntimeException('invalid key configuration');$crypto=$crypto->forVersion($t['key_version']);}elseif($t['key_version']!==$keyVersion)throw new RuntimeException('ticket unavailable');
    $token=$crypto->decrypt($t['token_ciphertext'],$event,$res);if(!hash_equals($t['token_hash'],hash('sha256',$token)))throw new RuntimeException('ticket unavailable');
    $d=json_decode($t['display_snapshot_json'],true,32,JSON_THROW_ON_ERROR);
    $this->audit($ev,$actor,'ticket.material_requested','ticket',$t['id'],self::uuid(),$this->moment());
-   return ['event'=>$event,'reservation'=>$res,'token'=>$token,'display'=>['brand'=>$t['display_name'],'event_title'=>$d['event_title'],'venue'=>$d['venue'],'starts_at'=>$d['starts_at'],'first'=>$d['first_name'],'last'=>$d['last_name'],'quantity'=>$d['quantity']]];
+   $result=['event'=>$event,'reservation'=>$res,'token'=>$token,'display'=>['brand'=>$t['display_name'],'event_title'=>$d['event_title'],'venue'=>$d['venue'],'starts_at'=>$d['starts_at'],'first'=>$d['first_name'],'last'=>$d['last_name'],'quantity'=>$d['quantity']]];
+   if($mediaRoot!==null)$result['visual']=(new VisualSnapshot(self::mediaRoot($mediaRoot)))->decode($this->visualDescriptor($t));return $result;
   });
  }
  private static function tokenHash(string $token):string{
@@ -392,8 +400,8 @@ final class TransactionCore {
   });
  }
  /** Local financial/attendance report. Finance SQL is never executed for a report-only actor. */
- public function eventReport(string $actor,string $epoch,string $event):array{
-  return $this->atomic(function()use($actor,$epoch,$event){
+ public function eventReport(string $actor,string $epoch,string $event,?string $mediaRoot=null):array{
+  return $this->atomic(function()use($actor,$epoch,$event,$mediaRoot){
    $ev=$this->lockScope($actor,$epoch,$event,'reports.read');$moment=$this->moment();
    $r=$this->row("SELECT COUNT(CASE WHEN status='confirmed' THEN 1 END) confirmed_bookings, COUNT(CASE WHEN status='held' AND expires_at>? THEN 1 END) held_bookings, COUNT(CASE WHEN status='cancelled' THEN 1 END) cancelled_bookings, COUNT(CASE WHEN status='expired' OR (status='held' AND expires_at<=?) THEN 1 END) expired_bookings, COALESCE(SUM(CASE WHEN status='confirmed' THEN quantity ELSE 0 END),0) confirmed_people, COALESCE(SUM(CASE WHEN status='held' AND expires_at>? THEN quantity ELSE 0 END),0) held_people, COALESCE(SUM(CASE WHEN status='confirmed' AND category='paid' THEN quantity ELSE 0 END),0) paid_people, COALESCE(SUM(CASE WHEN status='confirmed' AND category='free' THEN quantity ELSE 0 END),0) free_people, COALESCE(SUM(CASE WHEN status='confirmed' AND category='invited' THEN quantity ELSE 0 END),0) invited_people, COALESCE(SUM(CASE WHEN status='confirmed' THEN admitted_count ELSE 0 END),0) admitted_people FROM reservations WHERE event_id=?",[$moment,$moment,$moment,$event]);
    $counts=array_map('intval',$r);$remaining=$counts['confirmed_people']-$counts['admitted_people'];$finance=null;
@@ -402,7 +410,8 @@ final class TransactionCore {
     $ledger=$this->row("SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE 0 END),0) receipts_irr, COALESCE(SUM(CASE WHEN p.kind='refund' THEN p.amount_irr ELSE 0 END),0) refunds_irr, COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE -p.amount_irr END),0) net_irr FROM payment_entries p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=?",[$event]);
     $finance=array_map('strval',$sales+$ledger);
    }
-   return ['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>$moment,'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance];
+   $result=['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>$moment,'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance];
+   if($mediaRoot!==null)$result['visual']=(new VisualSnapshot(self::mediaRoot($mediaRoot)))->decode($this->visualDescriptor($this->activeBrand($ev['org_id'])));return $result;
   });
  }
 

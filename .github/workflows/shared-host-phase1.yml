@@ -40,9 +40,8 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql
-          php8.3 -l shared-host/phase1/TransactionCore.php
-          php8.3 -l shared-host/phase1/test.php
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-gd
+          find shared-host/phase1 -maxdepth 1 -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
       - name: Ordinary database user transaction and concurrency qualification
         env:
           SOKNA_DISPOSABLE_DB: 'YES'
