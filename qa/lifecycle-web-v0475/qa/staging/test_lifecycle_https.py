@@ -2,11 +2,15 @@
 import base64,http.cookiejar,json,os,pathlib,re,ssl,urllib.request,urllib.error,secrets,sys
 from playwright.sync_api import sync_playwright,expect
 ROOT=pathlib.Path(os.environ['STAGE_ROOT']);OUT=pathlib.Path(os.environ['RUNNER_TEMP'])/'private-stage-evidence'/'lifecycle-web-results.json'
-ORIGIN='https://events-stage.example.invalid';AUTH='Basic '+base64.b64encode(b'qa-gate:disposable-gate-only').decode();checks=[];complete=False
+ORIGIN='https://events-stage.example.invalid';AUTH='Basic '+base64.b64encode(b'qa-gate:disposable-gate-only').decode();checks=[];complete=False;failure=None;phase="setup"
 assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and re.fullmatch(r'pgsql:host=127\.0\.0\.1;port=[0-9]+;dbname=sokna_events_stage_ci',os.environ['SOKNA_PDO_DSN'])
 ctx=ssl.create_default_context(cafile=str(ROOT/'ca.pem'))
 def check(n,v):
  checks.append({'name':n,'passed':bool(v)});print(n,bool(v),flush=True);assert v,n
+class BrowserSignInError(RuntimeError):
+ def __init__(self, step, status):
+  super().__init__('synthetic browser sign-in did not return HTTP 200')
+  self.step=step;self.status=status
 class Client:
  def __init__(self):
   self.jar=http.cookiejar.CookieJar();self.op=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=ctx),urllib.request.HTTPCookieProcessor(self.jar));self.csrf=''
@@ -57,11 +61,24 @@ try:
   page.click('#add');page.fill('#new-name','qa-lifecycle');page.fill('#new-pass',pw);page.select_option('#role',role);page.locator('#scopes input').first.check();manager_submit();expect(row()).to_be_visible();u=target()
   check('new account via real browser and session epoch',u['enabled'] and u['lifecycle_manageable'] and u['event_ids']==[event] and page.input_value('#manager-pass')=='' and page.input_value('#new-pass')=='')
   def login_context(name,password):
-   bc=context();s=bc.request.get(ORIGIN+'/api/session').json();res=bc.request.post(ORIGIN+'/api/login',data={'username':name,'password':password},headers={'Origin':ORIGIN,'X-CSRF-Token':s['csrf']});assert res.status==200
+   bc=context();session=bc.request.get(ORIGIN+'/api/session')
+   if session.status!=200:raise BrowserSignInError('session',session.status)
+   s=session.json();res=bc.request.post(ORIGIN+'/api/login',data={'username':name,'password':password},headers={'Origin':ORIGIN,'X-CSRF-Token':s['csrf']})
+   if res.status!=200:raise BrowserSignInError('login',res.status)
    return bc,res.json()['csrf']
   def post(bc,token,path,body={}):return bc.request.post(ORIGIN+path,data=body,headers={'Origin':ORIGIN,'X-CSRF-Token':token})
-  b1,t1=login_context('qa-lifecycle',pw);b2,t2=login_context('qa-lifecycle',pw)
-  check('two independent browser contexts login and are scoped',post(b1,t1,'/api/staff/events').json()['events'][0]['id']==event and post(b2,t2,'/api/staff/events').status==200)
+  phase='first synthetic staff sign-in'
+  b1,t1=login_context('qa-lifecycle',pw)
+  phase='second synthetic staff sign-in'
+  b2,t2=login_context('qa-lifecycle',pw)
+  phase='synthetic staff event scope'
+  def scope_matches(response,expected_event):
+   if response.status!=200:return False
+   body=response.json()
+   rows=body.get('events') if isinstance(body,dict) else None
+   return isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict) and rows[0].get('id')==expected_event
+  check('two independent browser contexts login and are scoped',all(scope_matches(response,event) for response in (post(b1,t1,'/api/staff/events'),post(b2,t2,'/api/staff/events'))))
+  phase='remaining staff lifecycle checks'
   check('staff cannot list or change accounts',post(b1,t1,'/api/iam/lifecycle/list').status==403 and post(b1,t1,'/api/iam/lifecycle/password',{'target':u['id'],'expected':u['epoch'],'manager_username':'qa-staff','manager_password':'disposable-staff-only','password':np}).status==403)
   row().get_by_role('button',name='تغییر رمز',exact=True).click();page.fill('#new-pass',np);manager_submit();u2=target();check('real browser password change increments epoch',int(u2['epoch'])>int(u['epoch']) and page.input_value('#manager-pass')=='' and page.input_value('#new-pass')=='')
   check('both old browser sessions rejected on protected routes',post(b1,t1,'/api/staff/events').status==401 and post(b2,t2,'/api/report/events').status==401);b1.close();b2.close()
@@ -80,6 +97,10 @@ try:
  check('directory still available and account unchanged after throttle',target()==u4)
  check('logout clears authenticated manager',a.req('/api/logout',{})[0]==200 and a.session()['authenticated'] is False and a.req('/api/iam/lifecycle/list',{})[0]==401)
  complete=True
+except Exception as exc:
+ failure={'phase':phase,'kind':type(exc).__name__}
+ if isinstance(exc,BrowserSignInError):failure.update(step=exc.step,http_status=exc.status)
 finally:
- OUT.parent.mkdir(exist_ok=True);OUT.write_text(json.dumps({'scope':'actual synthetic private CA TLS Nginx PHP-FPM PostgreSQL and Chromium; 032 lifecycle; next-request invalidation only','checks':checks,'all_pass':complete and len(checks)==21 and all(x['passed'] for x in checks)},indent=2))
- if not complete or len(checks)!=21 or not all(x['passed'] for x in checks):raise SystemExit(1)
+ OUT.parent.mkdir(exist_ok=True);OUT.write_text(json.dumps({'scope':'actual synthetic private CA TLS Nginx PHP-FPM PostgreSQL and Chromium; 032 lifecycle; next-request invalidation only','checks':checks,'all_pass':complete and len(checks)==21 and all(x['passed'] for x in checks),'failure':failure},indent=2))
+if failure is not None:print(json.dumps(failure),flush=True)
+if not complete or len(checks)!=21 or not all(x['passed'] for x in checks):raise SystemExit(1)

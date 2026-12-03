@@ -152,4 +152,5 @@ for _ in $(seq 1 50);do [[ ! -e "$root/fpm.pid" && ! -S "$root/fpm.sock" ]] && b
 sed -i '/env\[SOKNA_STAGE_VISUAL\]/a env[SOKNA_STAGE_LIFECYCLE] = SYNTHETIC_LIFECYCLE_ONLY' "$root/fpm.conf"
 sudo php-fpm8.3 -t -y "$root/fpm.conf";sudo php-fpm8.3 -D -y "$root/fpm.conf"
 for _ in $(seq 1 30);do [[ "$(curl --noproxy '*' --cacert "$root/ca.pem" -u qa-gate:disposable-gate-only -s -o /dev/null -w '%{http_code}' https://events-stage.example.invalid/api/session)" == 200 ]] && break;sleep 1;done
-"$RUNNER_TEMP/stage-venv/bin/python" -u "$release/qa/staging/test_lifecycle_https.py"
+# Playwright APIRequestContext uses Node HTTPS, not Chromium's NSS store.
+NODE_EXTRA_CA_CERTS="$root/ca.pem" "$RUNNER_TEMP/stage-venv/bin/python" -u "$release/qa/staging/test_lifecycle_https.py"
