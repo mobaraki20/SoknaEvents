@@ -1,0 +1,85 @@
+<?php
+declare(strict_types=1);
+require __DIR__.'/../phase1/TransactionCore.php';require __DIR__.'/PaymentDecision.php';
+use SoknaEvents\SharedHost\TransactionCore as C;
+use SoknaEvents\TicketKeyring;
+if(getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||!preg_match('/^[1-9][0-9]{0,4}$/D',(string)getenv('DB_PORT')))throw new RuntimeException('CI only');
+function db():PDO{return new PDO('mysql:host=127.0.0.1;port='.getenv('DB_PORT').';dbname=sokna_shared_qa;charset=utf8mb4','events_qa','disposable-ci-only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);}
+function q(PDO $p,string $s,array $a=[]):PDOStatement{$q=$p->prepare($s);$q->execute($a);return $q;}
+function id(int $n):string{return sprintf('00000000-0000-4000-8000-%012d',$n);}
+function check(string $n,bool $v):void{if(!$v)throw new RuntimeException($n);echo "PASS $n\n";}
+function reject(callable $f,string $reason,string $label):void{try{$f();}catch(RuntimeException $e){if($e->getMessage()!==$reason)throw $e;check($label,true);return;}throw new RuntimeException($label);}
+$p=db();$g=new C($p,true);$phone='+989120000000';$provider='qa-provider';
+$ring=new TicketKeyring([['version'=>'initial','key'=>base64_encode(random_bytes(32))]],'initial');
+if(($argv[1]??'')==='race'){
+ $deadline=microtime(true)+10;while(!is_file($argv[2])){if(microtime(true)>$deadline)exit(5);usleep(1000);}
+ $proof=json_decode(file_get_contents($argv[3]),true,16,JSON_THROW_ON_ERROR);$r=$g->reconcilePayment($proof['intent'],$proof,$ring->activeCrypto());echo $r['state'];exit;
+}
+check('fresh isolated candidate database',q($p,'SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&(int)$p->query('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchColumn()===0);
+$schema=file_get_contents(__DIR__.'/../phase1/schema.sql');$schema=str_replace("CHECK(method IN('cash','card_to_card','pos'))","CHECK(method IN('cash','card_to_card','pos','online'))",$schema,$count);if($count!==1)throw new RuntimeException('schema contract');
+$schema.="\n".file_get_contents(__DIR__.'/candidate.sql');
+foreach(explode(';',preg_replace('/^--.*$/m','',$schema)) as $sql)if(trim($sql)!=='')$p->exec(trim($sql));
+check('candidate 27 tables, existing product schema unchanged',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===27);
+$p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");$p->exec("INSERT INTO iam_mutex VALUES('installation')");
+$hash=password_hash('disposable-payment-only',PASSWORD_ARGON2ID);
+q($p,"INSERT INTO users VALUES(?,'installation',?,?,1,1,UTC_TIMESTAMP(6))",[id(1),'qa-payment-staff',$hash]);
+q($p,"INSERT INTO users VALUES(?,'installation',?,?,0,1,UTC_TIMESTAMP(6))",[C::PUBLIC_AUDIT_ACTOR,C::PUBLIC_AUDIT_NAME,$hash]);
+q($p,"INSERT INTO roles VALUES(?,'qa-payment-role')",[id(2)]);
+foreach(['reservations.write','reservations.confirm','payments.manual','tickets.distribute'] as $perm)q($p,'INSERT INTO role_permissions VALUES(?,?)',[id(2),$perm]);q($p,'INSERT INTO user_roles VALUES(?,?)',[id(1),id(2)]);
+q($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',1,'QA historical','Events','{}',UTC_TIMESTAMP(6))",[id(31)]);
+q($p,"INSERT INTO active_brands VALUES('installation',?)",[id(31)]);
+for($n=10;$n<20;$n++){
+ q($p,"INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,capacity,status,registration_status,version) VALUES(?,'installation','QA payment','QA','Asia/Tehran',UTC_TIMESTAMP(6)+INTERVAL 1 DAY,UTC_TIMESTAMP(6)+INTERVAL 2 DAY,10,'scheduled','open',1)",[id($n)]);
+ q($p,'INSERT INTO event_access VALUES(?,?)',[id(1),id($n)]);
+ q($p,"INSERT INTO ticket_types VALUES(?,?,'QA type',?,NULL,1)",[id($n+100),id($n),$n===19?0:125000]);
+ q($p,"INSERT INTO event_public_content(event_id,slug,visibility,summary,publish_at,version) VALUES(?,?,'public','QA',UTC_TIMESTAMP(6)-INTERVAL 1 SECOND,1)",[id($n),'qa-payment-'.$n]);
+}
+function hold(int $n):array{global $g,$phone;$b=['event'=>id($n),'type'=>id($n+100),'first'=>'QA','last'=>'Customer','quantity'=>1,'key'=>bin2hex(random_bytes(16)),'event_version'=>1,'expected_amount_irr'=>$n===19?'0':'125000','code'=>null];$r=$g->holdPublic($phone,$b);return [$r['reservation_id'],$b['key']];}
+function prep(int $n):array{global $g,$phone,$provider;[$r,$k]=hold($n);$i=$g->preparePayment($phone,$r,$k,$provider);return [$r,$k,$i['intent']];}
+function bind(string $i,string $auth):void{global $g,$provider;if(!$g->claimPaymentDispatch($i))throw new RuntimeException('claim');$g->bindPaymentAuthority($i,$provider,$auth);}
+function proof(string $i,string $auth,string $receipt='qa-receipt'):array{global $provider;return ['intent'=>$i,'provider'=>$provider,'authority'=>$auth,'outcome'=>'verified','amount_irr'=>'125000','receipt'=>$receipt];}
+function reconcile(string $i,array $p):array{global $g,$ring;return $g->reconcilePayment($i,$p,$ring->activeCrypto());}
+function counts(string $r):array{global $p;return [(int)q($p,'SELECT COUNT(*) FROM payment_entries WHERE reservation_id=?',[$r])->fetchColumn(),(int)q($p,'SELECT COUNT(*) FROM tickets WHERE reservation_id=?',[$r])->fetchColumn()];}
+[$r,$k,$i]=prep(10);
+reject(fn()=>(new C(db()))->preparePayment($phone,$r,$k,$provider),'payment disabled','candidate off by default');
+reject(fn()=>$g->preparePayment('+989120000001',$r,$k,$provider),'payment unavailable','wrong owner cannot create payment');
+reject(fn()=>$g->preparePayment($phone,$r,str_repeat('0',32),$provider),'payment unavailable','wrong booking key cannot create payment');
+check('exact preparation reuses intent and server price',$g->preparePayment($phone,$r,$k,$provider)['intent']===$i&&$g->preparePayment($phone,$r,$k,$provider)['amount_irr']==='125000');
+reject(fn()=>$g->preparePayment($phone,$r,$k,'other'),'payment provider locked','provider cannot switch');
+reject(fn()=>$g->bindPaymentAuthority($i,$provider,'auth-10'),'payment dispatch required','authority before durable claim denied');
+check('dispatch claimed exactly once',$g->claimPaymentDispatch($i)&&!$g->claimPaymentDispatch($i));
+check('crash or timeout before authority never redispatches',!$g->claimPaymentDispatch($i)&&q($p,'SELECT state FROM payment_intents WHERE id=?',[$i])->fetchColumn()==='dispatching');
+reject(fn()=>reconcile($i,proof($i,'auth-10')),'payment authority required','no credit without bound authority');
+$g->bindPaymentAuthority($i,$provider,'auth-10');
+reject(fn()=>$g->bindPaymentAuthority($i,$provider,'other'),'payment authority locked','authority cannot change');
+$manual=['event'=>id(10),'reservation'=>$r,'amount_irr'=>'125000','method'=>'cash','reference'=>null,'key'=>bin2hex(random_bytes(16))];
+reject(fn()=>$g->confirmManual(id(1),'1',$manual,$ring->activeCrypto()),'online payment requires reconciliation','manual confirmation blocked while payment pending');
+$pr=proof($i,'auth-10');$unknown=array_replace($pr,['outcome'=>'unknown','amount_irr'=>null,'receipt'=>null]);
+check('unknown persisted without ledger or ticket',reconcile($i,$unknown)['state']==='unknown'&&counts($r)===[0,0]);
+check('verified proof commits receipt ticket and intent',reconcile($i,$pr)['state']==='credited'&&counts($r)===[1,1]&&q($p,'SELECT status FROM reservations WHERE id=?',[$r])->fetchColumn()==='confirmed');
+check('online ledger distinguished from manual receipt',q($p,'SELECT method FROM payment_entries WHERE reservation_id=?',[$r])->fetchColumn()==='online');
+check('exact verified replay no duplicate',reconcile($i,$pr)['state']==='credited'&&counts($r)===[1,1]);
+check('owner ticket decryptable after online credit',strlen($g->retrievePublicTicket($phone,$r,$k,$ring)['token'])===64);
+check('contradiction flags review without undoing credit',reconcile($i,array_replace($pr,['receipt'=>'other']))['review']&&q($p,'SELECT state FROM payment_intents WHERE id=?',[$i])->fetchColumn()==='credited'&&counts($r)===[1,1]);
+[$r2,$k2,$i2]=prep(11);$g->claimPaymentDispatch($i2);
+reject(fn()=>$g->bindPaymentAuthority($i2,$provider,'auth-10'),'payment authority collision','provider authority unique');
+$g->bindPaymentAuthority($i2,$provider,'auth-11');
+check('receipt collision cannot credit second reservation',reconcile($i2,proof($i2,'auth-11'))['state']==='review'&&counts($r2)===[0,0]);
+[$r3,$k3,$i3]=prep(12);bind($i3,'auth-12');q($p,'UPDATE reservations SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=?',[$r3]);
+check('late verified payment recorded for review, not ticket',reconcile($i3,proof($i3,'auth-12','late-12'))['state']==='review'&&counts($r3)===[0,0]);
+[$r4,$k4,$i4]=prep(13);bind($i4,'auth-13');
+check('mismatched exact amount requires review',reconcile($i4,array_replace(proof($i4,'auth-13','receipt-13'),['amount_irr'=>'125001']))['state']==='review'&&counts($r4)===[0,0]);
+[$r5,$k5,$i5]=prep(14);bind($i5,'auth-14');$f=array_replace(proof($i5,'auth-14'),['outcome'=>'definite_failure','amount_irr'=>null,'receipt'=>null]);
+check('definite failure no credit',reconcile($i5,$f)['state']==='failed'&&counts($r5)===[0,0]);
+check('late success after definite failure goes to review',reconcile($i5,proof($i5,'auth-14','late-14'))['state']==='review'&&counts($r5)===[0,0]);
+[$free,$fk]=hold(19);reject(fn()=>$g->preparePayment($phone,$free,$fk,$provider),'payment unavailable','free booking excluded from gateway');
+[$r6,$k6,$i6]=prep(15);bind($i6,'auth-15');
+$barrier=sys_get_temp_dir().'/qa-pay-'.bin2hex(random_bytes(16));$file=$barrier.'.json';file_put_contents($file,json_encode(proof($i6,'auth-15','receipt-15')));$workers=[];
+foreach([1,2] as $n){$proc=proc_open([PHP_BINARY,__FILE__,'race',$barrier,$file],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);if(!is_resource($proc))throw new RuntimeException('worker');fclose($pipes[0]);$workers[]=[$proc,$pipes];}
+touch($barrier);$out=[];try{foreach($workers as [$proc,$pipes]){$out[]=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);if(proc_close($proc)!==0)throw new RuntimeException($err);}}finally{unlink($barrier);unlink($file);}
+check('parallel verification produces one ledger and ticket',$out===['credited','credited']&&counts($r6)===[1,1]);
+[$r7,$k7,$i7]=prep(16);bind($i7,'auth-16');
+$p->exec("ALTER TABLE tickets ADD CONSTRAINT qa_payment_fault CHECK(reservation_id<>'".$r7."')");
+try{reconcile($i7,proof($i7,'auth-16','receipt-16'));throw new RuntimeException('failure not triggered');}catch(PDOException){}
+check('actual ticket write failure rolls back ledger intent and observation',counts($r7)===[0,0]&&q($p,'SELECT state FROM payment_intents WHERE id=?',[$i7])->fetchColumn()==='pending'&&q($p,'SELECT COUNT(*) FROM payment_observations WHERE intent_id=?',[$i7])->fetchColumn()==0&&q($p,'SELECT status FROM reservations WHERE id=?',[$r7])->fetchColumn()==='held');
+echo "PAYMENT_DB_QA_PASS; synthetic verification only\n";

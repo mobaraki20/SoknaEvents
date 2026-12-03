@@ -1,0 +1,51 @@
+name: Shared hosting payment transaction candidate
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/payment/**', 'shared-host/phase1/**', '.github/workflows/shared-host-payment.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ordinary-db-account:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: MySQL 8.0
+            image: mysql:8.0
+          - engine: MariaDB 10.6
+            image: mariadb:10.6
+    name: ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root-only
+          MYSQL_DATABASE: sokna_shared_qa
+          MYSQL_USER: events_qa
+          MYSQL_PASSWORD: disposable-ci-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-gd
+          find shared-host/phase1 -maxdepth 1 -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
+      - name: Actual synthetic payment transaction
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: |
+          php8.3 -l shared-host/payment/test-payment-db.php
+          php8.3 shared-host/payment/test-payment-db.php

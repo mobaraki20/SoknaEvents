@@ -22,7 +22,7 @@ final class TransactionCore {
  public const PUBLIC_AUDIT_ACTOR='00000000-0000-4000-8000-ffffffffffff';
  public const PUBLIC_AUDIT_NAME='__sokna_public_audit__';
  use EventCatalog, Appearance, ReadBoundary;
- public function __construct(private PDO $db) {
+ public function __construct(private PDO $db,private bool $paymentCandidate=false) {
   if(PHP_INT_SIZE!==8 || $db->getAttribute(PDO::ATTR_DRIVER_NAME)!=='mysql' || $db->inTransaction())throw new RuntimeException('unsupported connection');
   $db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
   $db->setAttribute(PDO::ATTR_EMULATE_PREPARES,false);
@@ -270,6 +270,12 @@ final class TransactionCore {
    if($amount!=='0')$this->requirePermission($actor,$event,'payments.manual');
    $moment=$this->moment();$old=$this->idem('manual-confirm',$actor,$key,[$event,$res,$amount,$method,$ref],$moment);if($old!==null)return $old;
    $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
+   if($this->paymentCandidate&&$this->row("SELECT 1 FROM payment_intents WHERE reservation_id=? AND state<>'failed'",[$res]))throw new RuntimeException('online payment requires reconciliation');
+   return $this->finish('manual-confirm',$actor,$key,$this->commitConfirmation($ev,$r,$actor,$event,$res,$key,$amount,$method,$ref,'manual-confirm:'.$res,$crypto,$moment));
+  });
+ }
+
+ private function commitConfirmation(array $ev,?array $r,string $actor,string $event,string $res,string $key,string $amount,string $method,?string $ref,string $source,TicketCrypto $crypto,string $moment):array{
    if(!$r||$r['status']!=='held'||$r['expires_at']===null||$r['expires_at']<=$moment)throw new RuntimeException('reservation not confirmable');
    if(!in_array($ev['status'],['scheduled','active'],true))throw new RuntimeException('event not confirmable');
    $occupied=(int)$this->q("SELECT COALESCE(SUM(quantity),0) FROM reservations WHERE event_id=? AND (status='confirmed' OR (status='held' AND expires_at>?))",[$event,$moment])->fetchColumn();
@@ -281,15 +287,100 @@ final class TransactionCore {
    if($qty!==(int)$r['quantity']||(string)$total!==$amount||($r['category']==='paid'&&($total<=0||$method==='none'))||($r['category']!=='paid'&&($total!==0||$method!=='none')))throw new RuntimeException('amount or category mismatch');
    if($this->row('SELECT 1 FROM payment_entries WHERE reservation_id=? LIMIT 1',[$res])||$this->row('SELECT 1 FROM tickets WHERE reservation_id=? LIMIT 1',[$res]))throw new RuntimeException('existing financial or ticket history requires review');
    $brand=$this->row('SELECT b.* FROM active_brands a JOIN brand_profiles b ON b.id=a.brand_profile_id AND b.org_id=a.org_id WHERE a.org_id=?',[$ev['org_id']]);if(!$brand)throw new RuntimeException('active brand missing');
-   if($total>0)$this->q("INSERT INTO payment_entries(id,reservation_id,kind,amount_irr,method,external_ref,source_key,actor_id,occurred_at) VALUES(?,?,'receipt',?,?,?,?,?,?)",[self::uuid(),$res,$amount,$method,$ref,'manual-confirm:'.$res,$actor,$moment]);
+   if($total>0)$this->q("INSERT INTO payment_entries(id,reservation_id,kind,amount_irr,method,external_ref,source_key,actor_id,occurred_at) VALUES(?,?,'receipt',?,?,?,?,?,?)",[self::uuid(),$res,$amount,$method,$ref,$source,$actor,$moment]);
    $material=$crypto->issue($event,$res);$tid=self::uuid();
    $snapshot=['event_title'=>$ev['title'],'venue'=>$ev['venue'],'starts_at'=>(new DateTimeImmutable($ev['starts_at'],new DateTimeZone('UTC')))->format(DATE_ATOM),'first_name'=>$r['first_name_snapshot'],'last_name'=>$r['last_name_snapshot'],'quantity'=>$qty,'booking_code'=>$r['booking_code']];
    $this->q("INSERT INTO tickets(id,reservation_id,event_id,version,token_hash,token_ciphertext,key_version,brand_profile_id,display_snapshot_json,status,issued_at) VALUES(?,?,?,1,?,?,?,?,?,'active',?)",[$tid,$res,$event,$material['hash'],$material['ciphertext'],$material['version'],$brand['id'],json_encode($snapshot,JSON_THROW_ON_ERROR),$moment]);
    $this->q("UPDATE reservations SET status='confirmed',expires_at=NULL,version=version+1 WHERE id=?",[$res]);
-   $this->audit($ev,$actor,'reservation.confirmed','reservation',$res,$key,$moment);
-   return $this->finish('manual-confirm',$actor,$key,['reservation_id'=>$res,'ticket_id'=>$tid,'status'=>'confirmed','amount_irr'=>$amount,'quantity'=>$qty]);
+   $this->audit($ev,$actor,$method==='online'?'public.payment.confirmed':'reservation.confirmed','reservation',$res,$key,$moment);
+   return ['reservation_id'=>$res,'ticket_id'=>$tid,'status'=>'confirmed','amount_irr'=>$amount,'quantity'=>$qty];
+ }
+ /** Candidate-only methods; no external HTTP route or real provider. */
+ private function paymentActor():array{
+  if(!$this->paymentCandidate||!class_exists(\SoknaEvents\Payment\PaymentDecision::class))throw new RuntimeException('payment disabled');
+  $actor=self::PUBLIC_AUDIT_ACTOR;$u=$this->row('SELECT * FROM users WHERE id=? FOR UPDATE',[$actor]);
+  if(!$u||$u['username']!==self::PUBLIC_AUDIT_NAME||(int)$u['enabled']!==0||(string)$u['auth_epoch']!=='1'||$this->row('SELECT 1 FROM user_roles WHERE user_id=? LIMIT 1',[$actor])||$this->row('SELECT 1 FROM event_access WHERE user_id=? LIMIT 1',[$actor]))throw new RuntimeException('public checkout unavailable');
+  return $u;
+ }
+ private static function payId(string $v):void{if(!preg_match('/^[a-f0-9]{32}$/D',$v))throw new RuntimeException('invalid payment identifier');}
+ private static function payOpaque(string $v):void{if(!preg_match('/^[A-Za-z0-9._:-]{1,128}$/D',$v))throw new RuntimeException('invalid provider identifier');}
+ private function paySafe(array $i):array{return ['intent'=>$i['id'],'reservation'=>$i['reservation_id'],'amount_irr'=>(string)$i['amount_irr'],'state'=>$i['state'],'review'=>(bool)$i['review_required']];}
+ private function payLock(string $id):array{
+  $u=$this->paymentActor();$link=$this->row('SELECT reservation_id FROM payment_intents WHERE id=?',[$id]);if(!$link)throw new RuntimeException('payment unavailable');
+  $l=$this->row('SELECT event_id FROM reservations WHERE id=?',[$link['reservation_id']]);if(!$l)throw new RuntimeException('payment unavailable');
+  $ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$l['event_id']]);
+  if(!$ev||$ev['org_id']!==$u['org_id'])throw new RuntimeException('payment unavailable');
+  $r=$this->row("SELECT * FROM reservations WHERE id=? AND event_id=? AND source='web' AND created_by IS NULL FOR UPDATE",[$link['reservation_id'],$ev['id']]);
+  $i=$this->row('SELECT * FROM payment_intents WHERE id=? AND reservation_id=? FOR UPDATE',[$id,$link['reservation_id']]);
+  if(!$r||!$i)throw new RuntimeException('payment unavailable');return [$ev,$r,$i];
+ }
+ /** Provider is chosen by trusted server adapter; amount is always read from the reservation. */
+ public function preparePayment(string $phone,string $res,string $key,string $provider):array{
+  self::id($res);self::payId($key);self::payOpaque($provider);if(!preg_match('/^\+989[0-9]{9}$/D',$phone))throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($phone,$res,$key,$provider){
+   $u=$this->paymentActor();$actor=self::PUBLIC_AUDIT_ACTOR;
+   $old=$this->row("SELECT response_safe_json FROM idempotency_records WHERE scope='public-hold' AND actor_key=? AND idem_key=? AND status='completed'",[$actor,$key]);
+   if(!$old||(json_decode($old['response_safe_json'],true,16,JSON_THROW_ON_ERROR)['reservation_id']??null)!==$res)throw new RuntimeException('payment unavailable');
+   $l=$this->row('SELECT event_id FROM reservations WHERE id=?',[$res]);if(!$l)throw new RuntimeException('payment unavailable');
+   $ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$l['event_id']]);
+   if(!$ev||$ev['org_id']!==$u['org_id'])throw new RuntimeException('payment unavailable');
+   $r=$this->row("SELECT * FROM reservations WHERE id=? AND event_id=? AND source='web' AND created_by IS NULL FOR UPDATE",[$res,$ev['id']]);
+   if(!$r||!is_string($r['phone_snapshot'])||!hash_equals($r['phone_snapshot'],$phone))throw new RuntimeException('payment unavailable');
+   $i=$this->row('SELECT * FROM payment_intents WHERE reservation_id=? FOR UPDATE',[$res]);
+   if($i){if($i['provider']!==$provider)throw new RuntimeException('payment provider locked');return $this->paySafe($i);}
+   $m=$this->moment();$amount=(string)$this->q('SELECT COALESCE(SUM(line_total_irr),0) FROM reservation_items WHERE reservation_id=?',[$res])->fetchColumn();
+   if($r['status']!=='held'||$r['category']!=='paid'||$r['expires_at']===null||$r['expires_at']<=$m||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$m||!preg_match('/^(?:[1-9][0-9]{0,16}|100000000000000000)$/D',$amount)||$this->row('SELECT 1 FROM payment_entries WHERE reservation_id=?',[$res])||$this->row('SELECT 1 FROM tickets WHERE reservation_id=?',[$res]))throw new RuntimeException('payment unavailable');
+   $id=bin2hex(random_bytes(16));$this->q("INSERT INTO payment_intents(id,reservation_id,provider,amount_irr,state,created_at,updated_at) VALUES(?,?,?,?,'prepared',?,?)",[$id,$res,$provider,$amount,$m,$m]);
+   $this->audit($ev,$actor,'payment.prepared','reservation',$res,$id,$m);
+   return $this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
   });
  }
+ /** Claim before any network call. No automatic resend after an ambiguous dispatch. */
+ public function claimPaymentDispatch(string $id):bool{
+  self::payId($id);return $this->atomic(function()use($id){
+   [$ev,$r,$i]=$this->payLock($id);$m=$this->moment();
+   if($i['state']!=='prepared'||$r['status']!=='held'||$r['expires_at']===null||$r['expires_at']<=$m||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$m)return false;
+   $this->q("UPDATE payment_intents SET state='dispatching',updated_at=? WHERE id=?",[$m,$id]);return true;
+  });
+ }
+ public function bindPaymentAuthority(string $id,string $provider,string $authority):array{
+  self::payId($id);self::payOpaque($provider);self::payOpaque($authority);
+  return $this->atomic(function()use($id,$provider,$authority){
+   [$ev,$r,$i]=$this->payLock($id);
+   if($i['provider']!==$provider)throw new RuntimeException('payment provider locked');
+   if($i['authority']!==null){if($i['authority']!==$authority)throw new RuntimeException('payment authority locked');return $this->paySafe($i);}
+   if($i['state']!=='dispatching')throw new RuntimeException('payment dispatch required');
+   if($this->row('SELECT 1 FROM payment_intents WHERE provider=? AND authority=?',[$provider,$authority]))throw new RuntimeException('payment authority collision');
+   $this->q("UPDATE payment_intents SET state='pending',authority=?,updated_at=? WHERE id=?",[$authority,$this->moment(),$id]);
+   return $this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
+  });
+ }
+ /** Verified server evidence only. Keep prior credit intact when contradictions are found. */
+ public function reconcilePayment(string $id,array $proof,TicketCrypto $crypto):array{
+  self::payId($id);return $this->atomic(function()use($id,$proof,$crypto){
+   [$ev,$r,$i]=$this->payLock($id);$res=$r['id'];$event=$ev['id'];$actor=self::PUBLIC_AUDIT_ACTOR;$m=$this->moment();
+   if($i['authority']===null||in_array($i['state'],['prepared','dispatching'],true))throw new RuntimeException('payment authority required');
+   $amount=(string)$this->q('SELECT COALESCE(SUM(line_total_irr),0) FROM reservation_items WHERE reservation_id=?',[$res])->fetchColumn();
+   $rc=(int)$this->q("SELECT COUNT(*) FROM payment_entries WHERE reservation_id=? AND kind='receipt'",[$res])->fetchColumn();$tc=(int)$this->q('SELECT COUNT(*) FROM tickets WHERE reservation_id=?',[$res])->fetchColumn();
+   $epoch=static fn($s)=>$s===null?0:(new DateTimeImmutable($s,new DateTimeZone('UTC')))->getTimestamp();
+   $intent=['id'=>$id,'provider'=>$i['provider'],'authority'=>$i['authority'],'amount_irr'=>(string)$i['amount_irr'],'state'=>$i['state'],'receipt'=>$i['receipt']];
+   $decision=\SoknaEvents\Payment\PaymentDecision::decide($intent,$proof,['status'=>$r['status'],'expires'=>$epoch($r['expires_at']),'amount_irr'=>$amount,'receipt_count'=>$rc,'ticket_count'=>$tc],$epoch($m));
+   $digest=hash('sha256',json_encode([$proof['intent'],$proof['provider'],$proof['authority'],$proof['outcome'],$proof['amount_irr'],$proof['receipt']],JSON_THROW_ON_ERROR));
+   if($this->row('SELECT 1 FROM payment_observations WHERE intent_id=? AND proof_sha256=?',[$id,$digest]))return $this->paySafe($i);
+   if($decision==='eligible_to_commit'){
+    if($i['review_required']||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$m||$this->row('SELECT 1 FROM payment_intents WHERE provider=? AND receipt=? AND id<>?',[$i['provider'],$proof['receipt'],$id])||$this->row("SELECT 1 FROM payment_observations WHERE provider=? AND receipt=? AND outcome='verified' AND intent_id<>?",[$i['provider'],$proof['receipt'],$id]))$decision='review';
+    else{
+     $this->commitConfirmation($ev,$r,$actor,$event,$res,$id,$amount,'online',$proof['receipt'],'online:'.$id,$crypto,$m);
+     $this->q("UPDATE payment_intents SET state='credited',receipt=?,updated_at=? WHERE id=?",[$proof['receipt'],$m,$id]);
+    }
+   }
+   if($decision==='review')$this->q("UPDATE payment_intents SET review_required=1,state=CASE WHEN state='credited' THEN state ELSE 'review' END,updated_at=? WHERE id=?",[$m,$id]);
+   elseif(in_array($decision,['unknown','failed'],true))$this->q('UPDATE payment_intents SET state=?,updated_at=? WHERE id=?',[$decision,$m,$id]);
+   $this->q('INSERT INTO payment_observations(intent_id,proof_sha256,provider,authority,outcome,amount_irr,receipt,decision,observed_at) VALUES(?,?,?,?,?,?,?,?,?)',[$id,$digest,$proof['provider'],$proof['authority'],$proof['outcome'],$proof['amount_irr'],$proof['receipt'],$decision,$m]);
+   $this->audit($ev,$actor,'payment.reconciled','reservation',$res,$id,$m,['decision'=>$decision]);return $this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
+  });
+ }
+
  public function retrieveTicket(string $actor,string $epoch,string $event,string $res,TicketCrypto|TicketKeyring $crypto,?string $keyVersion=null,?string $mediaRoot=null):array{
   self::id($res);
   return $this->atomic(function()use($actor,$epoch,$event,$res,$crypto,$keyVersion,$mediaRoot){
@@ -476,7 +567,7 @@ final class TransactionCore {
     $this->q("UPDATE reservations SET status='cancelled',expires_at=NULL,version=version+1 WHERE id=?",[$res]);
    }else{
     if((int)$amount>(int)$info['finance']['remaining_irr'])throw new RuntimeException('refund exceeds balance');
-    $receipt=$this->row("SELECT id FROM payment_entries WHERE reservation_id=? AND kind='receipt' FOR UPDATE",[$res]);
+    $receipt=$this->row("SELECT id,method FROM payment_entries WHERE reservation_id=? AND kind='receipt' FOR UPDATE",[$res]);if(($receipt['method']??null)==='online')throw new RuntimeException('online refund requires reconciliation');
     if(!$receipt)throw new RuntimeException('adjustment unavailable');
     $entry=self::uuid();$source='manual-refund:'.$entry;
     $this->q("INSERT INTO payment_entries(id,reservation_id,kind,amount_irr,method,source_key,actor_id,occurred_at,reason) VALUES(?,?,'refund',?,?,?,?,?,?)",[$entry,$res,$amount,$method,$source,$actor,$moment,$reason]);
