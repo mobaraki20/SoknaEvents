@@ -65,6 +65,7 @@ with sync_playwright() as p:
  catalog=api(ctx,"","registration/catalog",{"event":event},csrf)
  h=api(ctx,"","hold",{"event":event,"type":catalog["types"][0]["id"],"first":"QA","last":"Recovery","phone":None,"source":"in_person","quantity":2,"key":secrets.token_hex(16)},csrf)
  res=h["reservation_id"]
+ (Path(os.environ["RUNNER_TEMP"])/"migration-ids.json").write_text(json.dumps([event,res]))
  api(ctx,"","confirm",{"event":event,"reservation":res,"amount_irr":"250000","method":"cash","reference":None,"key":secrets.token_hex(16)},csrf)
  ticket=api(ctx,"","ticket/retrieve",{"event":event,"reservation":res},csrf)
  report=api(ctx,"","report/summary",{"event":event},csrf)
