@@ -5,7 +5,7 @@ use SoknaEvents\TicketKeyring;use RuntimeException;use Throwable;use PDOExceptio
 require_once __DIR__.'/TransactionCore.php';
 /** Candidate API boundary. Only the isolated QA front controller may instantiate this version. */
 final class PortableWeb {
- public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret,private ?\Closure $backup=null){
+ public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret,private ?\Closure $backup=null,private ?\Closure $backupStatus=null){
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?$~D',$origin)||!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix))throw new RuntimeException('invalid route configuration');
   foreach([$sessionDir,$mediaDir] as $path)if(realpath($path)!==$path||!is_dir($path)||(fileperms($path)&0077)!==0||!is_writable($path))throw new RuntimeException('private storage unavailable');
  }
@@ -44,10 +44,11 @@ final class PortableWeb {
    if($path==='/api/maintenance/backup'&&$this->backup!==null){
     if(!$auth)$this->json(401,['error'=>'unauthorized']);
     if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/x-www-form-urlencoded'||(int)($_SERVER['CONTENT_LENGTH']??0)>8192)$this->json(400,['error'=>'fields']);
-    self::fields($_POST,['csrf','username','password','backup_password']);foreach($_POST as $v)if(!is_string($v))$this->json(400,['error'=>'fields']);
+    $form=$_POST+['mode'=>'fresh'];self::fields($form,['csrf','username','password','backup_password','mode']);foreach($form as $v)if(!is_string($v))$this->json(400,['error'=>'fields']);
     if(!hash_equals($_SESSION['csrf'],$_POST['csrf']))$this->json(403,['error'=>'csrf']);
     $c->authorizeBackup($a,$e,$_POST['username'],$_POST['password']);
-    $archive=($this->backup)($_POST['backup_password']);$r=$archive['receipt'];$stream=fopen($archive['path'],'rb');
+    if(!in_array($form['mode'],['fresh','automatic'],true))$this->json(400,['error'=>'fields']);
+    $archive=($this->backup)($_POST['backup_password'],$form['mode']);$r=$archive['receipt'];$stream=fopen($archive['path'],'rb');
     if(!$stream)throw new RuntimeException('archive read');
     session_write_close();header('Content-Type: application/octet-stream');header('Content-Disposition: attachment; filename="'.$r['name'].'"');header('Content-Length: '.$r['bytes']);
     header('X-Backup-SHA256: '.$r['sha256']);fpassthru($stream);fclose($stream);exit;
@@ -67,6 +68,7 @@ final class PortableWeb {
    }
    if(!$auth)$this->json(401,['error'=>'unauthorized']);
    if($path==='/api/logout'){self::fields($b,[]);$this->fresh();$this->json(200,['authenticated'=>false,'csrf'=>$_SESSION['csrf']]);}
+   if($path==='/api/maintenance/status'&&$this->backupStatus!==null){self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,($this->backupStatus)());}
    // All actor/epoch values derive exclusively from server session.
    $r=match($path){
     '/api/manage/list'=>$this->emptyCall($b,fn()=>$c->manageEvents($a,$e)),

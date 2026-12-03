@@ -11,7 +11,7 @@ subprocess.run([sys.executable,str(src/"qa-ui-build.py"),str(web)],check=True)
 for name in ["bootstrap.php","install.php","api.php","index.php","install.css","maintenance.html","maintenance.js","restore.php"]:shutil.copyfile(ins/name,web/name)
 for name in ["TransactionCore.php","AutomaticOffers.php","EventCatalog.php","Appearance.php","ImageCodec.php","VisualSnapshot.php","TicketKeyring.php","TicketCrypto.php","ReadBoundary.php","PortableWeb.php","schema.sql"]:shutil.copyfile(src/name,core/name)
 shutil.copyfile(ins/"Installer.php",core/"Installer.php")
-for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
+for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php","BackupWorker.php","backup-worker.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
 p=web/"events.html";p.write_text(p.read_text().replace('<button class="btn" id="logout"','<a class="btn" id="maintenance-link" href="maintenance.html" hidden>پشتیبان‌گیری</a><button class="btn" id="logout"'))
 p=web/"events.js";p.write_text(p.read_text().replace("show('iam-link',false);","show('maintenance-link',false);show('iam-link',false);").replace("show('brand-link',authenticated&&s.brand_settings===true);","show('brand-link',authenticated&&s.brand_settings===true);show('maintenance-link',authenticated&&s.maintenance===true);"))
 (web/".htaccess").write_text("""Options -Indexes -MultiViews

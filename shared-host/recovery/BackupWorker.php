@@ -1,0 +1,101 @@
+<?php
+declare(strict_types=1);
+namespace SoknaEvents\Recovery;
+use RuntimeException;use Throwable;use PDO;use SoknaEvents\Install\Installer;
+require_once __DIR__.'/Maintenance.php';
+require_once __DIR__.'/BackupPolicy.php';
+/** Dev26-style worker heartbeat and verified sidecar. Host scheduling is optional.
+ * The vault is for local automatic copies only; portable exports use a separate user passphrase. */
+final class BackupWorker {
+ private static function read(string $path):?array{
+  if(!is_file($path)||is_link($path)||(fileperms($path)&0077)!==0||filesize($path)>16384)return null;
+  try{$d=json_decode(file_get_contents($path),true,16,JSON_THROW_ON_ERROR);return is_array($d)?$d:null;}catch(Throwable){return null;}
+ }
+ private static function inventory(string $root):array{
+  $store=$root.'/backups';Maintenance::privateDir($store);$rows=[];$count=0;
+  foreach(new \DirectoryIterator($store) as $entry){
+   if($entry->isDot())continue;if(++$count>4096)throw new RuntimeException('backup inventory limit');
+   $n=$entry->getFilename();if(!preg_match('/^sokna-backup-[a-f0-9]{32}\.skb\.json$/D',$n))continue;
+   $r=self::read($store.'/'.$n);$file=substr($n,0,-5);$path=$store.'/'.$file;
+   if(!$r||($r['name']??null)!==$file||($r['verified']??null)!==true||!in_array($r['kind']??null,['manual','automatic'],true)||!is_int($r['created_at']??null)||$r['created_at']<1||$r['created_at']>time()||!is_int($r['bytes']??null)||$r['bytes']<1||!is_string($r['sha256']??null)||!preg_match('/^[a-f0-9]{64}$/D',$r['sha256']))continue;
+   if(!is_file($path)||is_link($path)||(fileperms($path)&0077)!==0||filesize($path)!==$r['bytes']||(isset($r['modified_at'])&&filemtime($path)!==$r['modified_at']))continue;
+   $rows[]=$r;
+  }
+  usort($rows,fn($a,$b)=>($b['created_at']<=>$a['created_at'])?:strcmp($b['name'],$a['name']));return $rows;
+ }
+ private static function vault(string $root,bool $create):array{
+  $path=$root.'/backup-vault.json';$d=self::read($path);
+  if(!$d&&$create&&!file_exists($path)&&!is_link($path)){
+   // Never silently replace a lost vault if any automatic receipt or unknown archive exists.
+   $known=[];foreach(self::inventory($root) as $r){if($r['kind']==='automatic')throw new RuntimeException('backup vault unavailable');$known[$r['name']]=true;}
+   foreach(new \DirectoryIterator($root.'/backups') as $f)if(preg_match('/^sokna-backup-[a-f0-9]{32}\.skb$/D',$f->getFilename())&&!isset($known[$f->getFilename()]))throw new RuntimeException('backup vault unavailable');
+   $key=bin2hex(random_bytes(32));$d=['format'=>1,'password'=>$key,'id'=>hash('sha256',$key)];Maintenance::writePrivate($path,$d);
+  }
+  if(!$d||($d['format']??null)!==1||!is_string($d['password']??null)||!preg_match('/^[a-f0-9]{64}$/D',$d['password'])||($d['id']??null)!==hash('sha256',$d['password']))throw new RuntimeException('backup vault unavailable');
+  return $d;
+ }
+ /** Verifies the actual current encrypted bytes, not just the sidecar. */
+ private static function lastAutomatic(string $root,array $vault,array $rows):?array{
+  foreach($rows as $r)if($r['kind']==='automatic'&&($r['vault_id']??null)===$vault['id']&&hash_equals($r['sha256'],hash_file('sha256',$root.'/backups/'.$r['name'])))return $r;
+  return null;
+ }
+ public static function status(string $root):array{
+  $rows=self::inventory($root);$last=$rows[0]['created_at']??null;$worker=self::read($root.'/backup-worker.json');
+  $s=BackupPolicy::status(time(),$last,$worker['last_run_at']??null,$worker['status']??'unknown',null);
+  // Sidecar indicates prior verified creation, not a fresh full revalidation.
+  return $s+['worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>is_file($root.'/backup-vault.json')&&count(array_filter($rows,fn($r)=>$r['kind']==='automatic'))>0];
+ }
+ private static function heartbeat(string $root,string $status):void{
+  Maintenance::writePrivate($root.'/backup-worker.json',['format'=>1,'last_run_at'=>time(),'status'=>$status],true);
+ }
+ /** Prune only recognized receipts after successfully producing a new valid automatic backup.
+  * Retain the newest actual good point of each kind; do not touch orphan files. */
+ private static function prune(string $root,array $vault):void{
+  $rows=self::inventory($root);$goodAuto=self::lastAutomatic($root,$vault,$rows);if(!$goodAuto)return;
+  $goodManual=null;foreach($rows as $r)if($r['kind']==='manual'&&hash_equals($r['sha256'],hash_file('sha256',$root.'/backups/'.$r['name']))){$goodManual=$r['name'];break;}
+  $plan=BackupPolicy::prunePlan(array_map(fn($r)=>['name'=>$r['name'],'created_at'=>$r['created_at'],'verified'=>$r['name']===$goodAuto['name']||$r['name']===$goodManual],$rows),time());
+  // Protect latest portable backup as well as local automatic point.
+  foreach($plan['eligible_for_prune'] as $name){
+   if($name===$goodAuto['name']||$name===$goodManual)continue;$path=$root.'/backups/'.$name;
+   if(is_link($path)||is_link($path.'.json')||!is_file($path)||!is_file($path.'.json'))continue;
+   // A crash cannot make a partially removed file appear as a verified backup.
+   $q=$path.'.prune-'.bin2hex(random_bytes(8));if(!rename($path,$q))throw new RuntimeException('backup retention');
+   if(!unlink($path.'.json')||!unlink($q))throw new RuntimeException('backup retention');
+  }
+ }
+ /** Run from private CLI only. No shell, database root, external credentials or network. */
+ public static function run(string $root):string{
+  Maintenance::privateDir($root);$file=$root.'/backup-worker.lock';if(is_link($file))throw new RuntimeException('worker lock');
+  $old=umask(0077);try{$worker=fopen($file,'c+b');}finally{umask($old);}
+  if(!$worker||!flock($worker,LOCK_EX|LOCK_NB)){if($worker)fclose($worker);return 'busy';}
+  $lock=null;
+  try{
+   try{$lock=Maintenance::lock($root,true);}catch(RuntimeException){self::heartbeat($root,'busy');return 'busy';}
+   $i=new Installer($root);if(!$i->installed())throw new RuntimeException('not installed');$cfg=$i->readPrivate('config.json');
+   if($cfg['release']!==Installer::RELEASE)throw new RuntimeException('release mismatch');
+   $vault=self::vault($root,true);$latest=self::lastAutomatic($root,$vault,self::inventory($root));
+   if($latest&&time()-$latest['created_at']<BackupPolicy::INTERVAL){self::heartbeat($root,'not_due');return 'not_due';}
+   $p=Installer::connect($cfg['db']);Maintenance::capture($p,$root,$cfg,$vault['password'],'automatic',$vault['id']);
+   self::prune($root,$vault);self::heartbeat($root,'completed');return 'completed';
+  }catch(Throwable $e){self::heartbeat($root,'failed');throw $e;}
+  finally{if(is_resource($lock)){flock($lock,LOCK_UN);fclose($lock);}flock($worker,LOCK_UN);fclose($worker);}
+ }
+ /** Rewrap the last actual good automatic snapshot without changing its timestamp or data.
+  * Caller owns exclusive runtime lock and must reauthenticate manager. */
+ public static function exportAutomatic(string $root,array $cfg,string $password):array{
+  maintenance_secure_backup_validate_passphrase($password);$vault=self::vault($root,false);
+  $r=self::lastAutomatic($root,$vault,self::inventory($root));if(!$r)throw new RuntimeException('automatic backup unavailable');
+  $work=Maintenance::workspace($root.'/backups');
+  try{
+   $plain=$work.'/payload.zip';$export=$work.'/export.skb';$verify=$work.'/verify.zip';
+   maintenance_secure_backup_decrypt_file($root.'/backups/'.$r['name'],$plain,$vault['password']);
+   $schema=file_get_contents($root.'/core/schema.sql');if(hash('sha256',$schema)!==$cfg['schema'])throw new RuntimeException('schema mismatch');
+   BusinessSnapshot::inspect($plain,$schema,$cfg['release']);
+   maintenance_secure_backup_encrypt_file($plain,$export,$password);
+   maintenance_secure_backup_decrypt_file($export,$verify,$password);BusinessSnapshot::inspect($verify,$schema,$cfg['release']);
+   if(hash_file('sha256',$plain)!==hash_file('sha256',$verify))throw new RuntimeException('export mismatch');
+   unlink($plain);unlink($verify);
+   return ['path'=>$export,'work'=>$work,'receipt'=>['name'=>'sokna-backup-export-'.bin2hex(random_bytes(16)).'.skb','created_at'=>$r['created_at'],'bytes'=>filesize($export),'sha256'=>hash_file('sha256',$export)]];
+  }catch(Throwable $e){Maintenance::clean($work);throw $e;}
+ }
+}

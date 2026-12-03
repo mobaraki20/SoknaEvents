@@ -21,14 +21,16 @@ final class Maintenance {
   self::privateDir($work);if(!preg_match('/^work-[a-f0-9]{32}$/D',basename($work)))throw new RuntimeException('private workspace required');
   foreach(scandir($work) as $n)if($n!=='.'&&$n!=='..'){if(!is_file($work.'/'.$n)||is_link($work.'/'.$n))throw new RuntimeException('unexpected workspace entry');unlink($work.'/'.$n);}rmdir($work);
  }
- private static function writeReceipt(string $path,array $data):void{
+ public static function writePrivate(string $path,array $data,bool $replace=false):void{
   $tmp=$path.'.'.bin2hex(random_bytes(12));$mask=umask(0077);try{$f=fopen($tmp,'xb');}finally{umask($mask);}
   try{try{maintenance_secure_backup_write_all($f,json_encode($data,JSON_THROW_ON_ERROR));if(!fflush($f)||!fsync($f))throw new RuntimeException('receipt write');}finally{fclose($f);}
-   if(file_exists($path)||!rename($tmp,$path))throw new RuntimeException('receipt write');
+   if(is_link($path)||(!$replace&&file_exists($path))||!rename($tmp,$path))throw new RuntimeException('receipt write');
   }finally{if(is_file($tmp))unlink($tmp);}
  }
  /** Caller holds exclusive runtime lock and has reauthenticated the installation manager. */
- public static function capture(PDO $p,string $root,array $cfg,string $password):array{
+ public static function capture(PDO $p,string $root,array $cfg,string $password,string $kind='manual',?string $vaultId=null):array{
+  if(!in_array($kind,['manual','automatic'],true)||($kind==='automatic'?!is_string($vaultId):$vaultId!==null))throw new RuntimeException('invalid backup kind');
+  maintenance_secure_backup_validate_passphrase($password);
   $store=$root.'/backups';self::privateDir($store);$work=self::workspace($store);
   try{
    $schema=file_get_contents($root.'/core/schema.sql');
@@ -36,9 +38,9 @@ final class Maintenance {
    $result=BusinessSnapshot::capture($p,$root.'/media',$cfg['keys'],$schema,$cfg['release'],$work,$password);
    $name='sokna-backup-'.bin2hex(random_bytes(16)).'.skb';$dest=$store.'/'.$name;
    if(file_exists($dest)||!rename($result['path'],$dest))throw new RuntimeException('archive publish');
-   $receipt=['name'=>$name,'created_at'=>time(),'bytes'=>$result['bytes'],'sha256'=>$result['sha256'],'verified'=>true,'kind'=>'manual','offsite_confirmed'=>false];
+   $receipt=['name'=>$name,'created_at'=>time(),'bytes'=>$result['bytes'],'sha256'=>$result['sha256'],'verified'=>true,'kind'=>$kind,'vault_id'=>$vaultId,'modified_at'=>filemtime($dest),'offsite_confirmed'=>false];
    // Archive without receipt is quarantined logically; never advertised as good.
-   self::writeReceipt($dest.'.json',$receipt);
+   self::writePrivate($dest.'.json',$receipt);
    return ['path'=>$dest,'receipt'=>$receipt];
   }finally{self::clean($work);}
  }
