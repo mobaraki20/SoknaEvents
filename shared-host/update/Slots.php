@@ -72,7 +72,8 @@ final class Slots {
    self::digest($m['source_schema']);if(!is_string($m['plan'])||!is_string($m['plan_sig']))self::fail('migration contract');
    $sig=base64_decode($m['plan_sig'],true);if($sig===false)self::fail('migration signature');
    require_once __DIR__.'/MigrationJournal.php';
-   (new MigrationJournal($this->root))->validatePlan($m['plan'],$sig,$m['source_schema'],$m['schema']);
+   $plan=(new MigrationJournal($this->root))->validatePlan($m['plan'],$sig,$m['source_schema'],$m['schema']);
+   if($plan['format']!==MigrationJournal::FORMAT)self::fail('unsupported update'); // payment migration qualification only
   }
   return $m;
  }

@@ -7,6 +7,39 @@ use PDO;use RuntimeException;use Throwable;
  * Once any DDL is attempted, automatic code rollback is forbidden. */
 final class MigrationJournal {
  public const FORMAT='sokna-events-migration-plan-v1';
+ public const PAYMENT_FORMAT='sokna-events-payment-migration-v2';
+ private const PAYMENT_TABLES=[
+ <<<'SQL'
+CREATE TABLE payment_intents (
+ id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ reservation_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+ provider VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ amount_irr BIGINT NOT NULL CHECK(amount_irr BETWEEN 1 AND 100000000000000000),
+ state VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(state IN('prepared','dispatching','pending','unknown','credited','review','failed')),
+ authority VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ receipt VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ review_required TINYINT NOT NULL DEFAULT 0 CHECK(review_required IN(0,1)),
+ created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+ CHECK((state='credited' AND receipt IS NOT NULL AND authority IS NOT NULL) OR (state<>'credited' AND receipt IS NULL)),
+ UNIQUE(provider,authority), UNIQUE(provider,receipt),
+ FOREIGN KEY(reservation_id) REFERENCES reservations(id)
+) ENGINE=InnoDB
+SQL,
+ <<<'SQL'
+CREATE TABLE payment_observations (
+ intent_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ proof_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ proof_intent CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ provider VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ authority VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ outcome VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ amount_irr BIGINT NULL, receipt VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ decision VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ observed_at DATETIME(6) NOT NULL,
+ PRIMARY KEY(intent_id,proof_sha256), KEY(provider,receipt), FOREIGN KEY(intent_id) REFERENCES payment_intents(id)
+) ENGINE=InnoDB
+SQL
+ ];
  public function __construct(private string $root){
   if(realpath($root)!==$root||!is_dir($root)||is_link($root)||(fileperms($root)&0077)!==0)throw new RuntimeException('private root');
  }
@@ -39,17 +72,42 @@ final class MigrationJournal {
   return hash('sha256',json_encode($d,JSON_THROW_ON_ERROR));
  }
  private static function digest(mixed $v):bool{return is_string($v)&&preg_match('/^[a-f0-9]{64}$/D',$v)===1;}
+ /** Exact engine-specific replacement of the legacy payment method CHECK.
+  * The constraint name comes from database metadata, never a request. */
+ public static function paymentStatements(PDO $p):array{
+  $rows=$p->query("SELECT t.CONSTRAINT_NAME,c.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS t JOIN information_schema.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='payment_entries' AND t.CONSTRAINT_TYPE='CHECK'")->fetchAll(PDO::FETCH_ASSOC);
+  $matches=[];
+  foreach($rows as $r){
+   $expr=strtolower($r['CHECK_CLAUSE']);
+   $expr=preg_replace("/_(?:ascii|utf8mb4|utf8mb3)(?=')/",'',$expr);
+   $expr=preg_replace('/[\s\x60()]+/','',$expr);
+   if($expr==="methodin'cash','card_to_card','pos'")$matches[$r['CONSTRAINT_NAME']]=true;
+  }
+  if(count($matches)!==1)throw new RuntimeException('payment source constraint');
+  $name=array_key_first($matches);
+  if(!preg_match('/^[A-Za-z0-9_]{1,64}$/D',$name)||$name==='sokna_payment_method')throw new RuntimeException('payment source constraint');
+  $drop=str_contains(strtolower((string)$p->query('SELECT VERSION()')->fetchColumn()),'mariadb')?'CONSTRAINT':'CHECK';
+  return ["ALTER TABLE payment_entries DROP $drop \x60$name\x60, ADD CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))",...self::PAYMENT_TABLES];
+ }
  public function validatePlan(string $raw,string $sig,string $from,string $to):array{
   if(strlen($raw)>65536||strlen($sig)!==64)throw new RuntimeException('migration signature');
   $key=$this->root.'/release-trust.pub';if(!is_file($key)||is_link($key)||filesize($key)>256)throw new RuntimeException('migration trust');
   $pk=base64_decode(trim(file_get_contents($key)),true);if(!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,$raw,$pk))throw new RuntimeException('migration signature');
   $m=json_decode($raw,true,16,JSON_THROW_ON_ERROR);
-  if(!is_array($m)||($m['format']??null)!==self::FORMAT||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
+  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
+  $payment=$m['format']===self::PAYMENT_FORMAT;
+  if($payment&&count($m['steps'])!==3)throw new RuntimeException('migration contract');
   $prior=null;
-  foreach($m['steps'] as $step){
+  foreach($m['steps'] as $index=>$step){
    if(!is_array($step)||!self::digest($step['before']??null)||!self::digest($step['after']??null)||$step['before']===$step['after']||($prior!==null&&$prior!==$step['before'])||!is_string($step['sql']??null)||strlen($step['sql'])>8192)throw new RuntimeException('migration step');
    // Narrow initial gate: factory-approved additive DDL only. Not a general SQL sanitizer.
+   if($payment){
+    if($index===0){
+     if(!preg_match("/^ALTER TABLE payment_entries DROP (?:CHECK|CONSTRAINT) \x60[A-Za-z0-9_]{1,64}\x60, ADD CONSTRAINT sokna_payment_method CHECK\(method IN\('cash','card_to_card','pos','online'\)\)$/D",$step['sql']))throw new RuntimeException('unsupported DDL');
+    }elseif($step['sql']!==self::PAYMENT_TABLES[$index-1])throw new RuntimeException('unsupported DDL');
+   }else{
    if(!preg_match('/^ALTER TABLE [a-z_][a-z0-9_]* ADD COLUMN [a-z_][a-z0-9_]* (?:INT|BIGINT|VARCHAR\([1-9][0-9]{0,2}\)) NULL$/D',$step['sql'])||str_contains($step['sql'],';'))throw new RuntimeException('unsupported DDL');
+   }
    $prior=$step['after'];
   }
   return $m;
@@ -74,6 +132,7 @@ final class MigrationJournal {
   if(!$step||self::fingerprint($p)!==$s['fingerprint']||$s['fingerprint']!==$step['before'])throw new RuntimeException('schema drift');
   $recovery=$s['recovery'];$path=$this->root.'/backups/'.$recovery['name'];
   if(!is_file($path)||is_link($path)||hash_file('sha256',$path)!==$recovery['sha256'])throw new RuntimeException('recovery point');
+  if($m['format']===self::PAYMENT_FORMAT&&$i===0&&$step['sql']!==self::paymentStatements($p)[0])throw new RuntimeException('payment source constraint');
   if($p->inTransaction())throw new RuntimeException('active transaction');
   $s['phase']='ddl_intent';$this->save($s);
   // MySQL/MariaDB DDL auto-commits. A crash or error here leaves ddl_intent.
