@@ -1,0 +1,19 @@
+name: Shared hosting reused SKB1 recovery primitive
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/recovery/**','.github/workflows/shared-host-recovery.yml']
+permissions:
+  contents: read
+jobs:
+  envelope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          php -l shared-host/recovery/SecureEnvelope.php
+          php -l shared-host/recovery/test-envelope.php
+          php shared-host/recovery/test-envelope.php
