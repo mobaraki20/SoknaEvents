@@ -41,7 +41,7 @@ try:
   check('new staff real login scoped without IAM',staff.login('qa-admission',pw)==200 and staff.session()['staff_admin'] is False and staff.req('/api/iam/list',{})[0]==403 and [e['id'] for e in staff.data('/api/staff/events',{})['events']]==[event])
   check('nonmanager cannot submit manager credentials',staff.req('/api/iam/disable',{'manager_username':'qa-staff','manager_password':'disposable-staff-only','target':target})[0]==403)
   page.locator('#rows article').filter(has_text='qa-admission').get_by_role('button',name='غیرفعال‌کردن').click();page.fill('#manager-name','qa-staff');page.fill('#manager-pass','disposable-staff-only');page.click('#submit');expect(page.locator('#rows article').filter(has_text='qa-admission').get_by_text('غیرفعال',exact=True)).to_be_visible(timeout=20000);check('real browser disable',page.locator('#rows article').filter(has_text='qa-admission').locator('button').count()==0)
-  check('already active session revoked after disable',staff.req('/api/staff/events',{})[0]==401 and staff.session()['authenticated'] is False)
+  status,raw,_=staff.req('/api/staff/events',{});ended=staff.session();check('already active session revoked after disable',status==401 and json.loads(raw)=={'error':'unauthorized'} and ended['authenticated'] is False and ended['staff_admin'] is False)
   check('disabled user cannot log in',Client().login('qa-admission',pw)==401)
   check('no browser page errors',not errors);c.close();browser.close()
  # Two successful changes already consumed 2 slots. Invalid username must never verify another user's password.

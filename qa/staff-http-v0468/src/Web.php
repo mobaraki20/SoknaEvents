@@ -52,7 +52,8 @@ final class Web {
    $now=time();$method=$_SERVER['REQUEST_METHOD']??'';$path=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);
    if(!isset($_SESSION['csrf']))$_SESSION=['csrf'=>bin2hex(random_bytes(32))];
    $auth=isset($_SESSION['actor'])&&is_int($_SESSION['expires']??null)&&$_SESSION['expires']>$now&&$this->db->enabled($_SESSION['actor']);
-   if(isset($_SESSION['actor'])&&!$auth)$this->fresh();
+   $stale=isset($_SESSION['actor'])&&!$auth;
+   if($stale)$this->fresh();
    if($method==='GET'&&$path==='/api/public/media')$this->respond(200,$this->media?$this->media->published():['images'=>[]]);
    if($method==='GET'&&$path==='/api/media/image'){
     $bytes=$this->media?->image($auth?$_SESSION['actor']:null,$_GET['id']??null);
@@ -67,6 +68,9 @@ final class Web {
    }
    if($method!=='POST')$this->respond(405,['error'=>'method']);
    if(($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->respond(403,['error'=>'origin']);
+   // An expired/disabled session was already rotated. Do not treat its old token
+   // as an ordinary CSRF failure, and never execute its requested operation.
+   if($stale)$this->respond(401,['error'=>'unauthorized']);
    if(!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))$this->respond(403,['error'=>'csrf']);
    if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json')$this->respond(415,['error'=>'content_type']);
    $upload=$path==='/api/media/upload';

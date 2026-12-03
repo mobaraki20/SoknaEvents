@@ -158,7 +158,7 @@ jobs:
           cp 'qa/sms-report-v0439/SmsReport.php' "$work/src/SmsReport.php"
           test "$(sha256sum 'qa/owner-ticket-material-v0444/TicketDelivery.php' | cut -d' ' -f1)" = 'c6982833af523648b36af1b5110a326e5d7e75a3b7e5d56a584cb03d7a9abbf6' || { echo 'source integrity mismatch: src/TicketDelivery.php'; exit 1; }
           cp 'qa/owner-ticket-material-v0444/TicketDelivery.php' "$work/src/TicketDelivery.php"
-          test "$(sha256sum 'qa/staff-http-v0468/src/Web.php' | cut -d' ' -f1)" = 'fa226363c1ad7b82f2688269a07f1ef538fe6cf28ab81cd03d9c26fd9f0772c6' || { echo 'source integrity mismatch: src/Web.php'; exit 1; }
+          test "$(sha256sum 'qa/staff-http-v0468/src/Web.php' | cut -d' ' -f1)" = '3f42acde4edf91348273a107b97730830ac81d57d1c5d8d8e5b5bc2f0b7c0503' || { echo 'source integrity mismatch: src/Web.php'; exit 1; }
           cp 'qa/staff-http-v0468/src/Web.php' "$work/src/Web.php"
           test "$(sha256sum 'qa/staff-http-v0468/deployment/staging/PrivateStage.php' | cut -d' ' -f1)" = 'e272a444cd358d4c133a317097a1eaf865a8426e748eb06348e29e99015f6206' || { echo 'source integrity mismatch: deployment/staging/PrivateStage.php'; exit 1; }
           cp 'qa/staff-http-v0468/deployment/staging/PrivateStage.php' "$work/deployment/staging/PrivateStage.php"
@@ -189,7 +189,7 @@ jobs:
           cp 'qa/staff-http-v0468/qa/staging/seed_stage_iam.php' "$work/qa/staging/seed_stage_iam.php"
           test "$(sha256sum 'qa/staff-http-v0468/qa/staging/qualify_stage_iam.sh' | cut -d' ' -f1)" = 'b10b806cccbc74480c295ebcc4e061481581fd4229e465375967254e622b43ea' || { echo 'source integrity mismatch: qa/staging/qualify_stage_iam.sh'; exit 1; }
           cp 'qa/staff-http-v0468/qa/staging/qualify_stage_iam.sh' "$work/qa/staging/qualify_stage_iam.sh"
-          test "$(sha256sum 'qa/staff-http-v0468/qa/staging/test_staff_admin_https.py' | cut -d' ' -f1)" = '7093be99080f047fd7743fedb710724f3597251613cf260eccf90e2652971ff3' || { echo 'source integrity mismatch: qa/staging/test_staff_admin_https.py'; exit 1; }
+          test "$(sha256sum 'qa/staff-http-v0468/qa/staging/test_staff_admin_https.py' | cut -d' ' -f1)" = 'e853e9b7ccb89c231736673c46a80b6f1b3b5f3cba3f45e6f3d20ac34670ff42' || { echo 'source integrity mismatch: qa/staging/test_staff_admin_https.py'; exit 1; }
           cp 'qa/staff-http-v0468/qa/staging/test_staff_admin_https.py' "$work/qa/staging/test_staff_admin_https.py"
           test "$(find "$work/migrations" -maxdepth 1 -name '*.sql' | wc -l)" = 19
           test ! -e "$work/public/index.php"
