@@ -17,3 +17,5 @@ jobs:
           php -l shared-host/recovery/SecureEnvelope.php
           php -l shared-host/recovery/test-envelope.php
           php shared-host/recovery/test-envelope.php
+          php -l shared-host/recovery/BackupPolicy.php
+          php shared-host/recovery/test-policy.php
