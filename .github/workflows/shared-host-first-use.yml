@@ -124,3 +124,16 @@ jobs:
           SOKNA_DISPOSABLE_DB: 'YES'
           DB_PORT: ${{ job.services.db.ports[3306] }}
         run: php8.3 shared-host/installer/test-recovery.php
+
+      - name: Safe installation diagnostic
+        if: failure()
+        run: |
+          sudo python - <<'PY'
+          import json
+          from pathlib import Path
+          for tag in ["root","sub"]:
+           p=Path("/var/lib/sokna-first-"+tag)/"install-state.json"
+           if p.exists():
+            s=json.loads(p.read_text());print(tag,"phase",s.get("phase"),"checkpoint",s.get("next"),"tables",len(s.get("inventory",{})))
+           else: print(tag,"no installation state")
+          PY

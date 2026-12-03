@@ -21,6 +21,9 @@ RewriteRule ^api/[a-z0-9/_-]+$ api.php [END]
 Header always set X-Content-Type-Options nosniff
 Header always set Referrer-Policy no-referrer
 Header always set Cache-Control "no-store"
+<Files "install.php">
+ Header always set Referrer-Policy "same-origin"
+</Files>
 """)
 token=secrets.token_hex(32)
 (private/"install-token.json").write_text(json.dumps({"sha256":hashlib.sha256(token.encode()).hexdigest()}))

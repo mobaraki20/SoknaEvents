@@ -31,7 +31,10 @@ with sync_playwright() as p:
   check(tag+" existing database rejected without adoption","database_not_empty" in form(ctx,prefix,bad,400))
   for k,v in b.items():page.locator("[name='"+k+"']").fill(v)
   page.locator("form button").click()
-  expect(page.locator("#installed")).to_be_visible(timeout=60000)
+  page.wait_for_load_state("domcontentloaded")
+  # Surface only the bounded safe error code, not form values or credentials.
+  if page.locator("#error").count():raise AssertionError("installer: "+page.locator("#error").inner_text())
+  expect(page.locator("#installed")).to_be_visible(timeout=12000)
   check(tag+" browser first-use installed",True)
   check(tag+" repeat installation denied","already_installed" in form(ctx,prefix,b,409))
   s=api(ctx,prefix,"session");check(tag+" initial session unauthenticated",s["authenticated"] is False)
