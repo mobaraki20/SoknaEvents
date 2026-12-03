@@ -120,6 +120,7 @@ CREATE TABLE audit_events (
  entity_type VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  entity_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  request_id VARBINARY(128) NOT NULL, created_at DATETIME(6) NOT NULL, safe_after_json JSON NULL,
+ reason VARCHAR(250) NULL, safe_before_json JSON NULL,
  FOREIGN KEY(org_id) REFERENCES organizations(id), FOREIGN KEY(actor_id) REFERENCES users(id)
 ) ENGINE=InnoDB;
 
@@ -143,7 +144,7 @@ CREATE TABLE payment_entries (
  kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(kind IN('receipt','refund')),
  amount_irr BIGINT NOT NULL CHECK(amount_irr BETWEEN 1 AND 100000000000000000),
  method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method IN('cash','card_to_card','pos')),
- external_ref VARCHAR(128) NULL, source_key VARBINARY(128) NOT NULL UNIQUE,
+ external_ref VARCHAR(128) NULL, source_key VARBINARY(128) NOT NULL UNIQUE, reason VARCHAR(250) NULL,
  actor_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, occurred_at DATETIME(6) NOT NULL,
  FOREIGN KEY(reservation_id) REFERENCES reservations(id), FOREIGN KEY(actor_id) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -157,7 +158,8 @@ CREATE TABLE tickets (
  brand_profile_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  display_snapshot_json JSON NOT NULL,
  status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(status IN('active','revoked')),
- issued_at DATETIME(6) NOT NULL,
+ issued_at DATETIME(6) NOT NULL, revoked_at DATETIME(6) NULL,
+ CHECK((status='active' AND revoked_at IS NULL) OR (status='revoked' AND revoked_at IS NOT NULL)),
  active_slot TINYINT GENERATED ALWAYS AS (CASE WHEN status='active' THEN 1 ELSE NULL END) STORED,
  UNIQUE(reservation_id,version), UNIQUE(reservation_id,active_slot), UNIQUE(id,reservation_id,event_id),
  FOREIGN KEY(reservation_id,event_id) REFERENCES reservations(id,event_id), FOREIGN KEY(brand_profile_id) REFERENCES brand_profiles(id)
@@ -175,3 +177,16 @@ CREATE TABLE admissions (
  UNIQUE(actor_id,idempotency_key), FOREIGN KEY(actor_id) REFERENCES users(id),
  FOREIGN KEY(ticket_id,reservation_id,event_id) REFERENCES tickets(id,reservation_id,event_id)
 ) ENGINE=InnoDB;
+
+CREATE TABLE refunds (
+ id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ receipt_entry_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ amount_irr BIGINT NOT NULL CHECK(amount_irr BETWEEN 1 AND 100000000000000000),
+ status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(status IN('verified')),
+ idempotency_key VARBINARY(128) NOT NULL UNIQUE,
+ refund_entry_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+ reason VARCHAR(250) NOT NULL,
+ CHECK(receipt_entry_id<>refund_entry_id),
+ FOREIGN KEY(receipt_entry_id) REFERENCES payment_entries(id),
+ FOREIGN KEY(refund_entry_id) REFERENCES payment_entries(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

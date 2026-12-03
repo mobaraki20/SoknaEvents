@@ -18,7 +18,7 @@ if(($argv[1]??'')==='worker'){
 $p=db();$g=new TransactionCore($p);
 check('dedicated empty schema and ordinary non-root account',(string)$p->query('SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&str_starts_with((string)$p->query('SELECT CURRENT_USER()')->fetchColumn(),'events_qa@')&&(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===0);
 $sql=preg_replace('/^--.*$/m','',file_get_contents(__DIR__.'/schema.sql'));foreach(explode(';',$sql) as $statement){$statement=trim($statement);if($statement!=='')$p->exec($statement);}
-check('all 18 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===18);
+check('all 19 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===19);
 $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");
 $hash=password_hash('disposable-test-only',PASSWORD_ARGON2ID);
 foreach([1,2,3] as $i)execq($p,"INSERT INTO users VALUES(?,'installation',?,?,1,1,UTC_TIMESTAMP(6))",[id($i),'qa-'.$i,$hash]);
@@ -176,3 +176,63 @@ check('code disable versioned',$g->setDiscountCode(id(1),'1',id(17),2,'SAVE10',n
 check('disabled code preserves historical replay',$g->holdCode(id(1),'1',body(17,29,str_repeat('1',32)),'SAVE10')==$next);
 reject(fn()=>$g->holdCode(id(1),'1',body(17,29,str_repeat('2',32)),'SAVE10'),'code unavailable');check('disabled code rejects new reservations',true);
 echo "SHARED_HOST_COMPLIMENTARY_AND_CODES_PASS; NOT INSTALLABLE\n";
+
+foreach(['reservations.cancel','payments.refund','reports.read','reports.finance'] as $perm)execq($p,'INSERT INTO role_permissions VALUES(?,?)',[id(4),$perm]);
+execq($p,"INSERT INTO roles VALUES(?,'qa-report-only')",[id(41)]);
+execq($p,"INSERT INTO role_permissions VALUES(?,'reports.read')",[id(41)]);
+execq($p,"INSERT INTO role_permissions VALUES(?,'reservations.write')",[id(41)]);
+execq($p,"INSERT INTO users VALUES(?,'installation','qa-report',?,1,1,UTC_TIMESTAMP(6))",[id(42),$hash]);
+execq($p,'INSERT INTO user_roles VALUES(?,?)',[id(42),id(41)]);
+execq($p,"INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,admission_from,admission_to,capacity,status,registration_status,version) VALUES(?,'installation','QA adjustments','QA','Asia/Tehran',UTC_TIMESTAMP(6)+INTERVAL 1 DAY,UTC_TIMESTAMP(6)+INTERVAL 2 DAY,UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,20,'scheduled','open',1)",[id(18)]);
+foreach([1,2,42] as $u)execq($p,'INSERT INTO event_access VALUES(?,?)',[id($u),id(18)]);
+execq($p,"INSERT INTO ticket_types VALUES(?,?,'QA adjustment type',100000,NULL,1)",[id(30),id(18)]);
+function adj(string $res,int $version,string $op,string $key,?string $first=null,?string $last=null,?string $amount=null,?string $method=null,int $event=18):array{return ['event'=>id($event),'reservation'=>$res,'version'=>$version,'operation'=>$op,'first'=>$first,'last'=>$last,'amount_irr'=>$amount,'method'=>$method,'reason'=>'QA reason','key'=>$key];}
+function key32(int $n):string{return sprintf('%032x',$n);}
+$h=$g->holdStandard(id(1),'1',body(18,30,'adjust-hold',2));$rid=$h['reservation_id'];
+check('held correction available before confirmation',$g->reservationAdjustment(id(1),'1',id(18),$rid)['can_correct']===true);
+$correct=adj($rid,1,'correct',key32(101),'نام تازه','خانوادگی تازه');
+$x=$g->adjustReservation(id(1),'1',$correct);
+check('held correction increments version and keeps price',$x['version']===2&&$g->reservationAdjustment(id(1),'1',id(18),$rid)['first']==='نام تازه');
+check('correction replay preserves result',$g->adjustReservation(id(1),'1',$correct)==$x);
+reject(fn()=>$g->adjustReservation(id(1),'1',adj($rid,1,'correct',key32(102),'A','B')),'stale reservation');check('stale correction rejected',true);
+$conf=$g->confirmManual(id(1),'1',cb($rid,'200000','cash','adjust-confirm',18),$crypto);
+$tk=$g->retrieveTicket(id(1),'1',id(18),$rid,$crypto,'qa-v1');
+check('ticket uses corrected snapshot',$tk['display']['first']==='نام تازه'&&$tk['display']['last']==='خانوادگی تازه');
+reject(fn()=>$g->adjustReservation(id(1),'1',adj($rid,3,'correct',key32(103),'C','D')),'adjustment unavailable');check('confirmed name correction refused',true);
+$info=$g->reservationAdjustment(id(42),'1',id(18),$rid);check('adjustment financial fields redacted without refund permission',$info['finance']===null&&!$info['can_cancel']&&!$info['can_refund']);
+$cancel=adj($rid,3,'cancel',key32(104));
+reject(fn()=>$g->adjustReservation(id(42),'1',$cancel),'forbidden');check('cancel requires separate permission',true);
+$receiptBefore=$p->query("SELECT * FROM payment_entries WHERE reservation_id='".$rid."' AND kind='receipt'")->fetch(PDO::FETCH_ASSOC);
+$cancelled=$g->adjustReservation(id(1),'1',$cancel);
+check('cancellation revokes ticket and preserves original ledger',$cancelled['status']==='cancelled'&&$g->previewQr(id(1),'1',id(18),$tk['token'])===['status'=>'invalid']&&$p->query("SELECT * FROM payment_entries WHERE id='".$receiptBefore['id']."'")->fetch(PDO::FETCH_ASSOC)===$receiptBefore);
+check('cancel does not automatically refund',$g->reservationAdjustment(id(1),'1',id(18),$rid)['finance']['remaining_irr']==='200000');
+$refund=adj($rid,4,'refund',key32(105),null,null,'75000','cash');
+reject(fn()=>$g->adjustReservation(id(42),'1',$refund),'forbidden');check('refund permission independent',true);
+$rr=$g->adjustReservation(id(1),'1',$refund);
+check('partial refund and receipt relation',$rr['version']===5&&$g->reservationAdjustment(id(1),'1',id(18),$rid)['finance']['remaining_irr']==='125000'&&(int)$p->query("SELECT COUNT(*) FROM refunds WHERE receipt_entry_id='".$receiptBefore['id']."'")->fetchColumn()===1);
+check('refund replay creates no second ledger entry',$g->adjustReservation(id(1),'1',$refund)==$rr&&(int)$p->query("SELECT COUNT(*) FROM refunds WHERE receipt_entry_id='".$receiptBefore['id']."'")->fetchColumn()===1);
+reject(fn()=>$g->adjustReservation(id(1),'1',adj($rid,5,'refund',key32(106),null,null,'125001','cash')),'refund exceeds balance');check('refund cannot exceed remaining receipt',true);
+$p->exec('RENAME TABLE audit_events TO qa_audit_unavailable');
+$fail=false;try{$g->adjustReservation(id(1),'1',adj($rid,5,'refund',key32(107),null,null,'125000','cash'));}catch(PDOException){$fail=true;}finally{$p->exec('RENAME TABLE qa_audit_unavailable TO audit_events');}
+check('refund audit failure rolls back ledger and version',$fail&&$g->reservationAdjustment(id(1),'1',id(18),$rid)['version']===5&&$g->reservationAdjustment(id(1),'1',id(18),$rid)['finance']['remaining_irr']==='125000');
+$g->adjustReservation(id(1),'1',adj($rid,5,'refund',key32(107),null,null,'125000','cash'));
+check('full refund closes refund eligibility',!$g->reservationAdjustment(id(1),'1',id(18),$rid)['can_refund']&&$g->reservationAdjustment(id(1),'1',id(18),$rid)['finance']['remaining_irr']==='0');
+check('original receipt byte values preserved through refunds',$p->query("SELECT * FROM payment_entries WHERE id='".$receiptBefore['id']."'")->fetch(PDO::FETCH_ASSOC)===$receiptBefore);
+$report=$g->eventReport(id(1),'1',id(18));
+check('report separates cancelled sales, gross receipts, refunds and net',$report['confirmed_people']===0&&$report['cancelled_bookings']===1&&$report['finance']['sales_irr']==='0'&&$report['finance']['receipts_irr']==='200000'&&$report['finance']['refunds_irr']==='200000'&&$report['finance']['net_irr']==='0');
+check('report-only finance masked',$g->eventReport(id(42),'1',id(18))['finance']===null);
+reject(fn()=>$g->eventReport(id(42),'1',id(16)),'forbidden');check('report scope enforced',true);
+$paid=$g->holdStandard(id(1),'1',body(18,30,'event-cancel-paid'));
+$g->confirmManual(id(1),'1',cb($paid['reservation_id'],'100000','pos','event-cancel-confirm',18),$crypto);
+$paidTk=$g->retrieveTicket(id(1),'1',id(18),$paid['reservation_id'],$crypto,'qa-v1');
+$expired=$g->holdStandard(id(1),'1',body(18,30,'event-cancel-expired'));
+execq($p,'UPDATE reservations SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=?',[$expired['reservation_id']]);
+$held=$g->holdStandard(id(1),'1',body(18,30,'event-cancel-live'));
+$ec=$g->cancelEvent(id(1),'1',id(18),1,'QA cancel event',key32(108));
+check('event cancellation expires old holds and revokes live tickets',$ec['cancelled_bookings']===2&&$ec['expired_bookings']===1&&$ec['revoked_tickets']===1&&$g->previewQr(id(1),'1',id(18),$paidTk['token'])===['status'=>'invalid']);
+check('event cancellation preserves paid balance pending manual refund',$g->reservationAdjustment(id(1),'1',id(18),$paid['reservation_id'])['finance']['remaining_irr']==='100000');
+check('event cancellation replay exact',$g->cancelEvent(id(1),'1',id(18),1,'QA cancel event',key32(108))==$ec);
+reject(fn()=>$g->holdStandard(id(1),'1',body(18,30,'after-event-cancel')),'registration closed');check('cancelled event cannot create holds',true);
+reject(fn()=>$g->cancelEvent(id(1),'1',id(16),1,'QA admitted event',key32(109)),'participation requires review');check('event with participation cannot be cancelled',true);
+reject(fn()=>$g->adjustReservation(id(1),'1',adj($manual['reservation_id'],4,'cancel',key32(110),null,null,null,null,16)),'adjustment unavailable');check('admitted reservation cancellation denied',true);
+echo "SHARED_HOST_ADJUSTMENT_REFUNDS_REPORT_PASS; NOT INSTALLABLE\n";

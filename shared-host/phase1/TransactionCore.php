@@ -298,4 +298,108 @@ final class TransactionCore {
    return ['id'=>$event,'version'=>$new];
   });
  }
+
+ private function hasPermission(string $actor,string $event,string $permission):bool{
+  return $this->row('SELECT 1 FROM event_access ea JOIN user_roles ur ON ur.user_id=ea.user_id JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ea.user_id=? AND ea.event_id=? AND rp.permission=? LIMIT 1',[$actor,$event,$permission])!==null;
+ }
+ private function adjustmentInfo(string $actor,array $ev,array $r,string $moment):array{
+  $res=$r['id'];$event=$ev['id'];
+  $canCancel=$this->hasPermission($actor,$event,'reservations.cancel');
+  $canRefund=$this->hasPermission($actor,$event,'payments.refund');
+  $clean=(int)$r['admitted_count']===0&&!$this->row('SELECT 1 FROM admissions WHERE reservation_id=? LIMIT 1',[$res]);
+  $live=in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']>$moment;
+  $ledger=$this->row("SELECT COUNT(CASE WHEN kind='receipt' THEN 1 END) AS receipt_count,COALESCE(SUM(CASE WHEN kind='receipt' THEN amount_irr ELSE 0 END),0) AS receipts,COALESCE(SUM(CASE WHEN kind='refund' THEN amount_irr ELSE 0 END),0) AS refunded FROM payment_entries WHERE reservation_id=?",[$res]);
+  $receipt=(int)$ledger['receipts'];$refund=(int)$ledger['refunded'];
+  $manual=(int)$ledger['receipt_count']===1&&$receipt>=$refund;
+  return ['id'=>$res,'version'=>(int)$r['version'],'first'=>$r['first_name_snapshot'],'last'=>$r['last_name_snapshot'],'status'=>$r['status'],'quantity'=>(int)$r['quantity'],
+   'can_correct'=>$live&&$clean&&$r['status']==='held'&&$r['expires_at']>$moment&&(int)$ledger['receipt_count']===0&&$refund===0&&!$this->row('SELECT 1 FROM tickets WHERE reservation_id=? LIMIT 1',[$res]),
+   'can_cancel'=>$canCancel&&$live&&$clean&&in_array($r['status'],['held','confirmed'],true),
+   'can_refund'=>$canRefund&&$clean&&$r['status']==='cancelled'&&$manual&&$receipt>$refund,
+   'finance'=>$canRefund?['received_irr'=>(string)$receipt,'refunded_irr'=>(string)$refund,'remaining_irr'=>(string)($receipt-$refund)]:null];
+ }
+ public function reservationAdjustment(string $actor,string $epoch,string $event,string $res):array{
+  self::id($res);
+  return $this->atomic(function()use($actor,$epoch,$event,$res){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
+   $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);if(!$r)throw new RuntimeException('forbidden');
+   return $this->adjustmentInfo($actor,$ev,$r,$this->moment());
+  });
+ }
+ public function adjustReservation(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','reservation','version','operation','first','last','amount_irr','method','reason','key']);
+  $event=self::id($b['event']);$res=self::id($b['reservation']);$version=$b['version'];$op=$b['operation'];
+  $first=$b['first'];$last=$b['last'];$amount=$b['amount_irr'];$method=$b['method'];$reason=$b['reason'];$key=$b['key'];
+  if(!is_int($version)||$version<1||$version>=2147483647||!in_array($op,['correct','cancel','refund'],true)||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key)||!is_string($reason)||!self::privateNote(trim($reason),250))throw new RuntimeException('invalid adjustment');
+  $reason=trim($reason);
+  if($op==='correct'){
+   if(!is_string($first)||!is_string($last)||!self::privateNote(trim($first),80)||!self::privateNote(trim($last),80)||$amount!==null||$method!==null)throw new RuntimeException('invalid adjustment fields');
+   $first=trim($first);$last=trim($last);
+  }elseif($op==='cancel'){
+   if($first!==null||$last!==null||$amount!==null||$method!==null)throw new RuntimeException('invalid adjustment fields');
+  }else{
+   if($first!==null||$last!==null||!is_string($amount)||!preg_match('/^[1-9][0-9]{0,17}$/D',$amount)||(int)$amount>100000000000000000||!in_array($method,['cash','card_to_card','pos'],true))throw new RuntimeException('invalid adjustment fields');
+  }
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$version,$op,$first,$last,$amount,$method,$reason,$key){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
+   if($op==='cancel')$this->requirePermission($actor,$event,'reservations.cancel');
+   if($op==='refund')$this->requirePermission($actor,$event,'payments.refund');
+   $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);if(!$r)throw new RuntimeException('forbidden');
+   $moment=$this->moment();$old=$this->idem('reservation-adjustment',$actor,$key,[$event,$res,$version,$op,$first,$last,$amount,$method,$reason],$moment);if($old!==null)return $old;
+   if((int)$r['version']!==$version)throw new RuntimeException('stale reservation');
+   $info=$this->adjustmentInfo($actor,$ev,$r,$moment);
+   if(!$info['can_'.$op])throw new RuntimeException('adjustment unavailable');
+   if($op==='correct')$this->q('UPDATE reservations SET first_name_snapshot=?,last_name_snapshot=?,version=version+1 WHERE id=?',[$first,$last,$res]);
+   elseif($op==='cancel'){
+    $this->q("UPDATE tickets SET status='revoked',revoked_at=? WHERE reservation_id=? AND status='active'",[$moment,$res]);
+    $this->q("UPDATE reservations SET status='cancelled',expires_at=NULL,version=version+1 WHERE id=?",[$res]);
+   }else{
+    if((int)$amount>(int)$info['finance']['remaining_irr'])throw new RuntimeException('refund exceeds balance');
+    $receipt=$this->row("SELECT id FROM payment_entries WHERE reservation_id=? AND kind='receipt' FOR UPDATE",[$res]);
+    if(!$receipt)throw new RuntimeException('adjustment unavailable');
+    $entry=self::uuid();$source='manual-refund:'.$entry;
+    $this->q("INSERT INTO payment_entries(id,reservation_id,kind,amount_irr,method,source_key,actor_id,occurred_at,reason) VALUES(?,?,'refund',?,?,?,?,?,?)",[$entry,$res,$amount,$method,$source,$actor,$moment,$reason]);
+    $this->q("INSERT INTO refunds(id,receipt_entry_id,amount_irr,status,idempotency_key,refund_entry_id,reason) VALUES(?,?,?,'verified',?,?,?)",[self::uuid(),$receipt['id'],$amount,$source,$entry,$reason]);
+    $this->q('UPDATE reservations SET version=version+1 WHERE id=?',[$res]);
+   }
+   $response=['id'=>$res,'version'=>$version+1,'operation'=>$op,'status'=>$op==='cancel'?'cancelled':$r['status']];
+   $this->auditAdjustment($ev,$actor,'reservation.'.$op,'reservation',$res,$key,$moment,$reason,['version'=>$version,'status'=>$r['status']],$response);
+   return $this->finish('reservation-adjustment',$actor,$key,$response);
+  });
+ }
+ private function auditAdjustment(array $ev,string $actor,string $action,string $entity,string $id,string $key,string $moment,string $reason,array $before,array $after):void{
+  $this->q('INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at,reason,safe_before_json,safe_after_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',[self::uuid(),$ev['org_id'],$actor,$action,$entity,$id,$key,$moment,$reason,json_encode($before,JSON_THROW_ON_ERROR),json_encode($after,JSON_THROW_ON_ERROR)]);
+ }
+ /** Local-only event cancellation. Public registration/content and external-payment modules are not installed in this slice. */
+ public function cancelEvent(string $actor,string $epoch,string $event,int $version,string $reason,string $key):array{
+  $reason=trim($reason);
+  if($version<1||$version>=2147483647||!self::privateNote($reason,250)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid cancellation');
+  return $this->atomic(function()use($actor,$epoch,$event,$version,$reason,$key){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');
+   $this->requirePermission($actor,$event,'reservations.write');$this->requirePermission($actor,$event,'reservations.cancel');
+   $moment=$this->moment();$old=$this->idem('event-cancellation',$actor,$key,[$event,$version,$reason],$moment);if($old!==null)return $old;
+   if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true)||$ev['ends_at']<=$moment)throw new RuntimeException('event cannot be cancelled');
+   if($this->row('SELECT 1 FROM reservations WHERE event_id=? AND admitted_count<>0 LIMIT 1',[$event])||$this->row('SELECT 1 FROM admissions WHERE event_id=? LIMIT 1',[$event]))throw new RuntimeException('participation requires review');
+   $expired=$this->q("UPDATE reservations SET status='expired',expires_at=NULL,version=version+1 WHERE event_id=? AND status='held' AND expires_at<=?",[$event,$moment])->rowCount();
+   $revoked=$this->q("UPDATE tickets SET status='revoked',revoked_at=? WHERE event_id=? AND status='active'",[$moment,$event])->rowCount();
+   $cancelled=$this->q("UPDATE reservations SET status='cancelled',expires_at=NULL,version=version+1 WHERE event_id=? AND status IN('held','confirmed')",[$event])->rowCount();
+   $this->q("UPDATE events SET status='cancelled',registration_status='closed',version=version+1 WHERE id=?",[$event]);
+   $response=['id'=>$event,'version'=>$version+1,'status'=>'cancelled','cancelled_bookings'=>$cancelled,'expired_bookings'=>$expired,'revoked_tickets'=>$revoked,'rejected_requests'=>0];
+   $this->auditAdjustment($ev,$actor,'event.cancelled','event',$event,$key,$moment,$reason,['version'=>$version,'status'=>$ev['status']],$response);
+   return $this->finish('event-cancellation',$actor,$key,$response);
+  });
+ }
+ /** Local financial/attendance report. Finance SQL is never executed for a report-only actor. */
+ public function eventReport(string $actor,string $epoch,string $event):array{
+  return $this->atomic(function()use($actor,$epoch,$event){
+   $ev=$this->lockScope($actor,$epoch,$event,'reports.read');$moment=$this->moment();
+   $r=$this->row("SELECT COUNT(CASE WHEN status='confirmed' THEN 1 END) confirmed_bookings, COUNT(CASE WHEN status='held' AND expires_at>? THEN 1 END) held_bookings, COUNT(CASE WHEN status='cancelled' THEN 1 END) cancelled_bookings, COUNT(CASE WHEN status='expired' OR (status='held' AND expires_at<=?) THEN 1 END) expired_bookings, COALESCE(SUM(CASE WHEN status='confirmed' THEN quantity ELSE 0 END),0) confirmed_people, COALESCE(SUM(CASE WHEN status='held' AND expires_at>? THEN quantity ELSE 0 END),0) held_people, COALESCE(SUM(CASE WHEN status='confirmed' AND category='paid' THEN quantity ELSE 0 END),0) paid_people, COALESCE(SUM(CASE WHEN status='confirmed' AND category='free' THEN quantity ELSE 0 END),0) free_people, COALESCE(SUM(CASE WHEN status='confirmed' AND category='invited' THEN quantity ELSE 0 END),0) invited_people, COALESCE(SUM(CASE WHEN status='confirmed' THEN admitted_count ELSE 0 END),0) admitted_people FROM reservations WHERE event_id=?",[$moment,$moment,$moment,$event]);
+   $counts=array_map('intval',$r);$remaining=$counts['confirmed_people']-$counts['admitted_people'];$finance=null;
+   if($this->hasPermission($actor,$event,'reports.finance')){
+    $sales=$this->row("SELECT COALESCE(SUM(CASE WHEN r.category='paid' THEN i.line_total_irr ELSE 0 END),0) sales_irr, COALESCE(SUM(CASE WHEN r.category='paid' THEN i.discount_irr ELSE 0 END),0) discount_irr, COALESCE(SUM(CASE WHEN r.category IN('free','invited') THEN i.discount_irr ELSE 0 END),0) complimentary_value_irr FROM reservation_items i JOIN reservations r ON r.id=i.reservation_id AND r.event_id=i.event_id WHERE r.event_id=? AND r.status='confirmed'",[$event]);
+    $ledger=$this->row("SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE 0 END),0) receipts_irr, COALESCE(SUM(CASE WHEN p.kind='refund' THEN p.amount_irr ELSE 0 END),0) refunds_irr, COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE -p.amount_irr END),0) net_irr FROM payment_entries p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=?",[$event]);
+    $finance=array_map('strval',$sales+$ledger);
+   }
+   return ['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>$moment,'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance];
+  });
+ }
 }
