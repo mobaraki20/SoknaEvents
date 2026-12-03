@@ -21,7 +21,7 @@ with sync_playwright() as p:
  browser=p.chromium.launch(headless=True)
  ctx=browser.new_context(ignore_https_errors=True)
  for prefix,settings in cfg.items():
-  if prefix=='/restore-test':continue
+  if prefix in ['/restore-test','/emergency-test']:continue
   b=settings["form"];tag=prefix or "/"
   api(ctx,prefix,"session",status=503)
   check(tag+" API closed before install",True)

@@ -50,37 +50,40 @@ jobs:
           DB_PORT: ${{ job.services.db.ports[3306] }}
         run: |
           # Infrastructure setup only, as a hosting control panel would do.
-          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_sub_qa; CREATE DATABASE sokna_migration_ref; CREATE DATABASE sokna_web_restore_qa; CREATE DATABASE sokna_nonempty_qa; CREATE DATABASE sokna_fault_qa; CREATE DATABASE sokna_resume_qa; CREATE TABLE sokna_nonempty_qa.keep_me(id INT PRIMARY KEY); INSERT INTO sokna_nonempty_qa.keep_me VALUES(7); GRANT ALL ON sokna_web_restore_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_migration_ref.* TO 'events_qa'@'%'; GRANT ALL ON sokna_sub_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_nonempty_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_fault_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_resume_qa.* TO 'events_qa'@'%';"
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_sub_qa; CREATE DATABASE sokna_emergency_qa; CREATE DATABASE sokna_migration_ref; CREATE DATABASE sokna_web_restore_qa; CREATE DATABASE sokna_nonempty_qa; CREATE DATABASE sokna_fault_qa; CREATE DATABASE sokna_resume_qa; CREATE TABLE sokna_nonempty_qa.keep_me(id INT PRIMARY KEY); INSERT INTO sokna_nonempty_qa.keep_me VALUES(7); GRANT ALL ON sokna_web_restore_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_migration_ref.* TO 'events_qa'@'%'; GRANT ALL ON sokna_emergency_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_sub_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_nonempty_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_fault_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_resume_qa.* TO 'events_qa'@'%';"
           # Fresh QA signer; never uploaded or included in installation ZIP.
           php8.3 -r '$k=sodium_crypto_sign_keypair();umask(0077);file_put_contents($argv[1],sodium_crypto_sign_secretkey($k));echo base64_encode(sodium_crypto_sign_publickey($k));' "$RUNNER_TEMP/qa-signing.key" > "$RUNNER_TEMP/qa-public.txt"
           export SOKNA_UPDATE_PUBLIC_KEY="$(cat "$RUNNER_TEMP/qa-public.txt")"
           python shared-host/installer/build.py "$RUNNER_TEMP/root-package"
           python shared-host/installer/build.py "$RUNNER_TEMP/sub-package"
           python shared-host/installer/build.py "$RUNNER_TEMP/restore-package"
+          python shared-host/installer/build.py "$RUNNER_TEMP/emergency-package"
           python - <<'PY'
           import json,os,secrets,zipfile
           from pathlib import Path
           temp=Path(os.environ["RUNNER_TEMP"]);cfg={}
-          for tag,prefix,db in [("root","","sokna_shared_qa"),("sub","/events-test","sokna_sub_qa"),("restore","/restore-test","sokna_web_restore_qa")]:
+          for tag,prefix,db in [("root","","sokna_shared_qa"),("sub","/events-test","sokna_sub_qa"),("restore","/restore-test","sokna_web_restore_qa"),("emergency","/emergency-test","sokna_emergency_qa")]:
            package=temp/(tag+"-package");dest=temp/(tag+"-extract")
            with zipfile.ZipFile(package/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip") as z:z.extractall(dest)
            cfg[prefix]={"form":{"token":(package/"install-token.txt").read_text(),"db_host":"127.0.0.1","db_port":os.environ["DB_PORT"],"db_name":db,"db_user":"events_qa","db_password":"disposable-ci-only","admin_user":"manager-"+tag,"admin_password":secrets.token_hex(20),"brand":"QA "+tag}}
           (temp/"install-browser.json").write_text(json.dumps(cfg));(temp/"install-browser.json").chmod(0o600)
           PY
-          sudo install -d /var/www/sokna-first-use/events-test /var/www/sokna-first-use/restore-test
+          sudo install -d /var/www/sokna-first-use/events-test /var/www/sokna-first-use/restore-test /var/www/sokna-first-use/emergency-test
           sudo cp -a "$RUNNER_TEMP/root-extract/web/." /var/www/sokna-first-use/
           sudo cp -a "$RUNNER_TEMP/sub-extract/web/." /var/www/sokna-first-use/events-test/
           sudo cp -a "$RUNNER_TEMP/restore-extract/web/." /var/www/sokna-first-use/restore-test/
-          for tag in root sub restore; do
+          sudo cp -a "$RUNNER_TEMP/emergency-extract/web/." /var/www/sokna-first-use/emergency-test/
+          for tag in root sub restore emergency; do
             sudo cp -a "$RUNNER_TEMP/$tag-extract/private" "/var/lib/sokna-first-$tag"
             sudo chown -R www-data:www-data "/var/lib/sokna-first-$tag"
             sudo chmod 700 "/var/lib/sokna-first-$tag"
-            sudo chmod 700 "/var/lib/sokna-first-$tag/core" "/var/lib/sokna-first-$tag/control" "/var/lib/sokna-first-$tag/releases"
-            for file in install-token.json update-recovery.json baseline-core.json release-state.json release-trust.pub; do sudo chmod 600 "/var/lib/sokna-first-$tag/$file"; done
+            sudo chmod 700 "/var/lib/sokna-first-$tag/core" "/var/lib/sokna-first-$tag/control" "/var/lib/sokna-first-$tag/releases" "/var/lib/sokna-first-$tag/ui" "/var/lib/sokna-first-$tag/engine" "/var/lib/sokna-first-$tag/rescue"
+            for file in install-token.json update-recovery.json baseline-core.json baseline-components.json release-state.json release-trust.pub; do sudo chmod 600 "/var/lib/sokna-first-$tag/$file"; done
           done
           printf "<?php return '/var/lib/sokna-first-root';\n" | sudo tee /var/www/sokna-first-use/private-location.php >/dev/null
           printf "<?php return '/var/lib/sokna-first-sub';\n" | sudo tee /var/www/sokna-first-use/events-test/private-location.php >/dev/null
           printf "<?php return '/var/lib/sokna-first-restore';\n" | sudo tee /var/www/sokna-first-use/restore-test/private-location.php >/dev/null
+          printf "<?php return '/var/lib/sokna-first-emergency';\n" | sudo tee /var/www/sokna-first-use/emergency-test/private-location.php >/dev/null
           sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -keyout /etc/ssl/private/sokna-qa.key -out /etc/ssl/certs/sokna-qa.crt >/dev/null 2>&1
           sudo a2enmod ssl rewrite headers
           sudo a2dissite 000-default
@@ -234,6 +237,8 @@ jobs:
       - name: Signed code update from actual ZIP through independent web control
         run: |
           cp -a "$RUNNER_TEMP/root-extract/private/core" "$RUNNER_TEMP/candidate-core"
+          mkdir "$RUNNER_TEMP/candidate-components"
+          cp -a "$RUNNER_TEMP/root-extract/private/ui" "$RUNNER_TEMP/root-extract/private/engine" "$RUNNER_TEMP/candidate-components/"
           python - <<'PY'
           import os
           from pathlib import Path
@@ -241,8 +246,12 @@ jobs:
           s=p.read_text();old="'maintenance'=>$this->backup!==null&&$auth&&$c->canMaintain($a,$e)"
           assert old in s
           p.write_text(s.replace(old,old+",'qa_update_marker'=>'qa-core-two'"))
+          parts=Path(os.environ["RUNNER_TEMP"])/"candidate-components"
+          p=parts/"ui/events.html";s=p.read_text();p.write_text(s.replace("</body>",'<span id="qa-release-marker">QA-UI-TWO</span></body>'))
+          p=parts/"ui/events.js";p.write_text(p.read_text()+"\n// QA-JS-TWO\n")
+          p=parts/"engine/Control.php";s=p.read_text();p.write_text(s.replace("return ['migration_phase'=>","return ['qa_engine_marker'=>'QA-ENGINE-TWO','migration_phase'=>"))
           PY
-          php8.3 shared-host/update/build-code.php "$RUNNER_TEMP/candidate-core" baseline qa-core-two 1 "$RUNNER_TEMP/qa-signing.key" "$RUNNER_TEMP/signed-update.zip"
+          SOKNA_COMPONENT_ROOT="$RUNNER_TEMP/candidate-components" php8.3 shared-host/update/build-code.php "$RUNNER_TEMP/candidate-core" baseline qa-core-two 1 "$RUNNER_TEMP/qa-signing.key" "$RUNNER_TEMP/signed-update.zip"
           python shared-host/update/test-update-web.py
           sudo python - <<'PY'
           import hashlib,json
@@ -260,7 +269,7 @@ jobs:
         run: |
           cp -a "$RUNNER_TEMP/root-extract/private/core" "$RUNNER_TEMP/migration-core"
           php8.3 shared-host/update/prepare-migration-qa.php "$RUNNER_TEMP/root-extract/private/core" "$RUNNER_TEMP/migration-core" "$RUNNER_TEMP/migration-plan.json"
-          php8.3 shared-host/update/build-code.php "$RUNNER_TEMP/migration-core" baseline qa-migration-three 2 "$RUNNER_TEMP/qa-signing.key" "$RUNNER_TEMP/signed-migration.zip" "$RUNNER_TEMP/migration-plan.json"
+          SOKNA_COMPONENT_ROOT="$RUNNER_TEMP/root-extract/private" php8.3 shared-host/update/build-code.php "$RUNNER_TEMP/migration-core" baseline qa-migration-three 2 "$RUNNER_TEMP/qa-signing.key" "$RUNNER_TEMP/signed-migration.zip" "$RUNNER_TEMP/migration-plan.json"
           rm "$RUNNER_TEMP/qa-signing.key"
           python shared-host/update/test-migration-web.py
           sudo php8.3 -r '
@@ -282,6 +291,20 @@ jobs:
           root=/var/lib/sokna-first-root
           sudo install -m 0600 -o www-data shared-host/update/test-recovery-retention.php "$root/control/test-recovery-retention.php"
           sudo -u www-data env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES php8.3 "$root/control/test-recovery-retention.php" "$root"
+      - name: Emergency recovery independent of corrupted core, engine and unavailable source DB
+        run: |
+          python shared-host/update/test-emergency-web.py
+          sudo python - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          source=Path("/var/lib/sokna-first-root");target=Path("/var/lib/sokna-first-emergency")
+          a=json.loads((source/"config.json").read_text());b=json.loads((target/"config.json").read_text())
+          pin=json.loads((source/"release-state.json").read_text())["recovery"];r=json.loads((source/"backups"/(pin["name"]+".json")).read_text())
+          assert b["schema"]==r["schema"] and b["schema"]!=a["schema"] and b["keys"]==a["keys"] and b["rate"]!=a["rate"] and b["db"]["db_name"]=="sokna_emergency_qa"
+          assert hashlib.sha256((source/"backups"/pin["name"]).read_bytes()).hexdigest()==pin["sha256"]
+          assert not list((source/"backups").glob("work-*"))
+          print("PASS emergency restore uses old compatible schema, fresh destination secrets, and preserves pinned source bytes")
+          PY
       - name: Actual DDL failure and known-checkpoint recovery
         env:
           SOKNA_DISPOSABLE_DB: 'YES'

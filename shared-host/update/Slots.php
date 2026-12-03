@@ -175,7 +175,7 @@ final class Slots {
    if(isset($m['components']))$this->componentSet($work,$m['components']);
    self::put($work.'/manifest.json',$raw);self::put($work.'/manifest.sig',$sig);$this->verifyFiles($work.'/core',$m['files']);
    if(!rename($work,$dest))self::fail('stage publish');$work=null;
-   $s['candidate']=$m['release'];$s['phase']='staged';$s['high_water']=$m['sequence'];$s['recovery']=null;$this->writeState($s);return $s;
+   $s['candidate']=$m['release'];$s['phase']='staged';$s['high_water']=$m['sequence'];$this->writeState($s);return $s;
   }finally{$z->close();if($work!==null&&is_dir($work)){foreach(self::CORE_FILES as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');foreach(['ui'=>self::UI_FILES,'engine'=>self::ENGINE_FILES] as $kind=>$names){if(is_dir($work.'/'.$kind)){foreach($names as $n)if(is_file($work.'/'.$kind.'/'.$n))unlink($work.'/'.$kind.'/'.$n);rmdir($work.'/'.$kind);}}rmdir($work);}}
  }
  /** Record the actual verified recovery artifact before any candidate is allowed to execute. */
