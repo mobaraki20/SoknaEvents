@@ -2,6 +2,8 @@
 declare(strict_types=1);
 require __DIR__.'/../phase1/TransactionCore.php';require __DIR__.'/PaymentDecision.php';require __DIR__.'/PaymentCoordinator.php';require __DIR__.'/../recovery/BusinessSnapshot.php';
 use SoknaEvents\SharedHost\TransactionCore as C;
+require_once __DIR__.'/../installer/Installer.php';require_once __DIR__.'/../update/MigrationJournal.php';require_once __DIR__.'/../recovery/Maintenance.php';
+use SoknaEvents\Install\Installer;use SoknaEvents\Update\MigrationJournal as M;
 use SoknaEvents\TicketKeyring;
 if(getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||!preg_match('/^[1-9][0-9]{0,4}$/D',(string)getenv('DB_PORT')))throw new RuntimeException('CI only');
 function db():PDO{return new PDO('mysql:host=127.0.0.1;port='.getenv('DB_PORT').';dbname=sokna_shared_qa;charset=utf8mb4','events_qa','disposable-ci-only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);}
@@ -16,9 +18,10 @@ if(($argv[1]??'')==='race'){
  $job=json_decode(file_get_contents($argv[3]),true,16,JSON_THROW_ON_ERROR);$proof=$job['proof'];$ring=new TicketKeyring($job['keys'],'initial');$r=$g->reconcilePayment($proof['intent'],$proof,$ring->activeCrypto());echo $r['state'];exit;
 }
 check('fresh isolated candidate database',q($p,'SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&(int)$p->query('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchColumn()===0);
-$schema=file_get_contents(__DIR__.'/../phase1/schema.sql');$schema=str_replace("CHECK(method IN('cash','card_to_card','pos'))","CHECK(method IN('cash','card_to_card','pos','online'))",$schema,$count);if($count!==1)throw new RuntimeException('schema contract');
-$schema.="\n".file_get_contents(__DIR__.'/candidate.sql');
-foreach(explode(';',preg_replace('/^--.*$/m','',$schema)) as $sql)if(trim($sql)!=='')$p->exec(trim($sql));
+$source=file_get_contents(__DIR__.'/../phase1/schema.sql');
+foreach(explode(';',preg_replace('/^--.*$/m','',$source)) as $sql)if(trim($sql)!=='')$p->exec(trim($sql));
+$statements=M::paymentStatements($p);foreach($statements as $sql)$p->exec($sql);
+$schema=rtrim($source)."\n\n".implode(";\n",$statements).";\n";
 check('candidate 27 tables, existing product schema unchanged',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===27);
 $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");$p->exec("INSERT INTO iam_mutex VALUES('installation')");
 $hash=password_hash('disposable-payment-only',PASSWORD_ARGON2ID);
@@ -104,7 +107,7 @@ $wrong=proof($i7,'auth-16','receipt-16');$wrong['intent']=str_repeat('f',32);
 check('mismatched proof identifier retained for review',reconcile($i7,$wrong)['state']==='review');
 $root=sys_get_temp_dir().'/payment-backup-'.bin2hex(random_bytes(16));mkdir($root,0700);foreach(['media','work','target','bad'] as $d)mkdir($root.'/'.$d,0700);
 $pw='Synthetic payment recovery only 1405!';
-$release='payment-candidate-qa';
+$release=Installer::RELEASE;
 $B=\SoknaEvents\Recovery\BusinessSnapshot::class;
 $archive=$B::capture($p,$root.'/media',$keys,$schema,$release,$root.'/work',$pw);
 $plain=$root.'/work/read.zip';\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($archive['path'],$plain,$pw);
@@ -115,8 +118,15 @@ function target(string $name,string $schema):PDO{
  $p=new PDO('mysql:host=127.0.0.1;port='.getenv('DB_PORT').';dbname='.$name,'events_qa','disposable-ci-only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
  new C($p,true);foreach(explode(';',preg_replace('/^--.*$/m','',$schema)) as $sql)if(trim($sql)!=='')$p->exec(trim($sql));return $p;
 }
-$p2=target('sokna_payment_restore',$schema);
-$restored=$B::restoreEmpty($p2,$root.'/target',$plain,$schema,$release);$g2=new C($p2,true);$ring2=new TicketKeyring($restored,'initial');
+$restoreRoot=$root.'/target';$token=bin2hex(random_bytes(32));file_put_contents($restoreRoot.'/install-token.json',json_encode(['sha256'=>hash('sha256',$token)]));chmod($restoreRoot.'/install-token.json',0600);
+$fields=['db_host'=>'127.0.0.1','db_port'=>getenv('DB_PORT'),'db_name'=>'sokna_payment_restore','db_user'=>'events_qa','db_password'=>'disposable-ci-only'];
+$installer=new Installer($restoreRoot);$p2=Installer::connect($fields);
+reject(fn()=>$installer->restore($fields,$token,'https://restore.invalid','/events',$source,$archive['path'],$pw),'incompatible backup','installer rejects legacy schema for payment archive');
+check('incompatible restore makes no database or journal changes',(int)$p2->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")->fetchColumn()===0&&!file_exists($restoreRoot.'/install-state.json'));
+$installer->restore($fields,$token,'https://restore.invalid','/events',$schema,$archive['path'],$pw);
+$cfg=$installer->readPrivate('config.json');$restored=$cfg['keys'];$g2=new C($p2,true);$ring2=new TicketKeyring($restored,'initial');
+check('actual installer restore publishes target configuration only after success',$cfg['schema']===hash('sha256',$schema)&&$cfg['prefix']==='/events'&&$cfg['origin']==='https://restore.invalid'&&$installer->readPrivate('install-state.json')['phase']==='restored'&&!file_exists($restoreRoot.'/install-token.json'));
+check('actual restore target matches exact schema fingerprint',M::fingerprint($p2)===M::fingerprint($p));
 check('restore preserves ticket keyring and rotates only human identity',$restored===$keys&&$g2->valid(id(1),'2')&&!$g2->valid(id(1),'1')&&!$g2->valid(C::PUBLIC_AUDIT_ACTOR,'1')&&q($p2,'SELECT auth_epoch FROM users WHERE id=?',[C::PUBLIC_AUDIT_ACTOR])->fetchColumn()==1);
 foreach(['payment_intents'=>'id','payment_observations'=>'intent_id,proof_sha256','payment_entries'=>'id','tickets'=>'id'] as $table=>$order){
  check('restored '.$table.' matches all original rows',$p->query("SELECT * FROM $table ORDER BY $order")->fetchAll(PDO::FETCH_ASSOC)===$p2->query("SELECT * FROM $table ORDER BY $order")->fetchAll(PDO::FETCH_ASSOC));
