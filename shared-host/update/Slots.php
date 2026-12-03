@@ -12,7 +12,7 @@ final class Slots {
  public const FORMAT='sokna-events-code-update-v1';
  public const MAX_BYTES=33554432;
  public const MAX_FILES=128;
- public const CORE_FILES=['Appearance.php','AutomaticOffers.php','BackupPolicy.php','BackupWorker.php','BusinessSnapshot.php','EventCatalog.php','ImageCodec.php','Installer.php','Maintenance.php','PortableWeb.php','ReadBoundary.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php','TransactionCore.php','backup-worker.php','schema.sql'];
+ public const CORE_FILES=['Appearance.php','AutomaticOffers.php','BackupPolicy.php','BackupWorker.php','BusinessSnapshot.php','EventCatalog.php','ImageCodec.php','Installer.php','Maintenance.php','PortableWeb.php','ReadBoundary.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php','TransactionCore.php','VisualSnapshot.php','backup-worker.php','schema.sql'];
  private string $base;
  public function __construct(private string $root){
   self::privateDir($root);$this->base=$root.'/releases';self::privateDir($this->base);
