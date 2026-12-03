@@ -28,7 +28,7 @@ final class BackupWorker {
   if(!$d&&$create&&!file_exists($path)&&!is_link($path)){
    // Never silently replace a lost vault if any automatic receipt or unknown archive exists.
    $known=[];foreach(self::inventory($root) as $r){if($r['kind']==='automatic')throw new RuntimeException('backup vault unavailable');$known[$r['name']]=true;}
-   foreach(new \DirectoryIterator($root.'/backups') as $f)if(preg_match('/^sokna-backup-[a-f0-9]{32}\.skb$/D',$f->getFilename())&&!isset($known[$f->getFilename()]))throw new RuntimeException('backup vault unavailable');
+   foreach(new \DirectoryIterator($root.'/backups') as $f)if(preg_match('/^sokna-(?:backup|recovery)-[a-f0-9]{32}\.skb$/D',$f->getFilename())&&!isset($known[$f->getFilename()]))throw new RuntimeException('backup vault unavailable');
    $key=bin2hex(random_bytes(32));$d=['format'=>1,'password'=>$key,'id'=>hash('sha256',$key)];Maintenance::writePrivate($path,$d);
   }
   if(!$d||($d['format']??null)!==1||!is_string($d['password']??null)||!preg_match('/^[a-f0-9]{64}$/D',$d['password'])||($d['id']??null)!==hash('sha256',$d['password']))throw new RuntimeException('backup vault unavailable');
@@ -100,5 +100,12 @@ final class BackupWorker {
    unlink($plain);unlink($verify);
    return ['path'=>$export,'work'=>$work,'receipt'=>['name'=>'sokna-backup-export-'.bin2hex(random_bytes(16)).'.skb','created_at'=>$r['created_at'],'bytes'=>filesize($export),'sha256'=>hash_file('sha256',$export)]];
   }catch(Throwable $e){Maintenance::clean($work);throw $e;}
+ }
+
+ /** Capture a dedicated rollback point with the already established local vault.
+  * Caller must own the exclusive runtime lock and have authorized maintenance. */
+ public static function recoveryPoint(PDO $p,string $root,array $cfg):array{
+  $vault=self::vault($root,true);
+  return Maintenance::capture($p,$root,$cfg,$vault['password'],'recovery',$vault['id']);
  }
 }

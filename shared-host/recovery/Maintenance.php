@@ -29,14 +29,14 @@ final class Maintenance {
  }
  /** Caller holds exclusive runtime lock and has reauthenticated the installation manager. */
  public static function capture(PDO $p,string $root,array $cfg,string $password,string $kind='manual',?string $vaultId=null):array{
-  if(!in_array($kind,['manual','automatic'],true)||($kind==='automatic'?!is_string($vaultId):$vaultId!==null))throw new RuntimeException('invalid backup kind');
+  if(!in_array($kind,['manual','automatic','recovery'],true)||($kind!=='manual'?!is_string($vaultId):$vaultId!==null))throw new RuntimeException('invalid backup kind');
   maintenance_secure_backup_validate_passphrase($password);
   $store=$root.'/backups';self::privateDir($store);$work=self::workspace($store);
   try{
    $schema=file_get_contents($root.'/core/schema.sql');
    if(!is_string($schema)||!hash_equals($cfg['schema'],hash('sha256',$schema)))throw new RuntimeException('schema mismatch');
    $result=BusinessSnapshot::capture($p,$root.'/media',$cfg['keys'],$schema,$cfg['release'],$work,$password);
-   $name='sokna-backup-'.bin2hex(random_bytes(16)).'.skb';$dest=$store.'/'.$name;
+   $name=($kind==='recovery'?'sokna-recovery-':'sokna-backup-').bin2hex(random_bytes(16)).'.skb';$dest=$store.'/'.$name;
    if(file_exists($dest)||!rename($result['path'],$dest))throw new RuntimeException('archive publish');
    $receipt=['name'=>$name,'created_at'=>time(),'bytes'=>$result['bytes'],'sha256'=>$result['sha256'],'verified'=>true,'kind'=>$kind,'vault_id'=>$vaultId,'modified_at'=>filemtime($dest),'offsite_confirmed'=>false];
    // Archive without receipt is quarantined logically; never advertised as good.

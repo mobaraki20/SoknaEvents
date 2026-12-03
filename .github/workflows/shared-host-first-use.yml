@@ -227,6 +227,16 @@ jobs:
           assert not list(store.glob("work-*")) and not list(store.glob("*.prune-*"))
           print("PASS actual retention keeps 28 verified receipt points and preserves orphan and portable manual point")
           PY
+      - name: Signed code-only update and real pre-update recovery point
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+        run: |
+          root=/var/lib/sokna-first-root
+          sudo install -d -m 0700 -o www-data "$root/control"
+          sudo install -m 0600 -o www-data shared-host/update/Slots.php shared-host/update/test-installed.php "$root/control/"
+          for phase in prepare probe rollback; do
+            sudo -u www-data env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES php8.3 "$root/control/test-installed.php" "$root" "$phase"
+          done
       - name: Actual DDL failure and known-checkpoint recovery
         env:
           SOKNA_DISPOSABLE_DB: 'YES'
