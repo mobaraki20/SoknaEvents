@@ -236,3 +236,10 @@ CREATE TABLE event_media (
  FOREIGN KEY(event_id) REFERENCES events(id), FOREIGN KEY(asset_id) REFERENCES media_assets(id),
  CHECK(role<>'cover' OR sort_order=0)
 ) ENGINE=InnoDB;
+
+CREATE TABLE login_windows (
+ rate_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ opened_at DATETIME(6) NOT NULL,
+ attempts INT NOT NULL CHECK(attempts BETWEEN 0 AND 30),
+ INDEX login_expiry(opened_at)
+) ENGINE=InnoDB;

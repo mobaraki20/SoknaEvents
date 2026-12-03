@@ -8,6 +8,7 @@ require_once __DIR__.'/ImageCodec.php';
 require_once __DIR__.'/VisualSnapshot.php';
 require_once __DIR__.'/TicketKeyring.php';
 require_once __DIR__.'/Appearance.php';
+require_once __DIR__.'/ReadBoundary.php';
 use SoknaEvents\TicketKeyring;
 use SoknaEvents\VisualSnapshot;
 require_once __DIR__.'/TicketCrypto.php';
@@ -18,7 +19,7 @@ use SoknaEvents\TicketCrypto;
  * Caller is a trusted server adapter; actor and epoch MUST originate in server-side session.
  */
 final class TransactionCore {
- use EventCatalog, Appearance;
+ use EventCatalog, Appearance, ReadBoundary;
  public function __construct(private PDO $db) {
   if(PHP_INT_SIZE!==8 || $db->getAttribute(PDO::ATTR_DRIVER_NAME)!=='mysql' || $db->inTransaction())throw new RuntimeException('unsupported connection');
   $db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
@@ -410,7 +411,7 @@ final class TransactionCore {
     $ledger=$this->row("SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE 0 END),0) receipts_irr, COALESCE(SUM(CASE WHEN p.kind='refund' THEN p.amount_irr ELSE 0 END),0) refunds_irr, COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE -p.amount_irr END),0) net_irr FROM payment_entries p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=?",[$event]);
     $finance=array_map('strval',$sales+$ledger);
    }
-   $result=['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>$moment,'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance];
+   $result=['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>self::iso($moment),'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance];
    if($mediaRoot!==null)$result['visual']=(new VisualSnapshot(self::mediaRoot($mediaRoot)))->decode($this->visualDescriptor($this->activeBrand($ev['org_id'])));return $result;
   });
  }

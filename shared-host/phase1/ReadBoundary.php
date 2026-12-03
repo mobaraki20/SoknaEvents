@@ -1,0 +1,80 @@
+<?php
+declare(strict_types=1);
+namespace SoknaEvents\SharedHost;
+use PDO;use RuntimeException;use DateTimeImmutable;use DateTimeZone;
+trait ReadBoundary {
+ private static function iso(?string $v):?string{return $v===null?null:(new DateTimeImmutable($v,new DateTimeZone('UTC')))->format(DATE_ATOM);}
+ public function feature(string $actor,string $epoch,string $permission):bool{
+  return $this->atomic(function()use($actor,$epoch,$permission){try{$this->globalActor($actor,$epoch,$permission);return true;}catch(RuntimeException $e){if($e->getMessage()==='forbidden')return false;throw $e;}});
+ }
+ public function scopedEvents(string $actor,string $epoch,string $kind):array{
+  $permission=match($kind){'registration'=>'reservations.write','staff'=>'admission.confirm:event','report'=>'reports.read',default=>throw new RuntimeException('invalid list')};
+  $max=$kind==='report'?200:500;
+  return $this->atomic(function()use($actor,$epoch,$kind,$permission,$max){
+   self::id($actor);$u=$this->row('SELECT * FROM users WHERE id=? FOR UPDATE',[$actor]);if(!$u||(int)$u['enabled']!==1||(string)$u['auth_epoch']!==$epoch)throw new RuntimeException('unauthorized');
+   $rows=$this->q("SELECT e.id,e.title,e.status,e.registration_status,e.starts_at FROM events e JOIN event_access a ON a.event_id=e.id WHERE a.user_id=? AND e.org_id=? AND EXISTS(SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=? AND rp.permission=?)".($kind==='staff'?" AND e.status IN('scheduled','active')":"")." ORDER BY e.starts_at,e.id LIMIT ".($max+1),[$actor,$u['org_id'],$actor,$permission])->fetchAll(PDO::FETCH_ASSOC);
+   if(count($rows)>$max)throw new RuntimeException('event list limit');
+   foreach($rows as &$r){if($kind!=='registration')unset($r['registration_status']);if($kind==='staff')$r['starts_at']=self::iso($r['starts_at']);else unset($r['starts_at']);}unset($r);
+   return ['events'=>$rows];
+  });
+ }
+ public function registrationCatalog(string $actor,string $epoch,string $event):array{
+  return $this->atomic(function()use($actor,$epoch,$event){
+   $this->lockScope($actor,$epoch,$event,'reservations.write');
+   $rows=$this->q('SELECT id,name,price_irr FROM ticket_types WHERE event_id=? AND enabled=1 ORDER BY name,id LIMIT 501',[$event])->fetchAll(PDO::FETCH_ASSOC);
+   if(count($rows)>500)throw new RuntimeException('catalog limit');
+   $guest=$this->hasPermission($actor,$event,'reservations.complimentary');$discount=$this->hasPermission($actor,$event,'reservations.discount');
+   foreach($rows as &$r){$r['price_irr']=(string)$r['price_irr'];$r['complimentary_allowed']=$guest;$r['discount_allowed']=$discount;}unset($r);return ['types'=>$rows];
+  });
+ }
+ public function registrationPage(string $actor,string $epoch,string $event,?string $after,int $limit):array{
+  if($after!==null)self::id($after);if($limit<1||$limit>50)throw new RuntimeException('invalid limit');
+  return $this->atomic(function()use($actor,$epoch,$event,$after,$limit){
+   $this->lockScope($actor,$epoch,$event,'reservations.write');
+   $rows=$this->q("SELECT r.id,r.first_name_snapshot AS first,r.last_name_snapshot AS last,r.status,r.quantity,r.expires_at,r.category,r.inviter_name AS inviter,r.complimentary_reason,r.manual_discount_reason,r.automatic_offer,(SELECT SUM(i.line_total_irr) FROM reservation_items i WHERE i.reservation_id=r.id AND i.event_id=r.event_id) amount_irr,(SELECT SUM(i.discount_irr) FROM reservation_items i WHERE i.reservation_id=r.id AND i.event_id=r.event_id) discount_irr FROM reservations r WHERE r.event_id=?".($after===null?'':' AND r.id>?')." ORDER BY r.id LIMIT ".($limit+1),$after===null?[$event]:[$event,$after])->fetchAll(PDO::FETCH_ASSOC);
+   $next=count($rows)>$limit?$rows[$limit-1]['id']:null;$rows=array_slice($rows,0,$limit);
+   foreach($rows as &$r){$r['quantity']=(int)$r['quantity'];$r['expires_at']=self::iso($r['expires_at']);foreach(['amount_irr','discount_irr'] as $k)$r[$k]=$r[$k]===null?null:(string)$r[$k];$r['automatic_offer']=$r['automatic_offer']===null?null:json_decode($r['automatic_offer'],true,16,JSON_THROW_ON_ERROR);}unset($r);
+   return ['rows'=>$rows,'next'=>$next];
+  });
+ }
+ public function admissionOutcome(string $actor,string $epoch,string $event,string $key):array{
+  if(!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid key');
+  return $this->atomic(function()use($actor,$epoch,$event,$key){
+   $this->lockScope($actor,$epoch,$event,'admission.confirm:event');
+   $r=$this->row("SELECT 1 FROM admissions a JOIN idempotency_records i ON i.scope='admit' AND i.actor_key=a.actor_id AND i.idem_key=a.idempotency_key AND i.status='completed' WHERE a.actor_id=? AND a.event_id=? AND a.idempotency_key=? AND a.method='qr' LIMIT 1",[$actor,$event,$key]);
+   return ['status'=>$r?'committed':'unknown'];
+  });
+ }
+ public function publicDetail(string $slug):?array{
+  if(!preg_match('/^[a-z0-9][a-z0-9-]{0,79}$/D',$slug))return null;
+  // A single repeatable read transaction provides a coherent event/tariff snapshot.
+  if($this->db->inTransaction())throw new RuntimeException('nested transaction');
+  $this->db->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+  return $this->atomic(function()use($slug){
+   $e=$this->row("SELECT e.*,c.slug,c.summary FROM events e JOIN event_public_content c ON c.event_id=e.id WHERE c.slug=? AND c.visibility='public' AND c.publish_at<=UTC_TIMESTAMP(6) AND e.status IN('scheduled','active') AND e.ends_at>UTC_TIMESTAMP(6)",[$slug]);if(!$e)return null;
+   $rows=$this->q('SELECT id,name,price_irr FROM ticket_types WHERE event_id=? AND enabled=1 ORDER BY name,id LIMIT 101',[$e['id']])->fetchAll(PDO::FETCH_ASSOC);
+   if(count($rows)>100)throw new RuntimeException('catalog limit');foreach($rows as &$r)$r['price_irr']=(string)$r['price_irr'];unset($r);
+   $now=$this->moment();$state=match(true){!$rows=>'unavailable',$e['registration_status']==='paused'=>'paused',$e['registration_status']!=='open'=>'closed',$e['registration_to']!==null&&$e['registration_to']<=$now=>'closed',$e['registration_from']!==null&&$e['registration_from']>$now=>'not_open',default=>'open'};
+   return ['id'=>$e['id'],'slug'=>$slug,'title'=>$e['title'],'venue'=>$e['venue'],'starts_at'=>self::iso($e['starts_at']),'ends_at'=>self::iso($e['ends_at']),'summary'=>$e['summary'],'group_min'=>(int)$e['group_min'],'group_percent'=>(int)$e['group_percent'],'gift_paid'=>(int)$e['gift_paid'],'gift_free'=>(int)$e['gift_free'],'registration_state'=>$state,'types'=>$rows];
+  });
+ }
+ /** Bound fixed-window rate counters. Server-derived IP only, never proxy headers.
+  * Each attempt commits before expensive password verification. Lock keys in sorted order. */
+ public function loginSlot(string $username,string $remote,string $secret):bool{
+  if(strlen($username)>128||strlen($secret)<32||filter_var($remote,FILTER_VALIDATE_IP)===false)throw new RuntimeException('invalid credentials');
+  $keys=[hash_hmac('sha256','account:'.strtolower($username),$secret)=>5,hash_hmac('sha256','ip:'.$remote,$secret)=>30];ksort($keys);
+  return $this->atomic(function()use($keys){
+   $now=$this->moment();$cut=(new DateTimeImmutable($now,new DateTimeZone('UTC')))->modify('-5 minutes')->format('Y-m-d H:i:s.u');
+   // Opportunistic bounded cleanup; no background process or global privileges.
+   $allowed=true;
+   foreach($keys as $key=>$limit){
+    $this->q('INSERT INTO login_windows(rate_key,opened_at,attempts) VALUES(?,?,0) ON DUPLICATE KEY UPDATE rate_key=rate_key',[$key,$now]);
+    $r=$this->row('SELECT * FROM login_windows WHERE rate_key=? FOR UPDATE',[$key]);
+    if($r['opened_at']<=$cut)$this->q('UPDATE login_windows SET opened_at=?,attempts=1 WHERE rate_key=?',[$now,$key]);
+    elseif((int)$r['attempts']>=$limit)$allowed=false;
+    else $this->q('UPDATE login_windows SET attempts=attempts+1 WHERE rate_key=?',[$key]);
+   }
+   return $allowed;
+  });
+ }
+}
