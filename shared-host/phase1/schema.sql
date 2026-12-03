@@ -75,8 +75,10 @@ CREATE TABLE reservation_items (
  ticket_type_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  quantity INT NOT NULL CHECK(quantity BETWEEN 1 AND 100000),
  unit_price_irr BIGINT NOT NULL CHECK(unit_price_irr BETWEEN 0 AND 1000000000000),
- discount_irr BIGINT NOT NULL CHECK(discount_irr>=0 AND discount_irr<=quantity*unit_price_irr),
- line_total_irr BIGINT NOT NULL CHECK(line_total_irr=quantity*unit_price_irr-discount_irr),
+ discount_irr BIGINT NOT NULL,
+ line_total_irr BIGINT NOT NULL,
+ CHECK(discount_irr>=0 AND discount_irr<=quantity*unit_price_irr),
+ CHECK(line_total_irr=quantity*unit_price_irr-discount_irr),
  FOREIGN KEY(reservation_id,event_id) REFERENCES reservations(id,event_id),
  FOREIGN KEY(ticket_type_id,event_id) REFERENCES ticket_types(id,event_id)
 ) ENGINE=InnoDB;
