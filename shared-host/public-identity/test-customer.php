@@ -1,0 +1,29 @@
+<?php
+declare(strict_types=1);
+require __DIR__.'/FileOtpStore.php';require __DIR__.'/CustomerIdentity.php';
+use SoknaEvents\OtpLab\{OtpLab,FileOtpStore,CustomerIdentity};
+function check(string $n,bool $v):void{if(!$v)throw new RuntimeException($n);echo "PASS $n\n";}
+function reject(callable $f,string $n):void{try{$f();}catch(RuntimeException){check($n,true);return;}throw new RuntimeException($n);}
+$dir=sys_get_temp_dir().'/customer-qa-'.bin2hex(random_bytes(12));mkdir($dir,0700);$now=1800000000;$time=static function()use(&$now){return $now;};$rotations=0;$rotationOk=true;$code=null;$sink=function($m,$c)use(&$code){$code=$c;};$phone='09120000000';$ip='192.0.2.1';
+try{
+ $store=new FileOtpStore($dir,$time);$store->initialize();$otp=new OtpLab($store,random_bytes(32));$id=new CustomerIdentity($otp,function()use(&$rotations,&$rotationOk){$rotations++;return $rotationOk;},$time);
+ $s=$id->fresh();$other=$id->fresh();check('separate browser nonce and csrf',$s['nonce']!==$other['nonce']&&$s['csrf']!==$other['csrf']);
+ check('anonymous session has no phone',!$id->status($s)['authenticated']&&$id->status($s)['mobile_mask']===null);
+ reject(fn()=>$id->purchasePhone($s),'anonymous purchase identity denied');
+ reject(fn()=>$id->status(['actor'=>'staff','epoch'=>'1','csrf'=>$s['csrf']]),'staff session cannot be customer session');
+ reject(fn()=>$id->request($s,$other['csrf'],$phone,$ip,$sink),'cross session csrf denied');
+ check('request reveals pending only',$id->request($s,$s['csrf'],$phone,$ip,$sink)===['pending'=>true]);
+ check('pending is not authentication',$id->status($s)['pending']&&!$id->status($s)['authenticated']);
+ check('code alone cannot authenticate another browser',!$id->verify($other,$other['csrf'],$code));
+ $old=$s['csrf'];$nonce=$s['nonce'];$pending=$s;$bad=$code==='000000'?'111111':'000000';check('wrong code rejected',!$id->verify($s,$old,$bad));
+ check('correct proof rotates session and clears pending',$id->verify($s,$old,$code)&&$rotations===1&&$s['pending']===null&&$s['csrf']!==$old&&$s['nonce']!==$nonce);
+ check('purchase phone is canonical server-verified identity',$id->purchasePhone($s)==='+989120000000');
+ check('status masks phone without raw identity',!str_contains(json_encode($id->status($s)),'+989120000000'));
+ reject(fn()=>$id->request($s,$s['csrf'],'09120000001',$ip,$sink),'verified identity cannot switch mobile without logout');
+ check('consumed challenge cannot authenticate old copied pending state',!$id->verify($pending,$old,$code));
+ $now+=CustomerIdentity::TTL;reject(fn()=>$id->purchasePhone($s),'expired identity denied at exact boundary');
+ $id->logout($s,$s['csrf']);check('logout rotates and drops identity',$rotations===2&&!$id->status($s)['authenticated']);
+ $now+=901;$id->request($s,$s['csrf'],$phone,$ip,$sink);$rotationOk=false;
+ reject(function()use(&$s,$id,$code){$id->verify($s,$s['csrf'],$code);},'failed session rotation fails closed');check('failed rotation leaves no verified identity',!$id->status($s)['authenticated']&&$s['pending']===null);
+ echo "LOCAL_CUSTOMER_IDENTITY_QA_PASS\n";
+}finally{foreach(glob($dir.'/*') as $p)unlink($p);rmdir($dir);}
