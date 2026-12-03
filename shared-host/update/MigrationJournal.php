@@ -90,7 +90,7 @@ SQL
    $expr=str_replace(chr(92).chr(39),chr(39),$expr);
    // MySQL exposes charset introducers and may expose explicit conversion
    // of the constants to the method column's ASCII charset.
-   $expr=preg_replace("/_[a-z0-9_]+(?=')/",'',$expr);
+   $expr=preg_replace("/([,(\s])_(?:ascii|utf8mb4|utf8mb3)(?=')/",'$1',$expr);
    $expr=preg_replace("/convert\(\s*('(?:cash|card_to_card|pos)')\s+using\s+ascii\s*\)/i",'$1',$expr);
    $expr=preg_replace('/[\s\x60()]+/','',$expr);
    if($expr==="methodin'cash','card_to_card','pos'")$matches[$r['CONSTRAINT_NAME']]=true;
