@@ -13,7 +13,7 @@ function execq(PDO $p,string $s,array $a=[]):void{$q=$p->prepare($s);$q->execute
 if(($argv[1]??'')==='worker'){
  $g=new TransactionCore(db());$actor=(int)$argv[2];$barrier=$argv[3];$deadline=microtime(true)+10;
  while(!is_file($barrier)){if(microtime(true)>$deadline)exit(5);usleep(1000);}
- try{$g->holdPlain(id($actor),'1',body(13,23,'race-'.$actor));echo 'held';}catch(RuntimeException $e){if($e->getMessage()!=='capacity insufficient')throw $e;echo 'capacity';}exit;
+ try{$g->holdStandard(id($actor),'1',body(13,23,'race-'.$actor));echo 'held';}catch(RuntimeException $e){if($e->getMessage()!=='capacity insufficient')throw $e;echo 'capacity';}exit;
 }
 $p=db();$g=new TransactionCore($p);
 check('dedicated empty schema and ordinary non-root account',(string)$p->query('SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&str_starts_with((string)$p->query('SELECT CURRENT_USER()')->fetchColumn(),'events_qa@')&&(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===0);
@@ -28,28 +28,28 @@ foreach([11=>4,12=>4,13=>1,14=>4] as $i=>$cap)execq($p,"INSERT INTO events(id,or
 foreach([[1,11],[1,13],[1,14],[2,13],[3,12]] as [$u,$e])execq($p,'INSERT INTO event_access VALUES(?,?)',[id($u),id($e)]);
 foreach([[21,11,125000,2],[22,12,100000,null],[23,13,100000,null],[24,14,0,null],[25,11,200000,null]] as [$t,$e,$price,$quota])execq($p,"INSERT INTO ticket_types VALUES(?,?,'QA type',?,?,1)",[id($t),id($e),$price,$quota]);
 check('lookup and epoch preserved',password_verify('disposable-test-only',$g->lookup('qa-1')['hash'])&&$g->valid(id(1),'1')&&!$g->valid(id(1),'2'));
-reject(fn()=>$g->holdPlain(id(1),'1',body(12,22,'outside')),'forbidden');check('event scope denied',true);
-reject(fn()=>$g->holdPlain(id(1),'2',body(11,21,'stale')),'unauthorized');check('stale epoch denied',true);
-$r=$g->holdPlain(id(1),'1',body(11,21,'first',2));check('integer money and quantity exact',$r['amount_irr']==='250000'&&$r['quantity']===2&&$r['status']==='held');
-check('exact replay returns original id',$g->holdPlain(id(1),'1',body(11,21,'first',2))==$r&&(int)$p->query('SELECT COUNT(*) FROM reservations')->fetchColumn()===1);
-reject(fn()=>$g->holdPlain(id(1),'1',body(11,21,'first')),'idempotency mismatch');check('changed replay rejected',true);
-reject(fn()=>$g->holdPlain(id(1),'1',body(11,21,'quota')),'capacity insufficient');check('ticket quota enforced',true);
-reject(fn()=>$g->holdPlain(id(1),'1',body(11,22,'wrong-type')),'invalid ticket type');check('cross-event ticket rejected',true);
+reject(fn()=>$g->holdStandard(id(1),'1',body(12,22,'outside')),'forbidden');check('event scope denied',true);
+reject(fn()=>$g->holdStandard(id(1),'2',body(11,21,'stale')),'unauthorized');check('stale epoch denied',true);
+$r=$g->holdStandard(id(1),'1',body(11,21,'first',2));check('integer money and quantity exact',$r['amount_irr']==='250000'&&$r['quantity']===2&&$r['status']==='held');
+check('exact replay returns original id',$g->holdStandard(id(1),'1',body(11,21,'first',2))==$r&&(int)$p->query('SELECT COUNT(*) FROM reservations')->fetchColumn()===1);
+reject(fn()=>$g->holdStandard(id(1),'1',body(11,21,'first')),'idempotency mismatch');check('changed replay rejected',true);
+reject(fn()=>$g->holdStandard(id(1),'1',body(11,21,'quota')),'capacity insufficient');check('ticket quota enforced',true);
+reject(fn()=>$g->holdStandard(id(1),'1',body(11,22,'wrong-type')),'invalid ticket type');check('cross-event ticket rejected',true);
 $p->exec("UPDATE reservations SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND");
-check('expired hold releases quota',$g->holdPlain(id(1),'1',body(11,21,'fresh',2))['quantity']===2);
-$g->holdPlain(id(1),'1',body(11,25,'other-type',2));
-reject(fn()=>$g->holdPlain(id(1),'1',body(11,25,'event-full')),'capacity insufficient');check('event-wide capacity enforced across types',true);
+check('expired hold releases quota',$g->holdStandard(id(1),'1',body(11,21,'fresh',2))['quantity']===2);
+$g->holdStandard(id(1),'1',body(11,25,'other-type',2));
+reject(fn()=>$g->holdStandard(id(1),'1',body(11,25,'event-full')),'capacity insufficient');check('event-wide capacity enforced across types',true);
 execq($p,"UPDATE events SET registration_from=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR WHERE id=?",[id(14)]);
-reject(fn()=>$g->holdPlain(id(1),'1',body(14,24,'window')),'registration closed');check('registration window enforced',true);
+reject(fn()=>$g->holdStandard(id(1),'1',body(14,24,'window')),'registration closed');check('registration window enforced',true);
 execq($p,"UPDATE events SET registration_from=NULL WHERE id=?",[id(14)]);
 $before=[];foreach(['reservations','reservation_items','idempotency_records'] as $t)$before[$t]=(int)$p->query("SELECT COUNT(*) FROM $t")->fetchColumn();
 $p->exec('RENAME TABLE audit_events TO qa_audit_unavailable');
-$failed=false;try{$g->holdPlain(id(1),'1',body(14,24,'rollback'));}catch(PDOException $e){$failed=true;}finally{$p->exec('RENAME TABLE qa_audit_unavailable TO audit_events');}
+$failed=false;try{$g->holdStandard(id(1),'1',body(14,24,'rollback'));}catch(PDOException $e){$failed=true;}finally{$p->exec('RENAME TABLE qa_audit_unavailable TO audit_events');}
 $unchanged=$failed;foreach($before as $t=>$count)$unchanged=$unchanged&&(int)$p->query("SELECT COUNT(*) FROM $t")->fetchColumn()===$count;
 check('audit failure rolls back reservation, item and idempotency',$unchanged);
-check('same key can retry after rollback; zero amount exact',$g->holdPlain(id(1),'1',body(14,24,'rollback'))['amount_irr']==='0');
+check('same key can retry after rollback; zero amount exact',$g->holdStandard(id(1),'1',body(14,24,'rollback'))['amount_irr']==='0');
 execq($p,'UPDATE users SET auth_epoch=2 WHERE id=?',[id(1)]);
-reject(fn()=>$g->holdPlain(id(1),'1',body(14,24,'after-revoke')),'unauthorized');check('epoch rotation rejects existing actor',!$g->valid(id(1),'1'));
+reject(fn()=>$g->holdStandard(id(1),'1',body(14,24,'after-revoke')),'unauthorized');check('epoch rotation rejects existing actor',!$g->valid(id(1),'1'));
 execq($p,'UPDATE users SET auth_epoch=1 WHERE id=?',[id(1)]);
 $barrier=sys_get_temp_dir().'/sokna-race-'.bin2hex(random_bytes(12));$workers=[];
 foreach([1,2] as $actor){$proc=proc_open([PHP_BINARY,__FILE__,'worker',(string)$actor,$barrier],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);if(!is_resource($proc))throw new RuntimeException('worker failed');fclose($pipes[0]);$workers[]=[$proc,$pipes];}
@@ -58,4 +58,28 @@ sort($out);check('concurrent independent actors cannot oversell',$out===['capaci
 $bad=false;try{execq($p,"UPDATE reservations SET admitted_count=quantity+1 WHERE id=?",[$r['reservation_id']]);}catch(PDOException){$bad=true;}check('database CHECK rejects invalid count',$bad);
 $bad=false;try{execq($p,"UPDATE reservation_items SET event_id=? WHERE reservation_id=?",[id(12),$r['reservation_id']]);}catch(PDOException){$bad=true;}check('composite FK rejects mismatched event',$bad);
 check('each persisted reservation has exactly one audit and item',(int)$p->query('SELECT COUNT(*) FROM reservations')->fetchColumn()===(int)$p->query('SELECT COUNT(*) FROM audit_events')->fetchColumn()&&(int)$p->query('SELECT COUNT(*) FROM reservations')->fetchColumn()===(int)$p->query('SELECT COUNT(*) FROM reservation_items')->fetchColumn());
-echo "SHARED_HOST_PHASE1_CORE_ONLY_PASS; NOT INSTALLABLE\n";
+
+// Automatic offers: current price and historical replay share the same transaction.
+use SoknaEvents\SharedHost\AutomaticOffers;
+check('maximum integer price and quantity do not overflow percent arithmetic',AutomaticOffers::calculate(100000,1000000000000,2,99,0,0)['discount_irr']==='99000000000000000');
+check('no configured offer returns null',AutomaticOffers::calculate(3,125001,0,0,0,0)===null);
+execq($p,"INSERT INTO role_permissions VALUES(?,'events.manage')",[id(4)]);
+execq($p,"INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,capacity,status,registration_status,version) VALUES(?,'installation','QA offers','QA','Asia/Tehran',UTC_TIMESTAMP(6)+INTERVAL 1 DAY,UTC_TIMESTAMP(6)+INTERVAL 2 DAY,20,'scheduled','open',1)",[id(15)]);
+execq($p,'INSERT INTO event_access VALUES(?,?)',[id(1),id(15)]);
+execq($p,"INSERT INTO ticket_types VALUES(?,?,'QA offer type',125001,NULL,1)",[id(26),id(15)]);
+reject(fn()=>$g->setOffers(id(3),'1',id(15),1,3,20,2,1),'forbidden');check('offer edits require event management scope',true);
+check('versioned offer management',$g->setOffers(id(1),'1',id(15),1,3,20,2,1)['version']===2);
+reject(fn()=>$g->setOffers(id(1),'1',id(15),1,2,10,0,0),'stale or immutable event');check('stale offer edit refused',true);
+$gift=$g->holdStandard(id(1),'1',body(15,26,'gift',3));
+check('gift wins against smaller group offer',$gift['gross_irr']==='375003'&&$gift['discount_irr']==='125001'&&$gift['amount_irr']==='250002'&&$gift['automatic_offer']['kind']==='gift'&&$gift['automatic_offer']['event_version']===2);
+$g->setOffers(id(1),'1',id(15),2,2,50,1,1);
+$tie=$g->holdStandard(id(1),'1',body(15,26,'tie',2));check('equal discount favors gift',$tie['automatic_offer']['kind']==='gift'&&$tie['discount_irr']==='125001');
+$g->setOffers(id(1),'1',id(15),3,3,33,0,0);
+$group=$g->holdStandard(id(1),'1',body(15,26,'group',3));check('group discount rounds down in exact rials',$group['discount_irr']==='123750'&&$group['amount_irr']==='251253'&&$group['automatic_offer']['kind']==='group');
+check('changed event offer preserves exact historical replay',$g->holdStandard(id(1),'1',body(15,26,'gift',3))==$gift);
+$q=$p->prepare('SELECT i.unit_price_irr,i.discount_irr,i.line_total_irr,r.automatic_offer FROM reservation_items i JOIN reservations r ON r.id=i.reservation_id WHERE r.id=?');$q->execute([$gift['reservation_id']]);$stored=$q->fetch(PDO::FETCH_ASSOC);
+check('base price, actual discount, final sale and event version retained',(string)$stored['unit_price_irr']==='125001'&&(string)$stored['discount_irr']==='125001'&&(string)$stored['line_total_irr']==='250002'&&json_decode($stored['automatic_offer'],true)==$gift['automatic_offer']);
+check('single immutable-style audit per automatic offer and three management edits',(int)$p->query("SELECT COUNT(*) FROM audit_events WHERE action='reservation.automatic_offer'")->fetchColumn()===3&&(int)$p->query("SELECT COUNT(*) FROM audit_events WHERE action='event.offers'")->fetchColumn()===3);
+$bad=false;try{execq($p,'UPDATE events SET group_percent=100 WHERE id=?',[id(15)]);}catch(PDOException){$bad=true;}check('database rejects invalid discount configuration',$bad);
+echo "SHARED_HOST_STANDARD_HOLD_AND_OFFERS_PASS; NOT INSTALLABLE\n";
+

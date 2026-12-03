@@ -2,9 +2,10 @@
 declare(strict_types=1);
 namespace SoknaEvents\SharedHost;
 use PDO; use PDOException; use RuntimeException; use Throwable; use DateTimeImmutable; use DateTimeZone;
+require_once __DIR__.'/AutomaticOffers.php';
 
-/** Phase 1 direct-SQL alternative to the plain hold primitive. Not wired to HTTP.
- * Automatic offers, codes, confirmation, and other writers must be ported before activation.
+/** Phase 1 direct-SQL alternative to the standard hold primitive with automatic offers. Not wired to HTTP.
+ * Codes, manual discounts, confirmation, and other writers must be ported before activation.
  * Caller is a trusted server adapter; actor and epoch MUST originate in server-side session.
  */
 final class TransactionCore {
@@ -37,7 +38,7 @@ final class TransactionCore {
   $r=$this->row('SELECT auth_epoch FROM users WHERE id=? AND enabled=1',[$actor]);
   return $r!==null&&(string)$r['auth_epoch']===$epoch;
  }
- public function holdPlain(string $actor,string $epoch,array $b):array {
+ public function holdStandard(string $actor,string $epoch,array $b):array {
   self::id($actor);
   $fields=['event','type','first','last','phone','source','quantity','key'];
   if(array_diff($fields,array_keys($b))||array_diff(array_keys($b),$fields))throw new RuntimeException('invalid fields');
@@ -72,13 +73,42 @@ final class TransactionCore {
    $occupied=(int)$this->q("SELECT COALESCE(SUM(quantity),0) FROM reservations WHERE event_id=? AND (status='confirmed' OR (status='held' AND expires_at>?))",[$event,$moment])->fetchColumn();
    $typeOccupied=(int)$this->q("SELECT COALESCE(SUM(i.quantity),0) FROM reservation_items i JOIN reservations r ON r.id=i.reservation_id WHERE i.ticket_type_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?))",[$type,$moment])->fetchColumn();
    if($occupied+$qty>(int)$ev['capacity']||($tt['quota']!==null&&$typeOccupied+$qty>(int)$tt['quota']))throw new RuntimeException('capacity insufficient');
-   $rid=self::uuid();$price=(int)$tt['price_irr'];$amount=$price*$qty;$expires=$now->modify('+24 hours')->format('Y-m-d H:i:s.u');
+   $rid=self::uuid();$price=(int)$tt['price_irr'];$gross=$price*$qty;
+   $offer=AutomaticOffers::calculate($qty,$price,(int)$ev['group_min'],(int)$ev['group_percent'],(int)$ev['gift_paid'],(int)$ev['gift_free']);
+   $delta=$offer===null?0:(int)$offer['discount_irr'];
+   if($offer!==null){if($delta<=0||$delta>=$gross)throw new RuntimeException('invalid offer amount');$offer['event_version']=(int)$ev['version'];}
+   $amount=$gross-$delta;$expires=$now->modify('+24 hours')->format('Y-m-d H:i:s.u');
    $this->q("INSERT INTO reservations(id,event_id,booking_code,first_name_snapshot,last_name_snapshot,phone_snapshot,source,category,status,quantity,expires_at,version,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,'held',?,?,1,?,?)",[$rid,$event,'EV-'.str_replace('-','',$rid),$first,$last,$phone,$source,$price===0?'free':'paid',$qty,$expires,$actor,$moment]);
-   $this->q('INSERT INTO reservation_items(id,reservation_id,event_id,ticket_type_id,quantity,unit_price_irr,discount_irr,line_total_irr) VALUES(?,?,?,?,?,?,0,?)',[self::uuid(),$rid,$event,$type,$qty,$price,$amount]);
+   $this->q('INSERT INTO reservation_items(id,reservation_id,event_id,ticket_type_id,quantity,unit_price_irr,discount_irr,line_total_irr) VALUES(?,?,?,?,?,?,?,?)',[self::uuid(),$rid,$event,$type,$qty,$price,$delta,$amount]);
    $response=['reservation_id'=>$rid,'status'=>'held','amount_irr'=>(string)$amount,'quantity'=>$qty];
    $this->q("INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at) VALUES(?,?,?,'reservation.held','reservation',?,?,?)",[self::uuid(),$ev['org_id'],$actor,$rid,$key,$moment]);
+   if($offer!==null){
+    $json=json_encode($offer,JSON_THROW_ON_ERROR);
+    $this->q('UPDATE reservations SET automatic_offer=? WHERE id=? AND event_id=?',[$json,$rid,$event]);
+    $response+=['gross_irr'=>(string)$gross,'discount_irr'=>(string)$delta,'automatic_offer'=>$offer];
+    $this->q("INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at,safe_after_json) VALUES(?,?,?,'reservation.automatic_offer','reservation',?,?,?,?)",[self::uuid(),$ev['org_id'],$actor,$rid,$key,$moment,$json]);
+   }
    $this->q("UPDATE idempotency_records SET status='completed',response_safe_json=? WHERE scope='hold' AND actor_key=? AND idem_key=?",[json_encode($response,JSON_THROW_ON_ERROR),$actor,$key]);
    $this->db->commit();return $response;
+  }catch(Throwable $e){if($this->db->inTransaction())$this->db->rollBack();throw $e;}
+ }
+
+ /** Version-checked event offer update; no edits to historical reservation prices. */
+ public function setOffers(string $actor,string $epoch,string $event,int $version,int $min,int $percent,int $paid,int $free):array{
+  self::id($actor);self::id($event);
+  if($version<1||!AutomaticOffers::valid($min,$percent,$paid,$free))throw new RuntimeException('invalid offer');
+  if($this->db->inTransaction())throw new RuntimeException('nested transaction');
+  $this->db->beginTransaction();
+  try{
+   $u=$this->row('SELECT enabled,auth_epoch,org_id FROM users WHERE id=? FOR UPDATE',[$actor]);
+   if(!$u||(int)$u['enabled']!==1||(string)$u['auth_epoch']!==$epoch)throw new RuntimeException('unauthorized');
+   $ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$event]);
+   if(!$ev||$ev['org_id']!==$u['org_id']||!$this->row("SELECT 1 FROM event_access ea JOIN user_roles ur ON ur.user_id=ea.user_id JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ea.user_id=? AND ea.event_id=? AND rp.permission='events.manage' LIMIT 1",[$actor,$event]))throw new RuntimeException('forbidden');
+   if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
+   $new=$version+1;$this->q('UPDATE events SET group_min=?,group_percent=?,gift_paid=?,gift_free=?,version=? WHERE id=?',[$min,$percent,$paid,$free,$new,$event]);
+   $after=json_encode(['group_min'=>$min,'group_percent'=>$percent,'gift_paid'=>$paid,'gift_free'=>$free,'version'=>$new],JSON_THROW_ON_ERROR);
+   $this->q("INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at,safe_after_json) VALUES(?,?,?,'event.offers','event',?,?,UTC_TIMESTAMP(6),?)",[self::uuid(),$ev['org_id'],$actor,$event,self::uuid(),$after]);
+   $this->db->commit();return ['id'=>$event,'version'=>$new];
   }catch(Throwable $e){if($this->db->inTransaction())$this->db->rollBack();throw $e;}
  }
 }

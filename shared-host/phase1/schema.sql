@@ -37,6 +37,10 @@ CREATE TABLE events (
  status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(status IN('draft','scheduled','active','completed','cancelled')),
  registration_status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(registration_status IN('closed','open','paused')),
  version INT NOT NULL CHECK(version>0),
+ group_min INT NOT NULL DEFAULT 0, group_percent INT NOT NULL DEFAULT 0,
+ gift_paid INT NOT NULL DEFAULT 0, gift_free INT NOT NULL DEFAULT 0,
+ CHECK((group_min=0 AND group_percent=0) OR (group_min BETWEEN 2 AND 100000 AND group_percent BETWEEN 1 AND 99)),
+ CHECK((gift_paid=0 AND gift_free=0) OR (gift_paid BETWEEN 1 AND 99999 AND gift_free BETWEEN 1 AND 99999 AND gift_paid+gift_free<=100000)),
  FOREIGN KEY(org_id) REFERENCES organizations(id),
  CHECK(ends_at>starts_at),
  CHECK(registration_from IS NULL OR registration_to IS NULL OR registration_to>registration_from),
@@ -64,6 +68,7 @@ CREATE TABLE reservations (
  quantity INT NOT NULL CHECK(quantity BETWEEN 1 AND 100000), admitted_count INT NOT NULL DEFAULT 0,
  expires_at DATETIME(6) NULL, version INT NOT NULL CHECK(version>0),
  created_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL, created_at DATETIME(6) NOT NULL,
+ automatic_offer JSON NULL,
  CHECK(admitted_count>=0 AND admitted_count<=quantity), CHECK(status<>'held' OR expires_at IS NOT NULL),
  FOREIGN KEY(event_id) REFERENCES events(id), FOREIGN KEY(created_by) REFERENCES users(id),
  UNIQUE(id,event_id), INDEX reservation_capacity(event_id,status,expires_at)
@@ -98,6 +103,6 @@ CREATE TABLE audit_events (
  action VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  entity_type VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  entity_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
- request_id VARBINARY(128) NOT NULL, created_at DATETIME(6) NOT NULL,
+ request_id VARBINARY(128) NOT NULL, created_at DATETIME(6) NOT NULL, safe_after_json JSON NULL,
  FOREIGN KEY(org_id) REFERENCES organizations(id), FOREIGN KEY(actor_id) REFERENCES users(id)
 ) ENGINE=InnoDB;
