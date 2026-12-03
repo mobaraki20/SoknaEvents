@@ -15,6 +15,22 @@ if(($argv[1]??'')==='worker'){
  while(!is_file($barrier)){if(microtime(true)>$deadline)exit(5);usleep(1000);}
  try{$g->holdStandard(id($actor),'1',body(13,23,'race-'.$actor));echo 'held';}catch(RuntimeException $e){if($e->getMessage()!=='capacity insufficient')throw $e;echo 'capacity';}exit;
 }
+
+if(($argv[1]??'')==='adjust-race-worker'){
+ $job=json_decode(file_get_contents($argv[2]),true,32,JSON_THROW_ON_ERROR);
+ $g=new TransactionCore(db());$actor=id($job['actor']);$deadline=microtime(true)+10;
+ while(!is_file($argv[3])){if(microtime(true)>$deadline)exit(5);usleep(1000);}
+ try{
+  $r=match($job['op']){
+   'confirm'=>$g->confirmManual($actor,'1',$job['body'],new \SoknaEvents\TicketCrypto(random_bytes(32),'qa-race')),
+   'adjust'=>$g->adjustReservation($actor,'1',$job['body']),
+   'admit'=>$g->admitQr($actor,'1',$job['event'],$job['token'],1,$job['key']),
+   default=>throw new RuntimeException('unexpected worker operation')
+  };echo json_encode(['ok'=>true,'result'=>$r],JSON_THROW_ON_ERROR);
+ }catch(RuntimeException $e){if(!in_array($e->getMessage(),['stale reservation','reservation not confirmable','adjustment unavailable','invalid ticket','refund exceeds balance'],true))throw $e;echo json_encode(['ok'=>false,'reason'=>$e->getMessage()],JSON_THROW_ON_ERROR);}
+ exit;
+}
+
 $p=db();$g=new TransactionCore($p);
 check('dedicated empty schema and ordinary non-root account',(string)$p->query('SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&str_starts_with((string)$p->query('SELECT CURRENT_USER()')->fetchColumn(),'events_qa@')&&(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===0);
 $sql=preg_replace('/^--.*$/m','',file_get_contents(__DIR__.'/schema.sql'));foreach(explode(';',$sql) as $statement){$statement=trim($statement);if($statement!=='')$p->exec($statement);}
@@ -236,3 +252,46 @@ reject(fn()=>$g->holdStandard(id(1),'1',body(18,30,'after-event-cancel')),'regis
 reject(fn()=>$g->cancelEvent(id(1),'1',id(16),1,'QA admitted event',key32(109)),'participation requires review');check('event with participation cannot be cancelled',true);
 reject(fn()=>$g->adjustReservation(id(1),'1',adj($manual['reservation_id'],4,'cancel',key32(110),null,null,null,null,16)),'adjustment unavailable');check('admitted reservation cancellation denied',true);
 echo "SHARED_HOST_ADJUSTMENT_REFUNDS_REPORT_PASS; NOT INSTALLABLE\n";
+
+function raceAdjust(array $jobs):array{
+ $dir=sys_get_temp_dir().'/sokna-adjust-race-'.bin2hex(random_bytes(12));
+ if(!mkdir($dir,0700))throw new RuntimeException('cannot create race directory');
+ $barrier=$dir.'/start';$workers=[];$results=[];
+ try{
+  foreach($jobs as $i=>$job){
+   $file=$dir.'/'.$i.'.json';file_put_contents($file,json_encode($job,JSON_THROW_ON_ERROR));chmod($file,0600);
+   $proc=proc_open([PHP_BINARY,__FILE__,'adjust-race-worker',$file,$barrier],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
+   if(!is_resource($proc))throw new RuntimeException('worker failed');
+   fclose($pipes[0]);$workers[]=[$proc,$pipes];
+  }
+  touch($barrier);
+  foreach($workers as $i=>[$proc,$pipes]){
+   $out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);$code=proc_close($proc);unset($workers[$i]);
+   if($code!==0)throw new RuntimeException('worker failed '.$err);
+   $results[]=json_decode($out,true,32,JSON_THROW_ON_ERROR);
+  }
+  return $results;
+ }finally{foreach($workers as [$proc,$pipes]){proc_terminate($proc);foreach($pipes as $pipe){if(is_resource($pipe))fclose($pipe);}proc_close($proc);}foreach(glob($dir.'/*') as $file)unlink($file);rmdir($dir);}
+}
+execq($p,"INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,admission_from,admission_to,capacity,status,registration_status,version) VALUES(?,'installation','QA races','QA','Asia/Tehran',UTC_TIMESTAMP(6)+INTERVAL 1 DAY,UTC_TIMESTAMP(6)+INTERVAL 2 DAY,UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,UTC_TIMESTAMP(6)+INTERVAL 1 HOUR,20,'scheduled','open',1)",[id(19)]);
+foreach([1,2] as $u)execq($p,'INSERT INTO event_access VALUES(?,?)',[id($u),id(19)]);
+execq($p,"INSERT INTO ticket_types VALUES(?,?,'QA race type',100000,NULL,1)",[id(39),id(19)]);
+function rowFor(PDO $p,string $rid):array{$q=$p->prepare('SELECT status,version,admitted_count FROM reservations WHERE id=?');$q->execute([$rid]);return $q->fetch(PDO::FETCH_ASSOC);}
+function countFor(PDO $p,string $table,string $rid):int{$q=$p->prepare("SELECT COUNT(*) FROM $table WHERE reservation_id=?");$q->execute([$rid]);return (int)$q->fetchColumn();}
+$h=$g->holdStandard(id(1),'1',body(19,39,'race-confirm-cancel'));$rid=$h['reservation_id'];
+$r=raceAdjust([['actor'=>1,'op'=>'confirm','body'=>cb($rid,'100000','cash','race-confirm',19)],['actor'=>2,'op'=>'adjust','body'=>adj($rid,1,'cancel',key32(201),null,null,null,null,19)]]);
+$state=rowFor($p,$rid);
+check('confirm and cancel race permits exactly one winner',count(array_filter($r,fn($x)=>$x['ok']))===1&&($r[0]['ok']?($state['status']==='confirmed'&&$r[1]['reason']==='stale reservation'&&countFor($p,'tickets',$rid)===1&&countFor($p,'payment_entries',$rid)===1):($state['status']==='cancelled'&&$r[0]['reason']==='reservation not confirmable'&&countFor($p,'tickets',$rid)===0&&countFor($p,'payment_entries',$rid)===0)));
+$h=$g->holdStandard(id(1),'1',body(19,39,'race-admit-cancel'));$rid=$h['reservation_id'];
+$g->confirmManual(id(1),'1',cb($rid,'100000','cash','race-admit-confirm',19),$crypto);
+$tk=$g->retrieveTicket(id(1),'1',id(19),$rid,$crypto,'qa-v1');
+$r=raceAdjust([['actor'=>1,'op'=>'admit','event'=>id(19),'token'=>$tk['token'],'key'=>'race-admit'],['actor'=>2,'op'=>'adjust','body'=>adj($rid,2,'cancel',key32(202),null,null,null,null,19)]]);
+$state=rowFor($p,$rid);
+check('admit and cancel race cannot admit a revoked ticket',count(array_filter($r,fn($x)=>$x['ok']))===1&&($r[0]['ok']?($state['status']==='confirmed'&&(int)$state['admitted_count']===1&&$r[1]['reason']==='stale reservation'&&countFor($p,'admissions',$rid)===1):($state['status']==='cancelled'&&$r[0]['reason']==='invalid ticket'&&countFor($p,'admissions',$rid)===0)));
+$h=$g->holdStandard(id(1),'1',body(19,39,'race-refund-hold'));$rid=$h['reservation_id'];
+$g->confirmManual(id(1),'1',cb($rid,'100000','cash','race-refund-confirm',19),$crypto);
+$g->adjustReservation(id(1),'1',adj($rid,2,'cancel',key32(203),null,null,null,null,19));
+$r=raceAdjust([['actor'=>1,'op'=>'adjust','body'=>adj($rid,3,'refund',key32(204),null,null,'70000','cash',19)],['actor'=>2,'op'=>'adjust','body'=>adj($rid,3,'refund',key32(205),null,null,'70000','pos',19)]]);
+$i=$g->reservationAdjustment(id(1),'1',id(19),$rid);
+check('two concurrent refunds cannot exceed original receipt',count(array_filter($r,fn($x)=>$x['ok']))===1&&$i['finance']['refunded_irr']==='70000'&&$i['finance']['remaining_irr']==='30000'&&countFor($p,'payment_entries',$rid)===2);
+echo "SHARED_HOST_ADJUSTMENT_CONCURRENCY_PASS; NOT INSTALLABLE\n";
