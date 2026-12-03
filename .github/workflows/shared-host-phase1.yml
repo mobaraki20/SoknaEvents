@@ -46,4 +46,6 @@ jobs:
         env:
           SOKNA_DISPOSABLE_DB: 'YES'
           DB_PORT: ${{ job.services.db.ports[3306] }}
-        run: php8.3 shared-host/phase1/test.php
+        run: |
+          php8.3 shared-host/phase1/test.php
+          php8.3 shared-host/phase1/test-public.php

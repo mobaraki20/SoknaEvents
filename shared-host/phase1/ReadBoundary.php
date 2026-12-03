@@ -55,7 +55,7 @@ trait ReadBoundary {
    $rows=$this->q('SELECT id,name,price_irr FROM ticket_types WHERE event_id=? AND enabled=1 ORDER BY name,id LIMIT 101',[$e['id']])->fetchAll(PDO::FETCH_ASSOC);
    if(count($rows)>100)throw new RuntimeException('catalog limit');foreach($rows as &$r)$r['price_irr']=(string)$r['price_irr'];unset($r);
    $now=$this->moment();$state=match(true){!$rows=>'unavailable',$e['registration_status']==='paused'=>'paused',$e['registration_status']!=='open'=>'closed',$e['registration_to']!==null&&$e['registration_to']<=$now=>'closed',$e['registration_from']!==null&&$e['registration_from']>$now=>'not_open',default=>'open'};
-   return ['id'=>$e['id'],'slug'=>$slug,'title'=>$e['title'],'venue'=>$e['venue'],'starts_at'=>self::iso($e['starts_at']),'ends_at'=>self::iso($e['ends_at']),'summary'=>$e['summary'],'group_min'=>(int)$e['group_min'],'group_percent'=>(int)$e['group_percent'],'gift_paid'=>(int)$e['gift_paid'],'gift_free'=>(int)$e['gift_free'],'registration_state'=>$state,'types'=>$rows];
+   return ['id'=>$e['id'],'slug'=>$slug,'title'=>$e['title'],'venue'=>$e['venue'],'starts_at'=>self::iso($e['starts_at']),'ends_at'=>self::iso($e['ends_at']),'summary'=>$e['summary'],'group_min'=>(int)$e['group_min'],'group_percent'=>(int)$e['group_percent'],'gift_paid'=>(int)$e['gift_paid'],'gift_free'=>(int)$e['gift_free'],'registration_state'=>$state,'event_version'=>(int)$e['version'],'types'=>$rows];
   });
  }
  /** Bound fixed-window rate counters. Server-derived IP only, never proxy headers.
