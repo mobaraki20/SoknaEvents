@@ -64,6 +64,7 @@ final class Installer {
     $statePath=$this->file('install-state.json');
     if(is_file($statePath)){
      $state=$this->readPrivate('install-state.json');
+     if(!in_array($state['phase']??null,['ready','ddl_running','seed_running','seeded'],true))throw new RuntimeException('ambiguous_install');
      if($state['target']!==$target||$state['schema']!==$digest||$state['release']!==self::RELEASE)throw new RuntimeException('different_installation');
      if($state['phase']==='ddl_running'||$state['phase']==='seed_running')throw new RuntimeException('ambiguous_install');
      if(self::inventory($p)!==$state['inventory'])throw new RuntimeException('schema_changed');
@@ -106,6 +107,36 @@ final class Installer {
     @unlink($this->file('install-token.json'));
     return ['installed'=>true,'release'=>self::RELEASE,'tables'=>count($state['inventory'])];
    }finally{$s=$p->prepare('SELECT RELEASE_LOCK(?)');$s->execute([$dbLock]);}
+  }finally{flock($lock,LOCK_UN);fclose($lock);}
+ }
+
+ /** Restore to a new installation only. No overwrite of active data. */
+ public function restore(array $b,string $token,string $origin,string $prefix,string $schema,string $archive,string $password):array{
+  $lock=$this->lock();
+  try{
+   if($this->installed())throw new RuntimeException('already_installed');
+   $gate=$this->readPrivate('install-token.json');if(!is_string($gate['sha256']??null)||strlen($token)!==64||!hash_equals($gate['sha256'],hash('sha256',$token)))throw new RuntimeException('invalid_token');
+   if(in_array(false,self::requirements(),true))throw new RuntimeException('requirements');
+   if(is_file($this->file('install-state.json')))throw new RuntimeException('ambiguous_install');
+   $work=\SoknaEvents\Recovery\Maintenance::workspace($this->root);
+   try{
+    // Verify the complete authenticated archive before connecting to or modifying the target.
+    $plain=$work.'/payload.zip';\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($archive,$plain,$password);
+    \SoknaEvents\Recovery\BusinessSnapshot::inspect($plain,$schema,self::RELEASE);
+    $p=self::connect($b);$dbLock='sokna-install-'.substr(hash('sha256',(string)$p->query('SELECT DATABASE()')->fetchColumn()),0,40);
+    $s=$p->prepare('SELECT GET_LOCK(?,0)');$s->execute([$dbLock]);if((int)$s->fetchColumn()!==1)throw new RuntimeException('busy');
+    try{
+     if(self::inventory($p)!==[])throw new RuntimeException('database_not_empty');
+     foreach(['ROUTINES'=>'ROUTINE_SCHEMA','TRIGGERS'=>'TRIGGER_SCHEMA','EVENTS'=>'EVENT_SCHEMA'] as $t=>$col)if((int)$p->query("SELECT COUNT(*) FROM information_schema.$t WHERE $col=DATABASE()")->fetchColumn()!==0)throw new RuntimeException('database_not_empty');
+     foreach(['sessions','media','backups'] as $d){$f=$this->file($d);if(!is_dir($f)&&!mkdir($f,0700))throw new RuntimeException('private_write');\SoknaEvents\Recovery\Maintenance::privateDir($f);if(count(scandir($f))!==2)throw new RuntimeException('private_file');}
+     $state=['release'=>self::RELEASE,'schema'=>hash('sha256',$schema),'phase'=>'restore_running','next'=>0,'inventory'=>[]];$this->atomicFile('install-state.json',$state);
+     foreach(self::statements($schema) as $sql)$p->exec($sql);
+     $keys=\SoknaEvents\Recovery\BusinessSnapshot::restoreEmpty($p,$this->root.'/media',$plain,$schema,self::RELEASE);
+     $state['phase']='restored';$state['inventory']=self::inventory($p);$this->atomicFile('install-state.json',$state);
+     $config=['release'=>self::RELEASE,'schema'=>hash('sha256',$schema),'origin'=>$origin,'prefix'=>$prefix,'db'=>array_intersect_key($b,array_flip(['db_host','db_port','db_name','db_user','db_password'])),'keys'=>$keys,'dummy'=>password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID),'rate'=>bin2hex(random_bytes(32))];
+     $this->atomicFile('config.json',$config);@unlink($this->file('install-token.json'));return ['installed'=>true];
+    }finally{$s=$p->prepare('SELECT RELEASE_LOCK(?)');$s->execute([$dbLock]);}
+   }finally{\SoknaEvents\Recovery\Maintenance::clean($work);}
   }finally{flock($lock,LOCK_UN);fclose($lock);}
  }
 }

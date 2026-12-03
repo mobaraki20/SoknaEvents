@@ -556,4 +556,19 @@ final class TransactionCore {
   if(!$u||!$ok||password_get_info($hash)['algoName']!=='argon2id'||!$this->valid($u['actor'],$u['epoch']))throw new RuntimeException('invalid credentials');
   return ['actor'=>$u['actor'],'epoch'=>$u['epoch'],'csrf'=>bin2hex(random_bytes(32)),'expires'=>$now+3600];
  }
+
+ public function canMaintain(string $actor,string $epoch):bool{
+  return $this->atomic(function()use($actor,$epoch){
+   try{$u=$this->iamActor($actor,$epoch);}catch(RuntimeException $e){if($e->getMessage()==='forbidden')return false;throw $e;}
+   return $this->row("SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? AND r.name='installation-manager'",[$u['id']])!==null;
+  });
+ }
+ public function authorizeBackup(string $actor,string $epoch,string $username,string $password):void{
+  if(!$this->canMaintain($actor,$epoch))throw new RuntimeException('forbidden');
+  $hash=$this->managerReauth($actor,$epoch,$username,$password,null);
+  $this->atomic(function()use($actor,$epoch,$hash){
+   $u=$this->verifiedManager($actor,$epoch,$hash);
+   if(!$this->row("SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? AND r.name='installation-manager'",[$u['id']]))throw new RuntimeException('forbidden');
+  });
+ }
 }

@@ -5,7 +5,7 @@ use SoknaEvents\TicketKeyring;use RuntimeException;use Throwable;use PDOExceptio
 require_once __DIR__.'/TransactionCore.php';
 /** Candidate API boundary. Only the isolated QA front controller may instantiate this version. */
 final class PortableWeb {
- public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret){
+ public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret,private ?\Closure $backup=null){
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?$~D',$origin)||!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix))throw new RuntimeException('invalid route configuration');
   foreach([$sessionDir,$mediaDir] as $path)if(realpath($path)!==$path||!is_dir($path)||(fileperms($path)&0077)!==0||!is_writable($path))throw new RuntimeException('private storage unavailable');
  }
@@ -36,11 +36,22 @@ final class PortableWeb {
    $_SESSION['csrf']??=bin2hex(random_bytes(32));$a=$_SESSION['actor']??null;$e=$_SESSION['epoch']??null;
    $auth=is_string($a)&&is_string($e)&&is_int($_SESSION['expires']??null)&&$_SESSION['expires']>time()&&$c->valid($a,$e);
    $stale=$a!==null&&!$auth;if($stale)$this->fresh();
-   if($method==='GET'&&$path==='/api/session')$this->json(200,['authenticated'=>$auth,'csrf'=>$_SESSION['csrf'],'staff_admin'=>$auth&&$c->feature($a,$e,'iam.manage'),'staff_lifecycle'=>$auth&&$c->feature($a,$e,'iam.manage'),'brand_settings'=>$auth&&$c->feature($a,$e,'brand.manage')]);
+   if($method==='GET'&&$path==='/api/session')$this->json(200,['authenticated'=>$auth,'csrf'=>$_SESSION['csrf'],'staff_admin'=>$auth&&$c->feature($a,$e,'iam.manage'),'staff_lifecycle'=>$auth&&$c->feature($a,$e,'iam.manage'),'brand_settings'=>$auth&&$c->feature($a,$e,'brand.manage'),'maintenance'=>$this->backup!==null&&$auth&&$c->canMaintain($a,$e)]);
    if($method==='GET'&&$path==='/api/media/image')$this->image($c->eventImage($auth?$a:null,$auth?$e:null,$_GET['id']??'',$this->mediaDir));
    if($method!=='POST')$this->json(405,['error'=>'method']);
    if(($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->json(403,['error'=>'origin']);
    if($stale)$this->json(401,['error'=>'unauthorized']);
+   if($path==='/api/maintenance/backup'&&$this->backup!==null){
+    if(!$auth)$this->json(401,['error'=>'unauthorized']);
+    if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/x-www-form-urlencoded'||(int)($_SERVER['CONTENT_LENGTH']??0)>8192)$this->json(400,['error'=>'fields']);
+    self::fields($_POST,['csrf','username','password','backup_password']);foreach($_POST as $v)if(!is_string($v))$this->json(400,['error'=>'fields']);
+    if(!hash_equals($_SESSION['csrf'],$_POST['csrf']))$this->json(403,['error'=>'csrf']);
+    $c->authorizeBackup($a,$e,$_POST['username'],$_POST['password']);
+    $archive=($this->backup)($_POST['backup_password']);$r=$archive['receipt'];$stream=fopen($archive['path'],'rb');
+    if(!$stream)throw new RuntimeException('archive read');
+    session_write_close();header('Content-Type: application/octet-stream');header('Content-Disposition: attachment; filename="'.$r['name'].'"');header('Content-Length: '.$r['bytes']);
+    header('X-Backup-SHA256: '.$r['sha256']);fpassthru($stream);fclose($stream);exit;
+   }
    if(!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))$this->json(403,['error'=>'csrf']);
    if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json')$this->json(415,['error'=>'content_type']);
    $large=in_array($path,['/api/brand/save','/api/media/upload'],true);if($large&&!$auth)$this->json(401,['error'=>'unauthorized']);

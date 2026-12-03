@@ -1,0 +1,45 @@
+<?php
+declare(strict_types=1);
+namespace SoknaEvents\Recovery;
+use PDO;use RuntimeException;use Throwable;
+require_once __DIR__.'/BusinessSnapshot.php';
+/** The sole installed runtime boundary. Lock file must never be replaced by an updater. */
+final class Maintenance {
+ public static function privateDir(string $p):void{
+  if(realpath($p)!==$p||is_link($p)||!is_dir($p)||(fileperms($p)&0077)!==0||!is_writable($p))throw new RuntimeException('private workspace required');
+ }
+ public static function lock(string $root,bool $exclusive){
+  self::privateDir($root);$p=$root.'/runtime.lock';if(is_link($p))throw new RuntimeException('maintenance_busy');
+  $mask=umask(0077);try{$f=@fopen($p,'c+b');}finally{umask($mask);}
+  if(!$f||!flock($f,($exclusive?LOCK_EX:LOCK_SH)|LOCK_NB)){if($f)fclose($f);throw new RuntimeException('maintenance_busy');}
+  if((fileperms($p)&0077)!==0){fclose($f);throw new RuntimeException('maintenance_busy');}return $f;
+ }
+ public static function workspace(string $root):string{
+  self::privateDir($root);$p=$root.'/work-'.bin2hex(random_bytes(16));if(!mkdir($p,0700))throw new RuntimeException('private workspace required');return $p;
+ }
+ public static function clean(string $work):void{
+  self::privateDir($work);if(!preg_match('/^work-[a-f0-9]{32}$/D',basename($work)))throw new RuntimeException('private workspace required');
+  foreach(scandir($work) as $n)if($n!=='.'&&$n!=='..'){if(!is_file($work.'/'.$n)||is_link($work.'/'.$n))throw new RuntimeException('unexpected workspace entry');unlink($work.'/'.$n);}rmdir($work);
+ }
+ private static function writeReceipt(string $path,array $data):void{
+  $tmp=$path.'.'.bin2hex(random_bytes(12));$mask=umask(0077);try{$f=fopen($tmp,'xb');}finally{umask($mask);}
+  try{try{maintenance_secure_backup_write_all($f,json_encode($data,JSON_THROW_ON_ERROR));if(!fflush($f)||!fsync($f))throw new RuntimeException('receipt write');}finally{fclose($f);}
+   if(file_exists($path)||!rename($tmp,$path))throw new RuntimeException('receipt write');
+  }finally{if(is_file($tmp))unlink($tmp);}
+ }
+ /** Caller holds exclusive runtime lock and has reauthenticated the installation manager. */
+ public static function capture(PDO $p,string $root,array $cfg,string $password):array{
+  $store=$root.'/backups';self::privateDir($store);$work=self::workspace($store);
+  try{
+   $schema=file_get_contents($root.'/core/schema.sql');
+   if(!is_string($schema)||!hash_equals($cfg['schema'],hash('sha256',$schema)))throw new RuntimeException('schema mismatch');
+   $result=BusinessSnapshot::capture($p,$root.'/media',$cfg['keys'],$schema,$cfg['release'],$work,$password);
+   $name='sokna-backup-'.bin2hex(random_bytes(16)).'.skb';$dest=$store.'/'.$name;
+   if(file_exists($dest)||!rename($result['path'],$dest))throw new RuntimeException('archive publish');
+   $receipt=['name'=>$name,'created_at'=>time(),'bytes'=>$result['bytes'],'sha256'=>$result['sha256'],'verified'=>true,'kind'=>'manual','offsite_confirmed'=>false];
+   // Archive without receipt is quarantined logically; never advertised as good.
+   self::writeReceipt($dest.'.json',$receipt);
+   return ['path'=>$dest,'receipt'=>$receipt];
+  }finally{self::clean($work);}
+ }
+}
