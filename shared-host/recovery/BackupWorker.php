@@ -41,12 +41,16 @@ final class BackupWorker {
  }
  public static function status(string $root):array{
   $rows=self::inventory($root);$last=$rows[0]['created_at']??null;$worker=self::read($root.'/backup-worker.json');
-  $s=BackupPolicy::status(time(),$last,$worker['last_run_at']??null,$worker['status']??'unknown',null);
+  $schema=self::read($root.'/config.json')['schema']??null;
+  $portable=self::read($root.'/last-portable.json');$offsite=self::read($root.'/offsite-confirmation.json');
+  if(($portable['schema']??null)!==$schema)$portable=null;
+  if(($offsite['schema']??null)!==$schema)$offsite=null;
+  $s=BackupPolicy::status(time(),$last,$worker['last_run_at']??null,$worker['status']??'unknown',$offsite['created_at']??null);
   // Sidecar indicates prior verified creation, not a fresh full revalidation.
-  $available=false;$schema=self::read($root.'/config.json')['schema']??null;
+  $available=false;
   try{$vault=self::vault($root,false);foreach($rows as $r)if($r['kind']==='automatic'&&($r['schema']??null)===$schema&&($r['vault_id']??null)===$vault['id']){$available=true;break;}}catch(RuntimeException){}
   if(!$available)$s['worker_active']=false;
-  return $s+['worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>$available];
+  return $s+['worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>$available,'last_portable'=>$portable,'offsite_confirmation'=>$offsite];
  }
  private static function heartbeat(string $root,string $status):void{
   Maintenance::writePrivate($root.'/backup-worker.json',['format'=>1,'last_run_at'=>time(),'status'=>$status],true);
@@ -140,5 +144,21 @@ final class BackupWorker {
    $q=$path.'.prune-'.bin2hex(random_bytes(8));if(!rename($path,$q))throw new RuntimeException('recovery retention');
    if(!unlink($path.'.json')||!unlink($q))throw new RuntimeException('recovery retention');
   }
+ }
+
+ /** A generated export is not proof of receipt or offsite storage. */
+ public static function recordPortable(string $root,array $cfg,array $r):void{
+  if(!is_string($r['name']??null)||!preg_match('/^sokna-backup-(?:export-)?[a-f0-9]{32}\.skb$/D',$r['name'])||!is_int($r['created_at']??null)||$r['created_at']<1||$r['created_at']>time()||!is_int($r['bytes']??null)||$r['bytes']<1||!is_string($r['sha256']??null)||!preg_match('/^[a-f0-9]{64}$/D',$r['sha256']))throw new RuntimeException('portable receipt');
+  Maintenance::writePrivate($root.'/last-portable.json',['name'=>$r['name'],'created_at'=>$r['created_at'],'bytes'=>$r['bytes'],'sha256'=>$r['sha256'],'schema'=>$cfg['schema']],true);
+ }
+ /** Explicit manager attestation for the exact most recently generated export.
+  * Caller owns exclusive runtime lock and has reauthenticated the manager. */
+ public static function confirmOffsite(string $root,array $cfg,string $sha):array{
+  $r=self::read($root.'/last-portable.json');
+  if(!$r||($r['schema']??null)!==$cfg['schema']||!preg_match('/^[a-f0-9]{64}$/D',$sha)||!is_string($r['sha256']??null)||!hash_equals($r['sha256'],$sha)||!is_int($r['created_at']??null)||$r['created_at']<1||$r['created_at']>time())throw new RuntimeException('stale portable receipt');
+  $old=self::read($root.'/offsite-confirmation.json');
+  if(($old['schema']??null)===$cfg['schema']&&is_int($old['created_at']??null)&&$old['created_at']>$r['created_at'])throw new RuntimeException('stale portable receipt');
+  $r['confirmed_at']=time();Maintenance::writePrivate($root.'/offsite-confirmation.json',$r,true);
+  return ['confirmed'=>true,'created_at'=>$r['created_at'],'sha256'=>$sha,'confirmed_at'=>$r['confirmed_at']];
  }
 }

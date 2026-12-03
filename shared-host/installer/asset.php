@@ -8,5 +8,18 @@ try{
  if(!in_array($name,\SoknaEvents\Update\Slots::UI_FILES,true)||!in_array($_SERVER['REQUEST_METHOD'],['GET','HEAD'],true)){http_response_code(404);exit;}
  $lock=\SoknaEvents\Update\Slots::runtimeLock($root,false);$slot=new \SoknaEvents\Update\Slots($root);$slot->activeCore();$s=$slot->state();$parts=$slot->components($s['current'],$s['schema']);if(!$parts)throw new RuntimeException('assets');
  $file=$parts['ui'].'/'.$name;$mime=match(pathinfo($name,PATHINFO_EXTENSION)){'html'=>'text/html; charset=utf-8','js'=>'application/javascript; charset=utf-8','css'=>'text/css; charset=utf-8','png'=>'image/png'};
- header('Content-Type: '.$mime);header('Content-Length: '.filesize($file));if($_SERVER['REQUEST_METHOD']==='GET')readfile($file);
+ $stamp=$_GET['sokna_release']??null;
+ if($stamp!==null&&(!is_string($stamp)||$stamp!==$s['current'])){http_response_code(409);header('X-Sokna-Reload: required');exit;}
+ header('Content-Type: '.$mime);header('X-Sokna-UI-Release: '.$s['current']);
+ if(str_ends_with($name,'.html')){
+  $html=file_get_contents($file);$id=htmlspecialchars($s['current'],ENT_QUOTES,'UTF-8');
+  $html=preg_replace_callback('/<html\b[^>]*>/i',fn($m)=>$m[0].'<meta name="sokna-ui-release" content="'.$id.'"><script src="release-guard.js"></script>',$html,1,$count);
+  if($count!==1)throw new RuntimeException('html contract');
+  // A page cannot accidentally fetch JS/CSS belonging to a newer release.
+  $html=preg_replace_callback('/\b(src|href)=(["\x27])([a-z0-9-]+\.(?:js|css|png))\2/i',function($m)use($id){
+   if(!in_array($m[3],\SoknaEvents\Update\Slots::UI_FILES,true))return $m[0];
+   return $m[1].'='.$m[2].$m[3].'?sokna_release='.$id.$m[2];
+  },$html);
+  header('Content-Length: '.strlen($html));if($_SERVER['REQUEST_METHOD']==='GET')echo $html;
+ }else{header('Content-Length: '.filesize($file));if($_SERVER['REQUEST_METHOD']==='GET')readfile($file);}
 }catch(Throwable){http_response_code(503);header('Content-Type: text/plain; charset=utf-8');echo 'سامانه در وضعیت نگهداری است. از مسیر update.php استفاده کنید.';}

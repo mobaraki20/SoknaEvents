@@ -43,8 +43,9 @@ if trust:
  for name in ["brand-display.js","brand-icon.png","brand.html","brand.js","camera.js","components.css","events-public.html","events-public.js","events.css","events.html","events.js","maintenance.html","maintenance.js","qr-code.js","registration.css","registration.html","registration.js","reports.css","reports.html","reports.js","sms-report.js","staff.css","staff.html","staff.js","ticket-delivery.js","tokens.css","users.html","users.js","visual-snapshot.js"]:shutil.move(web/name,ui/name)
  for name in ["Control.php","MigrationControl.php"]:shutil.copyfile(Path("shared-host/update")/name,engine/name)
  for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","TicketKeyring.php","TicketCrypto.php"]:shutil.copyfile(core/name,rescue/name)
+ shutil.copyfile(ins/"release-guard.js",web/"release-guard.js")
  shutil.copyfile(ins/"asset.php",web/"asset.php");shutil.copyfile(ins/"emergency.php",web/"emergency.php")
- p=web/".htaccess";p.write_text(p.read_text().replace("install|restore|update","install|restore|update|emergency|asset").replace("RewriteEngine On","RewriteEngine On\nRewriteRule ^(?!install\\.css$)[a-z0-9-]+\\.(html|js|css|png)$ asset.php [END]"))
+ p=web/".htaccess";p.write_text(p.read_text().replace("install|restore|update","install|restore|update|emergency|asset").replace("RewriteEngine On","RewriteEngine On\nRewriteRule ^(?!(?:install\\.css|release-guard\\.js)$)[a-z0-9-]+\\.(html|js|css|png)$ asset.php [END]"))
  components={kind:{p.name:{"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted((private/kind).iterdir())} for kind in ["ui","engine"]}
  (private/"baseline-components.json").write_text(json.dumps(components));(private/"baseline-components.json").chmod(0o600)
  (private/"release-trust.pub").write_text(trust)
