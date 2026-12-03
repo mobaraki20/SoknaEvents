@@ -1,0 +1,71 @@
+<?php
+declare(strict_types=1);
+// New independent synthetic first-start check only, no recovery or checkout tests.
+if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES')exit(2);
+$dsn=(string)getenv('SOKNA_PDO_DSN');if(!preg_match('/^pgsql:host=127\.0\.0\.1;port=[0-9]+;dbname=sokna_events_stage_combined_ci$/D',$dsn))exit(2);
+require_once __DIR__.'/../../deployment/staging/PrivateStage.php';
+$admin=new PDO($dsn,'qa','disposable-test-only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+if($admin->query('SELECT current_database()')->fetchColumn()!=='sokna_events_stage_combined_ci')exit(2);
+$root=sys_get_temp_dir().'/sokna-firstuse-'.bin2hex(random_bytes(8));mkdir($root,0700);
+foreach(['private','private2'] as $name){mkdir($root.'/'.$name,0700);foreach(['media','sessions'] as $d)mkdir($root.'/'.$name.'/'.$d,0700);}
+$script=__DIR__.'/../../deployment/web-package/provision_combined_stage.php';$input=$root.'/input.json';
+$staffPassword=bin2hex(random_bytes(24));$data=['origin'=>'https://events-stage.example.invalid','stage_gate_user'=>'qa-gate','dsn'=>$dsn,'admin_user'=>'qa','admin_password'=>'disposable-test-only','staff_user'=>'qa-staff','staff_password'=>$staffPassword,'private_dir'=>$root.'/private','organization_name'=>'Synthetic stage'];
+$checks=[];
+function check(string $name,bool $ok):void{global $checks;$checks[]=['name'=>$name,'passed'=>$ok];if(!$ok)throw new RuntimeException($name);}
+function runStage(string $mode,array $d):array{global $input,$script;file_put_contents($input,json_encode($d,JSON_THROW_ON_ERROR));chmod($input,0600);$p=proc_open([PHP_BINARY,$script,$mode,$input],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);if(!is_resource($p))throw new RuntimeException('process');fclose($pipes[0]);$out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);return [proc_close($p),$out,$err];}
+function schemaAbsent():bool{global $admin;return $admin->query("SELECT to_regnamespace('events_core') IS NULL")->fetchColumn()===true;}
+function query(PDO $p,string $s,array $a=[]):PDOStatement{$q=$p->prepare($s);$q->execute($a);return $q;}
+function rejects(callable $f,string $state):bool{try{$f();return false;}catch(PDOException $e){return $e->getCode()===$state;}}
+$ok=false;
+try{
+ $r=runStage('--check-input',$data);check('offline first-use input',$r[0]===0&&schemaAbsent());
+ $admin->exec('CREATE ROLE qa_unrelated_fixture NOLOGIN');
+ $r=runStage('--provision-isolated-combined-stage',$data);check('refuse cluster with unrelated role',$r[0]===1&&schemaAbsent()&&!file_exists($root.'/private/config.json'));
+ $admin->exec('DROP ROLE qa_unrelated_fixture');
+ $r=runStage('--provision-isolated-combined-stage',$data);check('fresh isolated PostgreSQL provisioning',$r[0]===0&&trim($r[1])==='PRIVATE_COMBINED_SYNTHETIC_DATABASE_PREPARED_ONLY_NOT_DEPLOYED');
+ $file=$root.'/private/config.json';$c=\SoknaEvents\PrivateStage::config($file,realpath(__DIR__.'/../../public'));
+ check('private configuration generated',(fileperms($file)&0777)===0600&&$c['db_password']!==$data['admin_password']&&$c['db_password']!==$staffPassword&&strlen(base64_decode($c['ticket_key'],true))===32);
+ check('no credentials in output',!str_contains($r[1].$r[2],$data['admin_password'])&&!str_contains($r[1].$r[2],$staffPassword)&&!str_contains($r[1].$r[2],$c['db_password']));
+ $p=\SoknaEvents\Bootstrap::connect($c);$gateway=new \SoknaEvents\PgGateway($p);$row=$gateway->loginLookup('qa-staff');check('initial manager login',$row!==null&&password_verify($staffPassword,$row['hash'])&&$gateway->enabled($row['actor']));
+ check('restricted database permissions',(int)$p->query("SELECT CASE WHEN NOT has_table_privilege(current_user,'events_core.users','SELECT,INSERT,UPDATE,DELETE') AND NOT has_schema_privilege(current_user,'public','CREATE') AND NOT has_database_privilege(current_user,current_database(),'TEMP') THEN 1 ELSE 0 END")->fetchColumn()===1);
+ $old=hash_file('sha256',$file);$r=runStage('--provision-isolated-combined-stage',$data);check('refuse overwrite of private config',$r[0]===1&&hash_file('sha256',$file)===$old);
+ $r=runStage('--provision-isolated-combined-stage',array_replace($data,['private_dir'=>$root.'/private2']));check('refuse existing database from new private path',$r[0]===1&&!file_exists($root.'/private2/config.json'));
+ $reconnect=\SoknaEvents\Bootstrap::connect($c);$again=(new \SoknaEvents\PgGateway($reconnect))->loginLookup('qa-staff');check('original account and config preserved',$again===$row&&hash_file('sha256',$file)===$old);
+
+ require_once __DIR__.'/../../src/StaffAdminHttp.php';require_once __DIR__.'/../../src/TariffManagement.php';require_once __DIR__.'/../../src/BrandManagement.php';
+ $actor=$row['actor'];$admin->exec('SET ROLE events_owner; SET search_path=events_core,pg_catalog');
+ $directory=(new \SoknaEvents\PgStaffAdminGateway($p))->directory($actor);check('first manager has IAM and three restricted roles',count($directory['users'])===1&&count($directory['roles'])===3);
+ $ring=\SoknaEvents\Bootstrap::keyring($c);$runtime=new \SoknaEvents\Runtime($gateway,$ring->activeCrypto(),$c['dummy_hash']);$sess=$runtime->login('qa-staff',$staffPassword,time());
+ $svc=new \SoknaEvents\EventManagement(new \SoknaEvents\PgEventManagementGateway($p),new \SoknaEvents\PgTariffGateway($p));$id='11111111-1111-4111-8111-111111111111';$day=(new DateTimeImmutable('+2 days',new DateTimeZone('Asia/Tehran')))->format('Y-m-d');
+ $draft=['id'=>$id,'version'=>0,'title'=>'QA combined','venue'=>'QA','starts_at'=>$day.'T17:00','ends_at'=>$day.'T19:00','capacity'=>12,'price_irr'=>'100000','slug'=>'qa-combined-provision','summary'=>'Synthetic'];
+ $svc->request($actor,'save',$draft);$list=fn()=> $svc->request($actor,'action',['id'=>$id,'version'=>1,'action'=>'tariff_list']);$std=$list()['tariffs'][0]['id'];$premium=$svc->request($actor,'action',['id'=>$id,'version'=>1,'action'=>'tariff_save','type_id'=>null,'name'=>'ویژه','price_irr'=>'200001','enabled'=>true])['type_id'];check('fresh provision supports two tariffs',count($list()['tariffs'])===2);
+ check('runtime grants limited',!$p->query("SELECT has_table_privilege(current_user,'events_core.iam_reauth_window','SELECT,INSERT,UPDATE,DELETE') OR has_table_privilege(current_user,'events_core.ticket_types','UPDATE')")->fetchColumn());
+ // The helper uses fresh independent PDO connections on the same disposable test cluster, not reservation concurrency.
+ $workers=[];for($i=0;$i<10;$i++){$w=proc_open([PHP_BINARY,__DIR__.'/test_reauth_worker.php',$file,$actor],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);if(!is_resource($w))throw new RuntimeException('worker');$workers[]=[$w,$pipes];}
+ foreach($workers as [$w,$pipes]){if(trim((string)fgets($pipes[1]))!=='READY')throw new RuntimeException('worker not ready');}
+ foreach($workers as [$w,$pipes]){fwrite($pipes[0],"GO\n");fclose($pipes[0]);}
+ $results=[];foreach($workers as [$w,$pipes]){$result=trim(stream_get_contents($pipes[1]));$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);if(proc_close($w)!==0||!in_array($result,['YES','NO'],true))throw new RuntimeException('worker error');$results[]=$result;}
+ check('ten independent reauth workers share five slots',count(array_filter($results,fn($v)=>$v==='YES'))===5&&count(array_filter($results,fn($v)=>$v==='NO'))===5);
+ $slots=new \SoknaEvents\PgStaffAdminReauthSlots($p);check('full window stays blocked',!$slots->take($actor));
+ // Expiry boundary simulated by advancing only the fixture timestamp; no real five-minute wait claimed.
+ query($admin,"UPDATE iam_reauth_window SET opened_at=clock_timestamp()-interval '5 minutes 1 second' WHERE actor=?",[$actor]);check('expired synthetic window resets to one',$slots->take($actor)&&((int)query($admin,'SELECT attempts FROM iam_reauth_window WHERE actor=?',[$actor])->fetchColumn())===1);
+ check('another session shares reset window',$slots->take($actor)&&((int)query($admin,'SELECT attempts FROM iam_reauth_window WHERE actor=?',[$actor])->fetchColumn())===2);
+ // Brand candidate is applied separately ONLY in this CI fixture, never by the combined installer.
+ $admin->exec((string)file_get_contents(__DIR__.'/../../candidate/029_brand_text.sql'));
+ $brand=new \SoknaEvents\BrandManagement(new \SoknaEvents\PgBrandGateway($p));check('brand remains denied without explicit permission',rejects(fn()=>$brand->request($actor,'read',[]),'42501'));
+ query($admin,"INSERT INTO role_permissions(role_id,permission) SELECT role_id,'brand.manage' FROM user_roles WHERE user_id=?",[$actor]);
+ $before=$brand->request($actor,'read',[]);check('active brand reads installation only',$before['revision']===1&&$before['display_name']==='Synthetic stage');
+ foreach(['schedule','publish','open'] as $i=>$action)$svc->request($actor,'action',['id'=>$id,'version'=>3+$i,'action'=>$action]);
+ $issue=function(string $type,string $amount)use($runtime,$sess,$id,$actor,$ring,$p){$h=$runtime->mutate($sess,$sess['csrf'],'hold',['event'=>$id,'type'=>$type,'first'=>'QA','last'=>'Fixture','phone'=>null,'source'=>'in_person','quantity'=>1,'key'=>bin2hex(random_bytes(16))],time());$runtime->mutate($sess,$sess['csrf'],'confirm',['event'=>$id,'reservation'=>$h['reservation_id'],'amount_irr'=>$amount,'method'=>'cash','reference'=>null,'key'=>bin2hex(random_bytes(16))],time());return $h['reservation_id'];};
+ $delivery=new \SoknaEvents\TicketDelivery(new \SoknaEvents\PgTicketMaterialGateway($p),$ring);$old=$issue($std,'100000');$oldTicket=$delivery->retrieve($actor,['event'=>$id,'reservation'=>$old]);check('old ticket brand before change',$oldTicket['display']['brand']===$before['display_name']);
+ $b=['revision'=>1,'display_name'=>'مجموعه آزمایشی جدید','product_name'=>'Events test'];$after=$brand->request($actor,'save',$b);check('new immutable profile revision',$after['revision']===2&&$after['display_name']===$b['display_name']&&$brand->request($actor,'read',[])===$after);
+ check('stale revision refused',rejects(fn()=>$brand->request($actor,'save',$b),'23514'));
+ check('same values do not create revision',$brand->request($actor,'save',array_replace($b,['revision'=>2]))===$after&&((int)$admin->query('SELECT count(*) FROM brand_profiles')->fetchColumn())===2);
+ check('previous profile immutable and old ticket unchanged',$delivery->retrieve($actor,['event'=>$id,'reservation'=>$old])===$oldTicket&&((string)$admin->query('SELECT display_name FROM brand_profiles WHERE revision=1')->fetchColumn())===$before['display_name']);
+ $new=$issue($premium,'200001');check('new ticket uses new brand',$delivery->retrieve($actor,['event'=>$id,'reservation'=>$new])['display']['brand']===$after['display_name']);
+ check('only changed profile audited and no table rights',((int)$admin->query("SELECT count(*) FROM audit_events WHERE action='brand.text_changed'")->fetchColumn())===1&&!$p->query("SELECT has_table_privilege(current_user,'events_core.brand_profiles','INSERT,UPDATE,DELETE')")->fetchColumn());
+ $ok=true;
+}catch(Throwable $e){fwrite(STDERR,"first-use check failed; no sensitive details\n");}
+finally{foreach(['private','private2'] as $n){@unlink($root.'/'.$n.'/config.json');rmdir($root.'/'.$n.'/media');rmdir($root.'/'.$n.'/sessions');rmdir($root.'/'.$n);}@unlink($input);rmdir($root);}
+echo json_encode(['scope'=>'fresh isolated combined first-use, independent IAM limiter and separate brand text candidate; no recovery, checkout or host deployment','checks'=>$checks,'all_pass'=>$ok&&count($checks)===26],JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR)."\n";
+exit($ok&&count($checks)===26?0:1);
