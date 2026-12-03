@@ -1,0 +1,51 @@
+<?php
+declare(strict_types=1);
+if(PHP_SAPI!=='cli'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||getenv('GITHUB_ACTIONS')!=='true')throw new RuntimeException('CI only');
+require __DIR__.'/../phase1/TransactionCore.php';
+require __DIR__.'/../installer/Installer.php';
+require __DIR__.'/BusinessSnapshot.php';
+use SoknaEvents\Install\Installer;use SoknaEvents\SharedHost\TransactionCore;use SoknaEvents\Recovery\BusinessSnapshot;use SoknaEvents\TicketKeyring;
+function check(string $n,bool $ok):void{if(!$ok)throw new RuntimeException($n);echo "PASS $n\n";}
+function reject(callable $f,string $n):void{try{$f();}catch(Throwable){check($n,true);return;}throw new RuntimeException($n);}
+function root(string $tag):string{$d=sys_get_temp_dir().'/events-snapshot-'.$tag.'-'.bin2hex(random_bytes(8));mkdir($d,0700);return $d;}
+$schema=file_get_contents(__DIR__.'/../phase1/schema.sql');$release=Installer::RELEASE;
+$root=root('source');$token=bin2hex(random_bytes(32));file_put_contents($root.'/install-token.json',json_encode(['sha256'=>hash('sha256',$token)]));chmod($root.'/install-token.json',0600);
+$b=['db_host'=>'127.0.0.1','db_port'=>getenv('DB_PORT'),'db_name'=>'sokna_shared_qa','db_user'=>'events_qa','db_password'=>'disposable-ci-only','admin_user'=>'qa-manager','admin_password'=>bin2hex(random_bytes(20)),'brand'=>'QA source'];
+$i=new Installer($root);$i->run($b,$token,'https://source.invalid','',$schema);
+$c=$i->readPrivate('config.json');$p=Installer::connect($b);$g=new TransactionCore($p);
+$actor=$p->query('SELECT id FROM users')->fetchColumn();
+$event='00000000-0000-4000-8000-000000000031';
+$start=(new DateTimeImmutable('now',new DateTimeZone('Asia/Tehran')))->modify('+1 day')->format('Y-m-d\TH:i');$end=(new DateTimeImmutable($start,new DateTimeZone('Asia/Tehran')))->modify('+2 hours')->format('Y-m-d\TH:i');
+$g->saveEvent($actor,'1',['id'=>$event,'version'=>0,'title'=>'QA Workshop','venue'=>'QA Cafe','starts_at'=>$start,'ends_at'=>$end,'capacity'=>12,'slug'=>'qa-workshop','summary'=>'Synthetic data','price_irr'=>'125000']);
+$im=imagecreatetruecolor(32,24);ob_start();imagepng($im);$img=base64_encode(ob_get_clean());
+$g->saveBrand($actor,'1',['revision'=>1,'display_name'=>'QA historical','product_name'=>'Events','palette'=>'navy','phone'=>'','email'=>'','logo_action'=>'replace','image'=>$img],$root.'/media');
+$g->eventAction($actor,'1',$event,1,'schedule');$g->eventAction($actor,'1',$event,2,'open');
+$type=$g->tariffList($actor,'1',$event)['tariffs'][0]['id'];$ring=new TicketKeyring($c['keys'],'initial');
+$h=$g->holdStandard($actor,'1',['event'=>$event,'type'=>$type,'first'=>'QA','last'=>'Guest','phone'=>null,'source'=>'in_person','quantity'=>2,'key'=>'snapshot-hold']);
+$g->confirmManual($actor,'1',['event'=>$event,'reservation'=>$h['reservation_id'],'amount_irr'=>'250000','method'=>'cash','reference'=>null,'key'=>'snapshot-confirm'],$ring->activeCrypto());
+$t=$g->retrieveTicket($actor,'1',$event,$h['reservation_id'],$ring,null,$root.'/media');
+$report=$g->eventReport($actor,'1',$event,$root.'/media');
+$g->loginSlot('qa-manager','127.0.0.1',$c['rate']);
+$work=root('archive');$pw='Independent synthetic archive phrase 1405!';
+$r=BusinessSnapshot::capture($p,$root.'/media',$c['keys'],$schema,$release,$work,$pw);
+check('encrypted snapshot readback and exact manifest',is_file($r['path'])&&$r['sha256']===hash_file('sha256',$r['path'])&&count(scandir($work))===3);
+$plain=$work.'/read.zip';
+reject(fn()=>\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($r['path'],$plain,'incorrect archive phrase 1405!'),'wrong password rejected');
+\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($r['path'],$plain,$pw);
+$d=BusinessSnapshot::inspect($plain,$schema,$release);
+check('25-table catalog and volatile rows excluded',count($d['tables'])===25&&$d['tables']['login_windows']['rows']===0);
+reject(fn()=>BusinessSnapshot::inspect($plain,$schema."\n",$release),'incompatible schema rejected');
+$bad=$work.'/bad.zip';copy($plain,$bad);$z=new ZipArchive();$z->open($bad);$z->addFromString('unexpected.txt','not allowed');$z->close();
+reject(fn()=>BusinessSnapshot::inspect($bad,$schema,$release),'extra entry rejected');
+reject(fn()=>BusinessSnapshot::restoreEmpty($p,$root.'/media',$plain,$schema,$release),'active source not overwritten');
+$b['db_name']='sokna_restore_qa';$p2=Installer::connect($b);
+foreach(explode(';',preg_replace('/^--.*$/m','',$schema)) as $sql)if(trim($sql)!=='')$p2->exec(trim($sql));
+$dest=root('destination');
+$keys=BusinessSnapshot::restoreEmpty($p2,$dest,$plain,$schema,$release);$g2=new TransactionCore($p2);
+check('restore fresh schema retains keyring and invalidates source epoch',$keys===$c['keys']&&!$g2->valid($actor,'1')&&$g2->valid($actor,'2'));
+$ring2=new TicketKeyring($keys,'initial');$t2=$g2->retrieveTicket($actor,'2',$event,$h['reservation_id'],$ring2,null,$dest);
+check('historical QR and embedded logo restored byte-for-byte',$t2===$t);
+$r2=$g2->eventReport($actor,'2',$event,$dest);
+check('financial and attendance snapshot restored',$r2['finance']===$report['finance']&&$r2['confirmed_people']===2&&$r2['visual']===$report['visual']);
+check('new database name retained and throttle empty',$p2->query('SELECT DATABASE()')->fetchColumn()==='sokna_restore_qa'&&(int)$p2->query('SELECT COUNT(*) FROM login_windows')->fetchColumn()===0);
+echo "EVENTS_STREAMING_SNAPSHOT_QA_PASS; NOT INSTALLABLE\n";

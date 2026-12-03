@@ -1,0 +1,147 @@
+<?php
+declare(strict_types=1);
+namespace SoknaEvents\Recovery;
+use PDO;use RuntimeException;use Throwable;use ZipArchive;use SoknaEvents\TicketKeyring;
+require_once __DIR__.'/SecureEnvelope.php';
+/** Events-only payload. Caller must hold the shared maintenance boundary and use a private workspace.
+ * Fresh-schema restore only; never use against a live or seeded target. */
+final class BusinessSnapshot {
+ public const FORMAT='sokna-events-business-v1';
+ public const TABLES=['organizations','users','roles','role_permissions','user_roles','events','event_access','ticket_types','event_discount_codes','reservations','reservation_items','idempotency_records','audit_events','media_assets','brand_profiles','active_brands','payment_entries','tickets','admissions','refunds','iam_mutex','event_public_content','event_media','iam_reauth_window','login_windows'];
+ private const VOLATILE=['iam_reauth_window','login_windows'];
+ private const LIMIT=1073741824;
+ private const ROW=4194304;
+ private static function fail(string $reason):never{throw new RuntimeException($reason);}
+ private static function root(string $p):void{if(!is_dir($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0)self::fail('private workspace required');}
+ private static function json(mixed $v):string{return json_encode($v,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);}
+ private static function decode(string $v):array{$d=json_decode($v,true,32,JSON_THROW_ON_ERROR);if(!is_array($d))self::fail('invalid json');return $d;}
+ private static function columns(PDO $p,string $t):array{
+  $q=$p->prepare('SELECT COLUMN_NAME,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? ORDER BY ORDINAL_POSITION');$q->execute([$t]);$out=[];
+  foreach($q->fetchAll(PDO::FETCH_ASSOC) as $r){if(str_contains(strtoupper($r['EXTRA']),'GENERATED'))continue;if(!preg_match('/^[a-z_][a-z0-9_]*$/D',$r['COLUMN_NAME']))self::fail('invalid column');$out[]=$r['COLUMN_NAME'];}
+  if(!$out)self::fail('schema mismatch');return $out;
+ }
+ private static function inventory(PDO $p):void{
+  $actual=[];foreach($p->query('SELECT TABLE_NAME,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()') as $r){if($r['ENGINE']!=='InnoDB')self::fail('schema mismatch');$actual[]=$r['TABLE_NAME'];}
+  $expected=self::TABLES;sort($actual);sort($expected);if($actual!==$expected)self::fail('schema mismatch');
+ }
+ private static function mediaName(string $k):bool{return preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jpg$/D',$k)===1;}
+ private static function openNew(string $p){$old=umask(0077);try{$f=@fopen($p,'xb');}finally{umask($old);}if(!$f)self::fail('workspace collision');return $f;}
+ private static function sync($f):void{if(!fflush($f)||!fsync($f))self::fail('write failed');}
+ private static function row($f):?array{
+  $line=fgets($f,self::ROW+2);if($line===false){if(!feof($f))self::fail('row read');return null;}
+  if(strlen($line)>self::ROW||!str_ends_with($line,"\n"))self::fail('row limit');
+  $r=self::decode($line);if(!array_is_list($r))self::fail('invalid row');return $r;
+ }
+ private static function add(ZipArchive $z,array &$files,string $name,string $path,int &$total):void{
+  if(isset($files[$name])||count($files)>=10000)self::fail('entry limit');
+  $size=filesize($path);$total+=$size;if($total>self::LIMIT)self::fail('snapshot limit');
+  $files[$name]=['bytes'=>$size,'sha256'=>hash_file('sha256',$path)];
+  if(!$z->addFile($path,$name)||!$z->setCompressionName($name,ZipArchive::CM_STORE))self::fail('archive write');
+ }
+ public static function capture(PDO $p,string $media,array $keys,string $schema,string $release,string $work,string $password):array{
+  self::root($work);self::root($media);self::inventory($p);new TicketKeyring($keys,'initial');
+  if(count(scandir($work))!==2)self::fail('workspace not empty');
+  $zip=$work.'/payload.zip';$sealed=$work.'/backup.skb';$z=new ZipArchive();$mask=umask(0077);try{$opened=$z->open($zip,ZipArchive::CREATE|ZipArchive::EXCL);}finally{umask($mask);}
+  if($opened!==true)self::fail('archive write');
+  $files=[];$tables=[];$total=0;$temps=[];$closed=false;
+  try{
+   $p->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');$p->beginTransaction();
+   foreach(self::TABLES as $t){
+    $cols=self::columns($p,$t);$path=$work.'/'.$t.'.rows';$f=self::openNew($path);$temps[]=$path;$count=0;$bytes=0;
+    try{
+     if(!in_array($t,self::VOLATILE,true)){
+      $p->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY,false);
+      try{$q=$p->query('SELECT '.implode(',',$cols).' FROM '.$t);try{while(($r=$q->fetch(PDO::FETCH_NUM))!==false){
+       $line=self::json(array_map(fn($v)=>$v===null?null:base64_encode((string)$v),$r))."\n";
+       $bytes+=strlen($line);if(strlen($line)>self::ROW||$total+$bytes>self::LIMIT)self::fail('snapshot limit');
+       maintenance_secure_backup_write_all($f,$line);$count++;
+      }}finally{$q->closeCursor();}}finally{$p->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY,true);}
+     }self::sync($f);
+    }finally{fclose($f);}
+    $tables[$t]=['columns'=>$cols,'rows'=>$count];self::add($z,$files,'db/'.$t.'.rows',$path,$total);
+   }
+   foreach($p->query('SELECT id,storage_key,bytes,sha256 FROM media_assets LIMIT 10001') as $a){
+    $k=$a['storage_key'];$path=$media.'/'.$k;
+    if(!self::mediaName($k)||$k!==$a['id'].'.jpg'||is_link($path)||!is_file($path)||realpath($path)!==$path||filesize($path)!==(int)$a['bytes']||!hash_equals($a['sha256'],hash_file('sha256',$path)))self::fail('media mismatch');
+    self::add($z,$files,'media/'.$k,$path,$total);
+   }
+   $p->commit();
+   $keyPath=$work.'/keys.json';$f=self::openNew($keyPath);$temps[]=$keyPath;try{maintenance_secure_backup_write_all($f,self::json($keys));self::sync($f);}finally{fclose($f);}
+   self::add($z,$files,'identity/ticket-keys.json',$keyPath,$total);
+   $manifest=['format'=>self::FORMAT,'release'=>$release,'schema'=>hash('sha256',$schema),'created_at'=>gmdate('c'),'tables'=>$tables,'files'=>$files];
+   if(!$z->addFromString('manifest.json',self::json($manifest))||!$z->setCompressionName('manifest.json',ZipArchive::CM_STORE)||!$z->close())self::fail('archive write');$closed=true;
+   chmod($zip,0600);
+   maintenance_secure_backup_encrypt_file($zip,$sealed,$password);
+   // Read back encrypted bytes, then validate the exact payload using the restore validator.
+   $verify=$work.'/verify.zip';$temps[]=$verify;maintenance_secure_backup_decrypt_file($sealed,$verify,$password);
+   self::inspect($verify,$schema,$release);
+   return ['path'=>$sealed,'sha256'=>hash_file('sha256',$sealed),'bytes'=>filesize($sealed),'files'=>count($files)];
+  }catch(Throwable $e){if($p->inTransaction())$p->rollBack();if(!$closed)@$z->close();if(is_file($sealed))unlink($sealed);throw $e;}
+  finally{foreach([...$temps,$zip] as $path)if(is_file($path))unlink($path);}
+ }
+ private static function archive(string $path):ZipArchive{
+  if(!is_file($path)||is_link($path)||filesize($path)>self::LIMIT+16777216)self::fail('archive invalid');
+  $z=new ZipArchive();if($z->open($path,ZipArchive::RDONLY)!==true)self::fail('archive invalid');return $z;
+ }
+ public static function inspect(string $path,string $schema,string $release):array{
+  $z=self::archive($path);
+  try{
+   $m=$z->getFromName('manifest.json',4194305);if(!is_string($m)||strlen($m)>4194304)self::fail('manifest invalid');$d=self::decode($m);
+   if(($d['format']??null)!==self::FORMAT||($d['release']??null)!==$release||($d['schema']??null)!==hash('sha256',$schema)||!is_array($d['files']??null)||!is_array($d['tables']??null)||array_keys($d['tables'])!==self::TABLES)self::fail('incompatible backup');
+   $files=$d['files'];if(count($files)>10000||$z->numFiles!==count($files)+1)self::fail('entry set mismatch');
+   $expected=['identity/ticket-keys.json'];foreach(self::TABLES as $t)$expected[]='db/'.$t.'.rows';
+   foreach($expected as $name)if(!isset($files[$name]))self::fail('entry set mismatch');
+   $seen=[];$total=0;
+   for($i=0;$i<$z->numFiles;$i++){
+    $s=$z->statIndex($i);$name=$s['name'];if(isset($seen[$name])||$s['comp_method']!==ZipArchive::CM_STORE||$s['size']!==$s['comp_size'])self::fail('entry invalid');$seen[$name]=true;
+    if($z->getExternalAttributesIndex($i,$os,$attr)&&$os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000)self::fail('entry type');
+    if($name==='manifest.json')continue;
+    if(!in_array($name,$expected,true)&&!(str_starts_with($name,'media/')&&self::mediaName(substr($name,6))))self::fail('entry invalid');
+    $f=$files[$name]??null;$total+=$s['size'];if($total>self::LIMIT||!is_array($f)||$f['bytes']!==$s['size']||!is_string($f['sha256']))self::fail('entry size');
+    $h=hash_init('sha256');$stream=$z->getStream($name);if(!$stream)self::fail('entry read');
+    try{$n=hash_update_stream($h,$stream);}finally{fclose($stream);}if($n!==$s['size']||!hash_equals($f['sha256'],hash_final($h)))self::fail('entry digest');
+   }
+   foreach(self::TABLES as $t){
+    $meta=$d['tables'][$t];if(!is_array($meta['columns']??null)||!array_is_list($meta['columns'])||!is_int($meta['rows']??null)||$meta['rows']<0)self::fail('table metadata');
+    $stream=$z->getStream('db/'.$t.'.rows');$n=0;try{while(($row=self::row($stream))!==null){
+     if(count($row)!==count($meta['columns']))self::fail('row width');
+     foreach($row as $v)if($v!==null&&(!is_string($v)||($raw=base64_decode($v,true))===false||base64_encode($raw)!==$v))self::fail('row encoding');$n++;
+    }}finally{fclose($stream);}
+    if($n!==$meta['rows']||(in_array($t,self::VOLATILE,true)&&$n!==0))self::fail('row count');
+   }
+   $raw=$z->getFromName('identity/ticket-keys.json',16385);if(!is_string($raw)||strlen($raw)>16384)self::fail('keyring invalid');$keys=self::decode($raw);new TicketKeyring($keys,'initial');
+   return $d;
+  }finally{$z->close();}
+ }
+ /** Applies only to a newly provisioned empty schema and empty media directory.
+  * Publication and config creation are a separate operation. */
+ public static function restoreEmpty(PDO $p,string $media,string $path,string $schema,string $release):array{
+  self::root($media);if(count(scandir($media))!==2)self::fail('destination not empty');
+  $d=self::inspect($path,$schema,$release);self::inventory($p);
+  foreach(self::TABLES as $t){if($d['tables'][$t]['columns']!==self::columns($p,$t))self::fail('schema mismatch');if((int)$p->query('SELECT COUNT(*) FROM '.$t)->fetchColumn()!==0)self::fail('destination not empty');}
+  $z=self::archive($path);$created=[];$p->beginTransaction();
+  try{
+   $keys=self::decode($z->getFromName('identity/ticket-keys.json'));$ring=new TicketKeyring($keys,'initial');
+   foreach(self::TABLES as $t){
+    $cols=$d['tables'][$t]['columns'];$q=$p->prepare('INSERT INTO '.$t.' ('.implode(',',$cols).') VALUES('.implode(',',array_fill(0,count($cols),'?')).')');
+    $s=$z->getStream('db/'.$t.'.rows');try{while(($row=self::row($s))!==null)$q->execute(array_map(fn($v)=>$v===null?null:base64_decode($v,true),$row));}finally{fclose($s);}
+   }
+   foreach($p->query('SELECT event_id,reservation_id,token_hash,token_ciphertext,key_version FROM tickets') as $t){
+    $token=$ring->forVersion($t['key_version'])->decrypt($t['token_ciphertext'],$t['event_id'],$t['reservation_id']);
+    if(!hash_equals($t['token_hash'],hash('sha256',$token)))self::fail('ticket mismatch');
+   }
+   $mediaCount=0;foreach($p->query('SELECT id,storage_key,bytes,sha256 FROM media_assets') as $a){
+    $k=$a['storage_key'];$m=$d['files']['media/'.$k]??null;
+    if(!self::mediaName($k)||$k!==$a['id'].'.jpg'||!$m||$m['bytes']!==(int)$a['bytes']||$m['sha256']!==$a['sha256'])self::fail('media mismatch');
+    $dest=$media.'/'.$k;$f=self::openNew($dest);$created[]=$dest;$s=$z->getStream('media/'.$k);try{if(stream_copy_to_stream($s,$f)!==(int)$a['bytes'])self::fail('media write');self::sync($f);}finally{fclose($s);fclose($f);}if(hash_file('sha256',$dest)!==$a['sha256'])self::fail('media mismatch');$mediaCount++;
+   }
+   if($mediaCount!==count(array_filter(array_keys($d['files']),fn($n)=>str_starts_with($n,'media/'))))self::fail('unreferenced media');
+   if((int)$p->query("SELECT COUNT(*) FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.name='installation-manager' AND u.enabled=1")->fetchColumn()!==1)self::fail('manager missing');
+   if((int)$p->query("SELECT COUNT(*) FROM reservations r WHERE r.admitted_count<>(SELECT COALESCE(SUM(a.delta),0) FROM admissions a WHERE a.reservation_id=r.id)")->fetchColumn()!==0)self::fail('admission mismatch');
+   if((int)$p->query("SELECT COUNT(*) FROM payment_entries p WHERE p.kind='refund' AND NOT EXISTS(SELECT 1 FROM refunds f WHERE f.refund_entry_id=p.id AND f.amount_irr=p.amount_irr)")->fetchColumn()!==0)self::fail('refund mismatch');
+   $p->exec('UPDATE users SET auth_epoch=auth_epoch+1');
+   $p->commit();return $keys;
+  }catch(Throwable $e){if($p->inTransaction()){$p->rollBack();foreach($created as $f)unlink($f);}throw $e;}
+  finally{$z->close();}
+ }
+}
