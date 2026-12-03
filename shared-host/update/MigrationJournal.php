@@ -86,6 +86,8 @@ SQL
   $matches=[];
   foreach($rows as $r){
    $expr=strtolower($r['CHECK_CLAUSE']);
+   // MySQL information_schema escapes string literal delimiters as backslash+quote.
+   $expr=str_replace(chr(92).chr(39),chr(39),$expr);
    // MySQL exposes charset introducers and may expose explicit conversion
    // of the constants to the method column's ASCII charset.
    $expr=preg_replace("/_[a-z0-9_]+(?=')/",'',$expr);
