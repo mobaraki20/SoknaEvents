@@ -196,3 +196,8 @@ CREATE TABLE iam_reauth_window (
  opened_at DATETIME(6) NOT NULL, attempts INT NOT NULL CHECK(attempts BETWEEN 1 AND 5),
  FOREIGN KEY(actor) REFERENCES users(id)
 ) ENGINE=InnoDB;
+
+CREATE TABLE iam_mutex (
+ org_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ FOREIGN KEY(org_id) REFERENCES organizations(id)
+) ENGINE=InnoDB;

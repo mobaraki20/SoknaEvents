@@ -403,7 +403,7 @@ final class TransactionCore {
   });
  }
 
- /** All account writers serialize on the organization row, then lock actor and target.
+ /** All account writers serialize on the separate IAM mutex row, then lock actor and target.
   * Ordinary event writers only lock actor -> event and never acquire the IAM mutex.
   * Role definitions are fixed, not editable through this interface. */
  private function iamActor(string $actor,string $epoch):array{
@@ -442,7 +442,7 @@ final class TransactionCore {
   self::id($actor);
   $u=$this->row('SELECT org_id FROM users WHERE id=?',[$actor]);
   if(!$u)throw new RuntimeException('unauthorized');
-  if(!$this->row('SELECT id FROM organizations WHERE id=? FOR UPDATE',[$u['org_id']]))throw new RuntimeException('unauthorized');
+  if(!$this->row('SELECT org_id FROM iam_mutex WHERE org_id=? FOR UPDATE',[$u['org_id']]))throw new RuntimeException('unauthorized');
  }
  public function staffDirectory(string $actor,string $epoch):array{
   return $this->atomic(function()use($actor,$epoch){

@@ -34,8 +34,9 @@ if(($argv[1]??'')==='adjust-race-worker'){
 $p=db();$g=new TransactionCore($p);
 check('dedicated empty schema and ordinary non-root account',(string)$p->query('SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&str_starts_with((string)$p->query('SELECT CURRENT_USER()')->fetchColumn(),'events_qa@')&&(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===0);
 $sql=preg_replace('/^--.*$/m','',file_get_contents(__DIR__.'/schema.sql'));foreach(explode(';',$sql) as $statement){$statement=trim($statement);if($statement!=='')$p->exec($statement);}
-check('all 20 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===20);
+check('all 21 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===21);
 $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");
+$p->exec("INSERT INTO iam_mutex VALUES('installation')");
 $hash=password_hash('disposable-test-only',PASSWORD_ARGON2ID);
 foreach([1,2,3] as $i)execq($p,"INSERT INTO users VALUES(?,'installation',?,?,1,1,UTC_TIMESTAMP(6))",[id($i),'qa-'.$i,$hash]);
 execq($p,"INSERT INTO roles VALUES(?,'qa-write')",[id(4)]);execq($p,"INSERT INTO role_permissions VALUES(?,'reservations.write')",[id(4)]);
@@ -344,3 +345,11 @@ check('manager protected from lifecycle edits',!$manager['lifecycle_manageable']
 $aud=$p->query("SELECT safe_before_json,safe_after_json FROM audit_events WHERE entity_type='user'")->fetchAll(PDO::FETCH_ASSOC);
 check('IAM audit contains metadata but no hashes or credentials',count($aud)===5&&!str_contains(json_encode($aud),'argon2')&&!str_contains(json_encode($aud),$staffPw)&&!str_contains(json_encode($aud),$newPw)&&!str_contains(json_encode($aud),$reenablePw));
 echo "SHARED_HOST_STAFF_LIFECYCLE_PASS; NOT INSTALLABLE\n";
+
+$lockDb=db();$lockDb->beginTransaction();
+try{
+ $lockDb->query("SELECT org_id FROM iam_mutex WHERE org_id='installation' FOR UPDATE")->fetchColumn();
+ $holdWhileIam=$g->holdStandard(id(2),'1',body(19,39,'iam-mutex-independent'));
+ check('IAM mutex does not block unrelated event audit foreign keys',$holdWhileIam['status']==='held');
+}finally{$lockDb->rollBack();}
+echo "SHARED_HOST_IAM_LOCK_ISOLATION_PASS; NOT INSTALLABLE\n";
