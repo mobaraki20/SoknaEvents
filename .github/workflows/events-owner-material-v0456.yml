@@ -192,6 +192,10 @@ jobs:
           cp 'qa/owner-ticket-material-v0444/owner_ticket_material_lab.sql' "$work/candidate/owner_ticket_material_lab.sql"
           test "$(git hash-object 'qa/owner-material-v0456/qa/test_owner_navigation_browser.py')" = 'd7e4cc5b9491eb96fbeca4aa8c6e688e50256c94' || { echo 'source integrity mismatch: qa/owner-material-v0456/qa/test_owner_navigation_browser.py'; exit 1; }
           cp 'qa/owner-material-v0456/qa/test_owner_navigation_browser.py' "$work/qa/test_owner_navigation_browser.py"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/launch_lab.py')" = '2b3bd44352156120309f344001628aa6de428ef7' || exit 1
+          cp 'qa/owner-material-v0456/qa/launch_lab.py' "$work/qa/launch_lab.py"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/test_lab_launch_ci.py')" = '99fce8b083b8f7a12b9edb4b35b8640216def458' || exit 1
+          cp 'qa/owner-material-v0456/qa/test_lab_launch_ci.py' "$work/qa/test_lab_launch_ci.py"
           cd "$work"
           cat > seed.php <<'PHP'
           <?php
@@ -221,6 +225,8 @@ jobs:
           "$RUNNER_TEMP/events-browser-venv/bin/python" -m playwright install --with-deps chromium
           # Catalog/staff regression was verified on the identical product source in run 46975711030.
           php qa/audience_admin.php seed
+          timeout --signal=TERM --kill-after=5s 120s python3 -u qa/test_lab_launch_ci.py
+          python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"owner-material-evidence"/"launch-results.json"; d=json.loads(p.read_text()); assert d["all_pass"] is True and len(d["checks"])==9 and all(c["passed"] is True for c in d["checks"])'
           timeout --signal=TERM --kill-after=10s 420s "$RUNNER_TEMP/events-browser-venv/bin/python" -u qa/test_owner_navigation_browser.py
       - name: Upload safe outcomes only
         if: always()
