@@ -24,6 +24,10 @@ $g->saveEvent(id(11),'1',['id'=>id(31),'version'=>0,'title'=>'QA Workshop','venu
 $g->eventAction(id(11),'1',id(31),1,'schedule');$g->eventAction(id(11),'1',id(31),2,'open');$g->eventAction(id(11),'1',id(31),3,'publish');
 q($p,'UPDATE events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,admission_to=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR WHERE id=?',[id(31)]);
 q($p,'INSERT INTO event_access VALUES(?,?)',[id(12),id(31)]);
+// Public identity is provisioned only in this isolated web fixture.
+require __DIR__.'/../public-identity/FileOtpStore.php';
+q($p,"INSERT INTO users VALUES(?,'installation',?,?,0,1,UTC_TIMESTAMP(6))",[TransactionCore::PUBLIC_AUDIT_ACTOR,TransactionCore::PUBLIC_AUDIT_NAME,password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID)]);
+foreach(['root','sub'] as $tag){$d=$root.'/'.$tag.'-customer';mkdir($d,0700);mkdir($d.'/sessions',0700);mkdir($d.'/otp',0700);file_put_contents($d.'/key',random_bytes(32));chmod($d.'/key',0600);(new \SoknaEvents\OtpLab\FileOtpStore($d.'/otp'))->initialize();}
 $secret=base64_encode(random_bytes(32));$ring=[['version'=>'qa1','key'=>base64_encode(random_bytes(32))]];
 foreach(['root'=>'','sub'=>'/events-test'] as $tag=>$prefix){
  foreach(['sessions','media'] as $dir)if(!is_dir($root.'/'.$tag.'-'.$dir))mkdir($root.'/'.$tag.'-'.$dir,0700);

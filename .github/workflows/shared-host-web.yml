@@ -52,6 +52,8 @@ jobs:
           php8.3 shared-host/phase1/qa-seed.php /var/lib/sokna-shared-qa
           sudo mkdir /var/lib/sokna-shared-qa/core
           sudo cp shared-host/phase1/*.php /var/lib/sokna-shared-qa/core/
+          sudo install -d /var/lib/sokna-shared-qa/identity
+          sudo cp shared-host/public-identity/{OtpLab,FileOtpStore,CustomerIdentity,CheckoutRequest,CustomerWeb}.php /var/lib/sokna-shared-qa/identity/
           sudo cp /var/lib/sokna-shared-qa/browser.json "$RUNNER_TEMP/browser.json"
           sudo chown "$USER" "$RUNNER_TEMP/browser.json"
           sudo chown -R www-data:www-data /var/lib/sokna-shared-qa
@@ -83,4 +85,6 @@ jobs:
       - name: HTTP and real browser contracts
         env:
           QA_BROWSER_CONFIG: ${{ runner.temp }}/browser.json
-        run: python shared-host/phase1/qa-browser.py
+        run: |
+          python shared-host/phase1/qa-browser.py
+          python shared-host/phase1/qa-customer-browser.py
