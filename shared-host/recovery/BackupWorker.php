@@ -11,13 +11,13 @@ final class BackupWorker {
   if(!is_file($path)||is_link($path)||(fileperms($path)&0077)!==0||filesize($path)>16384)return null;
   try{$d=json_decode(file_get_contents($path),true,16,JSON_THROW_ON_ERROR);return is_array($d)?$d:null;}catch(Throwable){return null;}
  }
- private static function inventory(string $root):array{
+ private static function inventory(string $root,bool $recovery=false):array{
   $store=$root.'/backups';Maintenance::privateDir($store);$rows=[];$count=0;
   foreach(new \DirectoryIterator($store) as $entry){
    if($entry->isDot())continue;if(++$count>4096)throw new RuntimeException('backup inventory limit');
-   $n=$entry->getFilename();if(!preg_match('/^sokna-backup-[a-f0-9]{32}\.skb\.json$/D',$n))continue;
+   $n=$entry->getFilename();$pattern=$recovery?'/^sokna-recovery-[a-f0-9]{32}\.skb\.json$/D':'/^sokna-backup-[a-f0-9]{32}\.skb\.json$/D';if(!preg_match($pattern,$n))continue;
    $r=self::read($store.'/'.$n);$file=substr($n,0,-5);$path=$store.'/'.$file;
-   if(!$r||($r['name']??null)!==$file||($r['verified']??null)!==true||!in_array($r['kind']??null,['manual','automatic'],true)||!is_int($r['created_at']??null)||$r['created_at']<1||$r['created_at']>time()||!is_int($r['bytes']??null)||$r['bytes']<1||!is_string($r['sha256']??null)||!preg_match('/^[a-f0-9]{64}$/D',$r['sha256']))continue;
+   if(!$r||($r['name']??null)!==$file||($r['verified']??null)!==true||!in_array($r['kind']??null,$recovery?['recovery']:['manual','automatic'],true)||!is_int($r['created_at']??null)||$r['created_at']<1||$r['created_at']>time()||!is_int($r['bytes']??null)||$r['bytes']<1||!is_string($r['sha256']??null)||!preg_match('/^[a-f0-9]{64}$/D',$r['sha256']))continue;
    if(!is_file($path)||is_link($path)||(fileperms($path)&0077)!==0||filesize($path)!==$r['bytes']||(isset($r['modified_at'])&&filemtime($path)!==$r['modified_at']))continue;
    $rows[]=$r;
   }
@@ -106,6 +106,39 @@ final class BackupWorker {
   * Caller must own the exclusive runtime lock and have authorized maintenance. */
  public static function recoveryPoint(PDO $p,string $root,array $cfg):array{
   $vault=self::vault($root,true);
-  return Maintenance::capture($p,$root,$cfg,$vault['password'],'recovery',$vault['id']);
+  $r=Maintenance::capture($p,$root,$cfg,$vault['password'],'recovery',$vault['id']);
+  self::pruneRecovery($root,$vault,$r['receipt']);
+  return $r;
+ }
+
+ /** Internal recovery points are separate from routine backups. Only actual
+  * verified bytes may be pruned; protect the newest good point for each schema,
+  * and every active pointer plus the newly captured point. Caller holds runtime lock. */
+ private static function pruneRecovery(string $root,array $vault,array $fresh):void{
+  $rows=self::inventory($root,true);$pins=[$fresh['name']=>$fresh['sha256']];
+  foreach(['release-state.json','migration-journal.json'] as $file){
+   $p=$root.'/'.$file;if(!file_exists($p)&&!is_link($p))continue;
+   $state=self::read($p);if(!$state)throw new RuntimeException('recovery retention state');
+   $point=$state['recovery']??null;
+   if($point===null)continue;
+   if(!is_array($point)||!is_string($point['name']??null)||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$point['name'])||!is_string($point['sha256']??null))throw new RuntimeException('recovery retention state');
+   $pins[$point['name']]=$point['sha256'];
+  }
+  $good=[];$latest=[];$store=$root.'/backups';
+  foreach($rows as $r){
+   $schema=$r['schema']??null;
+   if(!is_string($schema)||!preg_match('/^[a-f0-9]{64}$/D',$schema)||($r['vault_id']??null)!==$vault['id'])continue;
+   if(!hash_equals($r['sha256'],hash_file('sha256',$store.'/'.$r['name'])))continue;
+   $good[$r['name']]=$r['sha256'];if(!isset($latest[$schema]))$latest[$schema]=$r['name'];
+  }
+  // Missing/corrupt pinned point means no deletion. Preserve evidence.
+  foreach($pins as $name=>$hash)if(($good[$name]??null)!==$hash)return;
+  $protected=array_fill_keys([...array_keys($pins),...array_values($latest)],true);
+  foreach($rows as $i=>$r){
+   $name=$r['name'];if($i<BackupPolicy::RECOVERY_KEEP||isset($protected[$name])||!isset($good[$name]))continue;
+   $path=$store.'/'.$name;if(is_link($path)||is_link($path.'.json')||!is_file($path)||!is_file($path.'.json')||hash_file('sha256',$path)!==$good[$name])continue;
+   $q=$path.'.prune-'.bin2hex(random_bytes(8));if(!rename($path,$q))throw new RuntimeException('recovery retention');
+   if(!unlink($path.'.json')||!unlink($q))throw new RuntimeException('recovery retention');
+  }
  }
 }

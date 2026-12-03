@@ -277,6 +277,11 @@ jobs:
           }finally{\SoknaEvents\Recovery\Maintenance::clean($work);}
           ' "$RUNNER_TEMP/migrated-export.skb"
           rm "$RUNNER_TEMP/migrated-export.skb"
+      - name: Internal recovery retention preserves active pre-migration point
+        run: |
+          root=/var/lib/sokna-first-root
+          sudo install -m 0600 -o www-data shared-host/update/test-recovery-retention.php "$root/control/test-recovery-retention.php"
+          sudo -u www-data env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES php8.3 "$root/control/test-recovery-retention.php" "$root"
       - name: Actual DDL failure and known-checkpoint recovery
         env:
           SOKNA_DISPOSABLE_DB: 'YES'
