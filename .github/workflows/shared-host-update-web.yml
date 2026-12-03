@@ -294,6 +294,11 @@ jobs:
       - name: Emergency recovery independent of corrupted core, engine and unavailable source DB
         run: |
           python shared-host/update/test-emergency-web.py
+          sudo php8.3 -r '
+          $root="/var/lib/sokna-first-root";require $root."/rescue/TicketKeyring.php";require $root."/rescue/Maintenance.php";$cfg=json_decode(file_get_contents($root."/config.json"),true);$schema=json_decode(file_get_contents($root."/backups/schema-".$cfg["schema"].".json"),true)["schema"];
+          $work=\SoknaEvents\Recovery\Maintenance::workspace($root);try{\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($argv[1],$work."/auto.zip","Synthetic pre-DDL recovery archive 1405!");\SoknaEvents\Recovery\BusinessSnapshot::inspect($work."/auto.zip",$schema,$cfg["release"]);echo "PASS emergency automatic export authenticated current-schema payload\n";}finally{\SoknaEvents\Recovery\Maintenance::clean($work);}
+          ' "$RUNNER_TEMP/emergency-auto.skb"
+          rm "$RUNNER_TEMP/emergency-auto.skb"
           sudo python - <<'PY'
           import json,hashlib
           from pathlib import Path

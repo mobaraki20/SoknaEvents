@@ -22,10 +22,12 @@ with sync_playwright() as p:
   page.locator("form button").click();page.wait_for_load_state("domcontentloaded")
   if page.locator("#error").count():raise AssertionError("control: "+page.locator("#error").inner_text())
   expect(page.locator("#result")).to_be_visible(timeout=60000)
-  return json.loads(page.locator("#result").inner_text())
+  return json.loads(page.locator("#result").get_attribute("data-state"))
  control("status","0"*64,status=403);control("status",foreign=True,status=400)
  check("independent maintenance rejects wrong key and foreign Origin",True)
  check("status available with no ordinary session",act("status")["current"]=="baseline")
+ expect(page.locator("#phase-title")).to_have_text("آماده");expect(page.locator("#result pre")).to_have_count(0)
+ check("maintenance status renders human-readable Persian instead of raw JSON",True)
  # Rebuild a copy with a changed UI entry but original signature/manifest.
  bad=temp/"tampered-update.zip"
  with zipfile.ZipFile(pkg) as src,zipfile.ZipFile(bad,"w") as dst:
@@ -36,6 +38,7 @@ with sync_playwright() as p:
  control("stage",file=bad,status=400)
  check("signed bundle with tampered UI bytes rejected without staging",act("status")["current"]=="baseline" and act("status")["phase"]=="ready")
  check("signed update staged via actual browser",act("stage",pkg)["phase"]=="staged")
+ expect(page.locator("#phase-title")).to_have_text("بسته آماده است")
  check("normal installed API remains available while staged",ctx.request.get(origin+"/api/session").status==200)
  check("staging leaves old UI active","QA-UI-TWO" not in ctx.request.get(origin+"/events.html").text())
  check("pre-update encrypted recovery recorded and runtime closed",act("prepare")["recovery_recorded"] and ctx.request.get(origin+"/api/session").status==503)

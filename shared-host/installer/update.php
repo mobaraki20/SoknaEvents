@@ -18,8 +18,37 @@ try{
  }elseif($_SERVER['REQUEST_METHOD']!=='GET')throw new RuntimeException('request');
 }catch(Throwable $e){$m=$e->getMessage();http_response_code(match($m){'unauthorized'=>403,'rate limited'=>429,'maintenance_busy'=>503,default=>400});$error=in_array($m,['unauthorized','rate limited','maintenance_busy','control unavailable','request','archive required','not staged','pending update','database recovery required','health failed','no previous release'],true)?$m:'operation_rejected';}
 function ue(string $s):string{return htmlspecialchars($s,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');}
+function updatePhase(array $r):array{
+ $j=$r['migration_phase']??null;
+ if($j==='ddl_intent')return ['نیازمند بازیابی','تغییر دیتابیس در وضعیت نامشخص است. عملیات را تکرار نکنید؛ ابتدا نقطهٔ بازگشت را دریافت کنید.'];
+ if($j==='checkpoint')return ['تغییر ساختار دیتابیس','مرحلهٔ ثبت‌شده: '.(int)$r['migration_next'].'؛ قدم بعدی تغییر دیتابیس را اجرا کنید. برنامه تا پایان بسته می‌ماند.'];
+ if($j==='schema_complete')return ['آمادهٔ فعال‌سازی','تغییر دیتابیس کامل شده؛ اکنون آزمون و فعال‌سازی را انجام دهید. بازگشت به کد قدیمی مجاز نیست.'];
+ if(($r['phase']??null)==='staged')return ['بسته آماده است','برنامه هنوز فعال است. پس از ساخت نقطهٔ بازگشت، ورود و عملیات موقتاً متوقف می‌شوند.'];
+ if(($r['phase']??null)==='probing')return ['در انتظار آزمون','نقطهٔ بازگشت ثبت شده؛ آزمون و فعال‌سازی را اجرا کنید یا به نسخهٔ معتبر قبلی برگردید.'];
+ if(!($r['current_files_verified']??false))return ['نیازمند بررسی','فایل‌های جاری معتبر نیستند. مسیر اضطراری در دسترس است؛ تنها بازگشت سازگار مجاز است.'];
+ if(($r['phase']??null)==='ready')return ['آماده','فایل‌های نسخهٔ جاری تأیید شده‌اند. این بررسی به معنی سلامت کامل دیتابیس نیست.'];
+ return ['نیازمند بررسی','وضعیت را بررسی کنید و از اجرای تکراری عملیات نامشخص خودداری کنید.'];
+}
+function updateError(string $code):string{return match($code){
+ 'unauthorized'=>'کلید نگهداری معتبر نیست.',
+ 'rate limited'=>'تعداد تلاش‌های ناموفق زیاد است. بعداً دوباره بررسی کنید.',
+ 'maintenance_busy'=>'عملیات دیگری در حال اجرا است. پس از پایان آن وضعیت را بررسی کنید.',
+ 'archive required'=>'فایل ZIP امضاشده را انتخاب کنید.',
+ 'pending update'=>'بسته‌ای در حال آماده‌سازی یا آزمون است؛ ابتدا وضعیت آن را بررسی کنید.',
+ 'database recovery required'=>'بازگشت خودکار مجاز نیست. از مسیر بازیابی مستقل استفاده کنید.',
+ 'health failed'=>'آزمون سلامت موفق نبود. نسخهٔ جدید فعال نشده است.',
+ 'no previous release'=>'نسخهٔ قبلی سازگار برای بازگشت وجود ندارد.',
+ default=>'عملیات پذیرفته نشد. وضعیت و سازگاری بسته را بررسی کنید.'
+ };}
 ?>
 <!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>نگهداری مستقل رویدادها</title><link rel="stylesheet" href="install.css"><main>
 <h1>به‌روزرسانی و بازیابی مستقل</h1><p>نسخهٔ آزمایشی؛ بستهٔ امضاشده و Migration افزایشی تأییدشده پذیرفته می‌شود. کلید اضطراری مستقل از ورود مدیر است.</p>
-<?php if($error):?><p id="error" role="alert"><?=ue($error)?></p><?php endif;if($result!==null):?><pre id="result"><?=ue(json_encode($result,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE))?></pre><?php endif;?>
+<?php if($error):?><p id="error" role="alert"><?=ue(updateError($error))?></p><?php endif;if($result!==null):[$phaseTitle,$phaseHelp]=updatePhase($result);?>
+<section id="result" aria-live="polite" data-state="<?=ue(json_encode($result,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE))?>">
+<h2 id="phase-title"><?=ue($phaseTitle)?></h2><p><?=ue($phaseHelp)?></p>
+<dl><dt>نسخهٔ جاری</dt><dd dir="ltr"><?=ue((string)$result['current'])?></dd>
+<dt>نسخهٔ آماده‌شده</dt><dd dir="ltr"><?=ue((string)($result['candidate']??'—'))?></dd>
+<dt>نسخهٔ قبلی سازگار</dt><dd dir="ltr"><?=ue((string)($result['previous']??'—'))?></dd>
+<dt>نقطهٔ بازگشت</dt><dd><?=$result['recovery_recorded']?'ثبت شده؛ برای بازیابی قابل بررسی است':'هنوز ثبت نشده'?></dd></dl>
+</section><?php endif;?>
 <?php if($available):?><form method="post" enctype="multipart/form-data" autocomplete="off"><label>کلید مستقل نگهداری<input type="password" name="recovery_key" required maxlength="64"></label><label>عملیات<select name="action"><option value="status">بررسی وضعیت</option><option value="stage">آماده‌سازی بستهٔ امضاشده</option><option value="prepare">ساخت نقطهٔ بازگشت و توقف برنامه</option><option value="migrate">اجرای قدم بعدی تغییر دیتابیس</option><option value="probe">آزمون و فعال‌سازی</option><option value="rollback">بازگشت کنترل‌شده به نسخهٔ قبلی</option></select></label><label>بستهٔ ZIP (فقط آماده‌سازی)<input type="file" name="archive" accept=".zip"></label><button>انجام عملیات</button></form><?php endif;?><a href="emergency.php">دریافت اضطراری نقطهٔ بازگشت</a> · <a href="events.html">بازگشت به برنامه</a></main></html>

@@ -21,7 +21,7 @@ with sync_playwright() as p:
   page.locator("form button").click();page.wait_for_load_state("domcontentloaded")
   if page.locator("#error").count():raise AssertionError("control: "+page.locator("#error").inner_text())
   expect(page.locator("#result")).to_be_visible(timeout=60000)
-  return json.loads(page.locator("#result").inner_text())
+  return json.loads(page.locator("#result").get_attribute("data-state"))
  def api(name,body=None,csrf=None):
   r=ctx.request.get(origin+"/api/"+name) if body is None else ctx.request.post(origin+"/api/"+name,data=body,headers={"Origin":origin,"X-CSRF-Token":csrf or "","Content-Type":"application/json"})
   assert r.ok,(name,r.status,r.text()[:200]);return r.json()
@@ -33,6 +33,7 @@ with sync_playwright() as p:
  st=act("prepare");check("real pre-DDL recovery point recorded and runtime blocked",st["migration_phase"]=="checkpoint" and st["migration_next"]==0 and st["recovery_recorded"] and ctx.request.get(origin+"/api/session").status==503)
  control("probe",400);check("publication refused before all DDL steps",True)
  st=act("migrate");check("first actual DDL step durably checkpointed",st["migration_next"]==1 and st["migration_phase"]=="checkpoint")
+ expect(page.locator("#phase-title")).to_have_text("تغییر ساختار دیتابیس")
  control("rollback",400);check("old code rollback blocked after actual DDL",True)
  st=act("migrate");check("second actual DDL step complete but API still blocked",st["migration_phase"]=="schema_complete" and ctx.request.get(origin+"/api/session").status==503)
  # Simulate crash after config schema publication but before pointer/journal closure.

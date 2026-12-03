@@ -42,4 +42,10 @@ with sync_playwright() as p:
  rr=api(prefix,"report/summary",{"event":event},csrf)
  check("pre-DDL recovery preserves financial report and participant count",rr["finance"]==report["finance"] and rr["confirmed_people"]==report["confirmed_people"])
  check("unrelated installation unaffected by disaster",ctx.request.get(origin+"/events-test/api/public/events").status==200)
+ # Explicit current-schema automatic export is independent of the pinned old-schema point.
+ r=ctx.request.post(origin+"/emergency.php",form={"recovery_key":key,"backup_password":pw,"mode":"automatic"},headers={"Origin":origin})
+ assert r.ok,(r.status,r.text()[:100])
+ check("emergency automatic export independent of broken core and DB",r.body()[:11]==b"SOKNA-SKB1\n" and r.headers["x-backup-kind"]=="automatic")
+ (temp/"emergency-auto.skb").write_bytes(r.body())
+ check("automatic export declares a different schema than old pinned restore",r.headers["x-backup-schema"]!=subprocess.check_output(["sudo","python","-c","import json;print(json.load(open('/var/lib/sokna-first-emergency/config.json'))['schema'])"],text=True).strip())
  archive.unlink();browser.close()
