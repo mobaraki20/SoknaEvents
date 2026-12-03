@@ -18,11 +18,17 @@ try{
  $admin->exec('SET ROLE events_owner; SET search_path=events_core,pg_catalog');$admin->exec((string)file_get_contents(__DIR__.'/../candidate/026_staff_admin.sql'));
  $admin->exec((string)file_get_contents(__DIR__.'/../candidate/027_staff_admin_reauth.sql'));
  $admin->exec((string)file_get_contents(__DIR__.'/../candidate/032_staff_lifecycle.sql'));
- $admin->exec("SET search_path=events_core,pg_catalog; INSERT INTO role_permissions SELECT id,'iam.manage' FROM roles WHERE name='stage-manager'");
+ $admin->exec("SET search_path=events_core,pg_catalog");
+ check('no automatic IAM permission grant',rejects(fn()=>$service->request($actor,'list',[],time()),'42501'));
+ $admin->exec("INSERT INTO role_permissions SELECT id,'iam.manage' FROM roles WHERE name='stage-manager'");
  $e1='11111111-1111-4111-8111-111111111111';$e2='22222222-2222-4222-8222-222222222222';
  foreach([$e1,$e2] as $i=>$event)execArgs($admin,"INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,capacity,status,registration_status,version) VALUES(?,'installation',?,'QA','Asia/Tehran',now(),now()+interval '1 day',20,'draft','closed',1)",[$event,'Synthetic '.$i]);
  execArgs($admin,'INSERT INTO event_access VALUES(?,?)',[$actor,$e1]);
  $g=new PgStaffLifecycleGateway($p);$life=new StaffLifecycle($g,new PgStaffAdminReauthSlots($p),$c['dummy_hash']);$now=time();$m=$life->login('qa-manager',$pass,$now);
+ // Creation adds an event scope automatically; a manager must not be logged out on this normal operation.
+ $created='33333333-3333-4333-8333-333333333333';
+ $createdResult=(new \SoknaEvents\PgEventManagementGateway($p))->save($actor,['id'=>$created,'version'=>0,'title'=>'Lifecycle synthetic','venue'=>'QA','starts_at'=>'2030-01-01T10:00','ends_at'=>'2030-01-01T12:00','capacity'=>20,'price_irr'=>'0','slug'=>'lifecycle-synthetic','summary'=>'']);
+ check('normal manager event creation preserves current session',$createdResult['id']===$created&&$life->valid($m,$now));
  $d=$life->request($m,'list',[],$now);$roles=array_column($d['roles'],'id','name');$adm=$roles['stage-admission'];$reader=$roles['stage-report-reader'];$manager=$admin->query("SELECT id FROM roles WHERE name='stage-manager'")->fetchColumn();
  $pw=bin2hex(random_bytes(24));$pw2=bin2hex(random_bytes(24));$pw3=bin2hex(random_bytes(24));
  $create=['manager_username'=>'qa-manager','manager_password'=>$pass,'username'=>'qa-staff','password'=>$pw,'role'=>$adm,'events'=>[$e1]];
@@ -57,7 +63,9 @@ try{
  execArgs($admin,'DELETE FROM event_access WHERE user_id=? AND event_id=?',[$id,$e1]);check('trusted scope removal revokes prior session',!$life->valid($s5,$now));
  check('runtime direct table and internal helper denied',!(bool)$p->query("SELECT has_table_privilege(current_user,'events_core.users','UPDATE') OR has_function_privilege(current_user,'events_core.iam_lifecycle_manageable(uuid,uuid,text)','EXECUTE')")->fetchColumn());
  $audit=$admin->query("SELECT action,safe_before_json,safe_after_json FROM audit_events WHERE action IN('iam.staff_password','iam.staff_role','iam.staff_reenable') ORDER BY action")->fetchAll(PDO::FETCH_ASSOC);$a=json_encode($audit);check('three credential-free audit entries',count($audit)===3&&!str_contains($a,'argon2')&&!str_contains($a,$pw2)&&!str_contains($a,$pw3)&&!str_contains($a,$pass));
+ execArgs($admin,'DELETE FROM event_access WHERE user_id=? AND event_id=?',[$actor,$created]);
+ check('manager scope removal invalidates current session',!$life->valid($m,$now)&&rejects(fn()=>$life->request($m,'list',[],$now)));
  $ok=true;
 }catch(Throwable $e){fwrite(STDERR,'Lifecycle qualification failed (no sensitive details)'.PHP_EOL);}
 finally{@unlink($root.'/config.json');@rmdir($root.'/media');@rmdir($root.'/sessions');@rmdir($root);@unlink($input);}
-echo json_encode(['scope'=>'synthetic fresh isolated PostgreSQL lifecycle candidate, no active HTTP','checks'=>$checks,'all_pass'=>$ok&&count($checks)===22],JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR)."\n";exit($ok&&count($checks)===22?0:1);
+echo json_encode(['scope'=>'synthetic fresh isolated PostgreSQL lifecycle candidate, no active HTTP','checks'=>$checks,'all_pass'=>$ok&&count($checks)===25],JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR)."\n";exit($ok&&count($checks)===25?0:1);

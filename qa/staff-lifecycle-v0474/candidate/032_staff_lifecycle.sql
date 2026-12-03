@@ -10,10 +10,13 @@ BEGIN
  RETURN NEW;
 END $$;
 CREATE TRIGGER iam_epoch_user_change BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION iam_epoch_user_change();
--- Invalidate sessions when membership changes, including changes by the trusted owner.
+-- Invalidate sessions when roles or restricted staff scopes change.
+-- An event manager automatically gains scope to a newly created event in migration 010.
+-- That expected scope addition alone must not terminate the creating manager session.
 CREATE FUNCTION iam_epoch_membership_change() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,events_core,pg_temp AS $$
 BEGIN
  IF TG_OP='DELETE' THEN UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=OLD.user_id; RETURN OLD; END IF;
+ IF TG_TABLE_NAME='event_access' AND TG_OP='INSERT' AND EXISTS(SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=NEW.user_id AND rp.permission='events.manage') THEN RETURN NEW; END IF;
  IF TG_OP='UPDATE' AND OLD.user_id<>NEW.user_id THEN UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=OLD.user_id; END IF;
  UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=NEW.user_id;
  RETURN NEW;

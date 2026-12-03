@@ -173,14 +173,14 @@ jobs:
           cp 'qa/staff-http-v0468/candidate/027_staff_admin_reauth.sql' "$work/candidate/027_staff_admin_reauth.sql"
           test "$(sha256sum 'qa/staff-http-v0468/src/StaffAdminHttp.php' | cut -d' ' -f1)" = 'b439c49584f722a57cea5ec0065b9eaf8d91f49c1fe7a9bc99bce5f432170bec'
           cp 'qa/staff-http-v0468/src/StaffAdminHttp.php' "$work/src/StaffAdminHttp.php"
-          test "$(sha256sum 'qa/staff-lifecycle-v0474/candidate/032_staff_lifecycle.sql' | cut -d' ' -f1)" = '6387d425444954901a73d4626e4564577d349df5b46ed538474f5efc5fa8804a'
+          test "$(sha256sum 'qa/staff-lifecycle-v0474/candidate/032_staff_lifecycle.sql' | cut -d' ' -f1)" = 'e566fbe2e88e4613616aeebdf8e9c473a14799f4fed9b0fad2bc1ccc1bf676d5'
           cp 'qa/staff-lifecycle-v0474/candidate/032_staff_lifecycle.sql' "$work/candidate/032_staff_lifecycle.sql"
           test "$(sha256sum 'qa/staff-lifecycle-v0474/src/StaffLifecycle.php' | cut -d' ' -f1)" = '1bfa9f3c02a688fa0db141e71b523a7eac18ff263f7c0943001b0bd3662785f1'
           cp 'qa/staff-lifecycle-v0474/src/StaffLifecycle.php' "$work/src/StaffLifecycle.php"
-          test "$(sha256sum 'qa/staff-lifecycle-v0474/qa/test_staff_lifecycle_ci.php' | cut -d' ' -f1)" = '25222e0194c390899ae2e230dc5c0fea38010b0e005b03e70bca0672626a7c4c'
+          test "$(sha256sum 'qa/staff-lifecycle-v0474/qa/test_staff_lifecycle_ci.php' | cut -d' ' -f1)" = '6565c9ede43655c91553a5874fe5d570b8e41cdf6096c2023d8b50fb7b0c2257'
           cp 'qa/staff-lifecycle-v0474/qa/test_staff_lifecycle_ci.php' "$work/qa/test_staff_lifecycle_ci.php"
           timeout 90s php8.3 "$work/qa/test_staff_lifecycle_ci.php" > "$RUNNER_TEMP/staff-admin-evidence/results.json"
-          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["all_pass"] is True and len(d["checks"])==22 and all(c["passed"] is True for c in d["checks"])' "$RUNNER_TEMP/staff-admin-evidence/results.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["all_pass"] is True and len(d["checks"])==25 and all(c["passed"] is True for c in d["checks"])' "$RUNNER_TEMP/staff-admin-evidence/results.json"
       - name: Upload safe outcomes only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
