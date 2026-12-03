@@ -1,0 +1,51 @@
+name: Events migration boundary QA
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/update/**','.github/workflows/shared-host-migration.yml']
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: MySQL 8.0
+            image: mysql:8.0
+          - engine: MariaDB 10.6
+            image: mariadb:10.6
+    name: ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root-only
+          MYSQL_DATABASE: sokna_shared_qa
+          MYSQL_USER: events_qa
+          MYSQL_PASSWORD: disposable-ci-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-zip
+          php8.3 -l shared-host/update/MigrationJournal.php
+          php8.3 -l shared-host/update/test-migration.php
+      - env:
+          DB_CONTAINER: ${{ job.services.db.id }}
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+          SOKNA_DISPOSABLE_DB: 'YES'
+        run: |
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_migration_ref; CREATE DATABASE sokna_migration_bad; GRANT ALL ON sokna_migration_ref.* TO 'events_qa'@'%'; GRANT ALL ON sokna_migration_bad.* TO 'events_qa'@'%';"
+          php8.3 shared-host/update/test-migration.php

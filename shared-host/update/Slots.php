@@ -102,12 +102,17 @@ final class Slots {
   if($m['release']!==$id||$m['schema']!==$schema)self::fail('slot contract');
   $this->verifyFiles($slot.'/core',$m['files']);return ['path'=>$slot.'/core','sequence'=>$m['sequence'],'schema'=>$schema];
  }
+ private function migrationGuard():void{
+  $p=$this->root.'/migration-journal.json';if(file_exists($p)||is_link($p))self::fail('database recovery required');
+ }
  public function activeCore():string{
+  $this->migrationGuard();
   $s=$this->state();if(!in_array($s['phase'],['ready','staged'],true))self::fail('maintenance pending');
   $v=$this->verifySlot($s['current'],$s['schema']);if($v['sequence']!==$s['sequence'])self::fail('slot sequence');return $v['path'];
  }
  /** Caller holds the same exclusive runtime.lock used by every writer. */
  public function stage(string $zip):array{
+  $this->migrationGuard();
   $s=$this->state();if($s['phase']!=='ready')self::fail('pending update');
   if(!is_file($zip)||is_link($zip)||filesize($zip)>self::MAX_BYTES+1048576)self::fail('archive size');
   $z=new ZipArchive();if($z->open($zip,ZipArchive::RDONLY)!==true)self::fail('archive');
@@ -133,6 +138,7 @@ final class Slots {
  }
  /** Record the actual verified recovery artifact before any candidate is allowed to execute. */
  public function beginProbe(array $receipt):array{
+  $this->migrationGuard();
   $s=$this->state();if($s['phase']!=='staged')self::fail('not staged');$this->verifySlot($s['candidate'],$s['schema']);
   $name=$receipt['name']??'';$hash=self::digest($receipt['sha256']??null);
   if(!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$name)||($receipt['verified']??null)!==true)self::fail('recovery point');
@@ -141,9 +147,10 @@ final class Slots {
   $side=self::decode(self::read($path.'.json'));if($side!==$receipt)self::fail('recovery receipt');
   $s['recovery']=['name'=>$name,'sha256'=>$hash];$s['phase']='probing';$this->writeState($s);return $s;
  }
- public function probeCore():string{$s=$this->state();if($s['phase']!=='probing')self::fail('not probing');return $this->verifySlot($s['candidate'],$s['schema'])['path'];}
+ public function probeCore():string{$this->migrationGuard();$s=$this->state();if($s['phase']!=='probing')self::fail('not probing');return $this->verifySlot($s['candidate'],$s['schema'])['path'];}
  /** A separate request/process probes candidate; no writes permitted by probe contract. */
  public function completeProbe(callable $health):array{
+  $this->migrationGuard();
   $s=$this->state();if($s['phase']!=='probing')self::fail('not probing');
   $candidate=$this->verifySlot($s['candidate'],$s['schema']);
   if($health($candidate['path'])!==true)self::fail('health failed');
@@ -151,6 +158,7 @@ final class Slots {
  }
  /** Only code-only rollback. No database restoration or migration replay here. */
  public function rollback():array{
+  $this->migrationGuard();
   $s=$this->state();if($s['phase']==='recovery_required')self::fail('database recovery required');
   if(in_array($s['phase'],['staged','probing'],true)){
    $this->verifySlot($s['current'],$s['schema']);$s['candidate']=null;$s['phase']='ready';$this->writeState($s);return $s;
