@@ -31,7 +31,7 @@ q($p,"INSERT INTO roles VALUES(?,'installation-manager')",[id(2)]);
 foreach(['reservations.write','reservations.confirm','payments.manual','tickets.distribute'] as $perm)q($p,'INSERT INTO role_permissions VALUES(?,?)',[id(2),$perm]);q($p,'INSERT INTO user_roles VALUES(?,?)',[id(1),id(2)]);
 q($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',1,'QA historical','Events','{}',UTC_TIMESTAMP(6))",[id(31)]);
 q($p,"INSERT INTO active_brands VALUES('installation',?)",[id(31)]);
-for($n=10;$n<20;$n++){
+for($n=10;$n<21;$n++){
  q($p,"INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,capacity,status,registration_status,version) VALUES(?,'installation','QA payment','QA','Asia/Tehran',UTC_TIMESTAMP(6)+INTERVAL 1 DAY,UTC_TIMESTAMP(6)+INTERVAL 2 DAY,10,'scheduled','open',1)",[id($n)]);
  q($p,'INSERT INTO event_access VALUES(?,?)',[id(1),id($n)]);
  q($p,"INSERT INTO ticket_types VALUES(?,?,'QA type',?,NULL,1)",[id($n+100),id($n),$n===19?0:125000]);
@@ -95,12 +95,6 @@ check('coordinator persists unknown verification without finance',$coordinator->
 $gateway->timeout=false;check('coordinator reconciles verified response into actual ledger and ticket',$coordinator->refresh($i8)['state']==='credited'&&counts($r8)===[1,1]);
 check('coordinator verified retry remains exactly one credit',$coordinator->refresh($i8)['state']==='credited'&&counts($r8)===[1,1]);
 [$r7,$k7,$i7]=prep(16);bind($i7,'auth-16');
-$p->exec("ALTER TABLE tickets ADD CONSTRAINT qa_payment_fault CHECK(reservation_id<>'".$r7."')");
-try{reconcile($i7,proof($i7,'auth-16','receipt-16'));throw new RuntimeException('failure not triggered');}catch(PDOException){}
-check('actual ticket write failure rolls back ledger intent and observation',counts($r7)===[0,0]&&q($p,'SELECT state FROM payment_intents WHERE id=?',[$i7])->fetchColumn()==='pending'&&q($p,'SELECT COUNT(*) FROM payment_observations WHERE intent_id=?',[$i7])->fetchColumn()==0&&q($p,'SELECT status FROM reservations WHERE id=?',[$r7])->fetchColumn()==='held');
-// Remove QA-only failure constraint before archiving the trusted candidate schema.
-// MySQL and MariaDB use different DROP CHECK/CONSTRAINT syntax.
-$p->exec(str_contains(strtolower((string)$p->query('SELECT VERSION()')->fetchColumn()),'mariadb')?'ALTER TABLE tickets DROP CONSTRAINT qa_payment_fault':'ALTER TABLE tickets DROP CHECK qa_payment_fault');
 check('concurrent writer used the same durable ticket key',strlen($g->retrievePublicTicket($phone,$r6,$k6,$ring)['token'])===64);
 [$r9,$k9,$i9]=prep(18);check('ambiguous initiation fixture',$g->claimPaymentDispatch($i9));
 $wrong=proof($i7,'auth-16','receipt-16');$wrong['intent']=str_repeat('f',32);
@@ -149,5 +143,15 @@ $bad=$root.'/work/bad.zip';copy($plain,$bad);$z=new ZipArchive();$z->open($bad);
 $p3=target('sokna_payment_bad',$schema);
 reject(fn()=>$B::restoreEmpty($p3,$root.'/bad',$bad,$schema,$release),'payment evidence mismatch','semantic payment evidence tamper rejected after structural validation');
 check('failed semantic restore leaves empty database and media',(int)$p3->query('SELECT COUNT(*) FROM users')->fetchColumn()===0&&(int)$p3->query('SELECT COUNT(*) FROM payment_entries')->fetchColumn()===0&&count(scandir($root.'/bad'))===2);
+// Run the deliberate DDL fault only AFTER exact-schema snapshot/restore qualification.
+ // MySQL may rewrite CHECK literal charset introducers during ALTER even after the
+ // temporary check is removed. Never weaken the migration fingerprint for this fixture.
+ [$r7,$k7,$i7]=prep(20);bind($i7,'auth-20');
+$p->exec("ALTER TABLE tickets ADD CONSTRAINT qa_payment_fault CHECK(reservation_id<>'".$r7."')");
+try{reconcile($i7,proof($i7,'auth-20','receipt-20'));throw new RuntimeException('failure not triggered');}catch(PDOException){}
+check('actual ticket write failure rolls back ledger intent and observation',counts($r7)===[0,0]&&q($p,'SELECT state FROM payment_intents WHERE id=?',[$i7])->fetchColumn()==='pending'&&q($p,'SELECT COUNT(*) FROM payment_observations WHERE intent_id=?',[$i7])->fetchColumn()==0&&q($p,'SELECT status FROM reservations WHERE id=?',[$r7])->fetchColumn()==='held');
+// Remove the disposable failure constraint after exercising rollback.
+// MySQL and MariaDB use different DROP CHECK/CONSTRAINT syntax.
+$p->exec(str_contains(strtolower((string)$p->query('SELECT VERSION()')->fetchColumn()),'mariadb')?'ALTER TABLE tickets DROP CONSTRAINT qa_payment_fault':'ALTER TABLE tickets DROP CHECK qa_payment_fault');
 echo "PAYMENT_DB_QA_PASS; synthetic verification and independent recovery only\n";
 

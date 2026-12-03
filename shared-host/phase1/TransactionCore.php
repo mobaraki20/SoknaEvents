@@ -122,14 +122,24 @@ final class TransactionCore {
  /** A verified phone alone is not sufficient to retrieve another order.
   * Requires the original high-entropy request key and reservation ID. */
  public function publicReservation(string $phone,string $reservation,string $key):?array{
-  if(!preg_match('/^\+989[0-9]{9}$/D',$phone)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
   self::id($reservation);
+  return $this->readPublicReservation($phone,$reservation,$key);
+ }
+ /** Recover an ambiguous submission by the original random key and verified mobile.
+  * Never enumerate reservations by mobile alone. */
+ public function recoverPublicReservation(string $phone,string $key):?array{
+  return $this->readPublicReservation($phone,null,$key);
+ }
+ private function readPublicReservation(string $phone,?string $reservation,string $key):?array{
+  if(!preg_match('/^\+989[0-9]{9}$/D',$phone)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
   if($this->db->inTransaction())throw new RuntimeException('nested transaction');
   $this->db->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
   return $this->atomic(function()use($phone,$reservation,$key){
    $idem=$this->row("SELECT response_safe_json FROM idempotency_records WHERE scope='public-hold' AND actor_key=? AND idem_key=? AND status='completed'",[self::PUBLIC_AUDIT_ACTOR,$key]);if(!$idem)return null;
    $old=json_decode($idem['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
-   if(($old['reservation_id']??null)!==$reservation)return null;
+   $stored=$old['reservation_id']??null;
+   if(!is_string($stored)||($reservation!==null&&$stored!==$reservation))return null;
+   $reservation=self::id($stored);
    $r=$this->row("SELECT id,event_id,status,expires_at,quantity,phone_snapshot FROM reservations WHERE id=? AND source='web' AND created_by IS NULL",[$reservation]);
    if(!$r||!is_string($r['phone_snapshot'])||!hash_equals($r['phone_snapshot'],$phone))return null;
    $amount=(string)$this->q('SELECT COALESCE(SUM(line_total_irr),0) FROM reservation_items WHERE reservation_id=?',[$reservation])->fetchColumn();

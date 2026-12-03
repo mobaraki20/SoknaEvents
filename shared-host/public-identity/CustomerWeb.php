@@ -6,7 +6,7 @@ require_once __DIR__.'/CheckoutRequest.php';
 /** Dedicated HTTP boundary; must be called under the installed runtime lock.
  * Sender/hold/status are trusted server adapters. No production sender is bundled. */
 final class CustomerWeb {
- public function __construct(private OtpLab $otp,private string $origin,private string $prefix,private string $sessionDir,private \Closure $sender,private \Closure $quote,private \Closure $hold,private \Closure $status,private ?\Closure $ticket=null){
+ public function __construct(private OtpLab $otp,private string $origin,private string $prefix,private string $sessionDir,private \Closure $sender,private \Closure $quote,private \Closure $hold,private \Closure $status,private ?\Closure $ticket=null,private ?\Closure $recover=null){
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?$~D',$origin)||!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix)||realpath($sessionDir)!==$sessionDir||is_link($sessionDir)||!is_dir($sessionDir)||(fileperms($sessionDir)&0077)!==0||!is_writable($sessionDir))throw new RuntimeException('customer configuration');
  }
  private function json(int $code,array $v):never{
@@ -20,7 +20,7 @@ final class CustomerWeb {
    if(($_SERVER['HTTPS']??'')!=='on'||($_SERVER['HTTP_HOST']??'')!==substr($this->origin,8))$this->json(404,['error'=>'not_found']);
    $path=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);$method=$_SERVER['REQUEST_METHOD']??'';$base=$this->prefix.'/api/customer/';
    if(!is_string($path)||!str_starts_with($path,$base))$this->json(404,['error'=>'not_found']);$op=substr($path,strlen($base));
-   if(!in_array($op,['session','request','verify','logout','quote','hold','status','ticket'],true))$this->json(404,['error'=>'not_found']);
+   if(!in_array($op,['session','request','verify','logout','quote','hold','status','ticket','lookup'],true))$this->json(404,['error'=>'not_found']);
    if($op==='session'?$method!=='GET':$method!=='POST')$this->json(405,['error'=>'method']);
    if($method==='POST'&&($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->json(403,['error'=>'origin']);
    if(session_status()!==PHP_SESSION_NONE)throw new RuntimeException('customer session unavailable');
@@ -53,6 +53,12 @@ final class CustomerWeb {
     $this->json(200,($this->quote)($b));
    }
    if($op==='hold'){$r=CheckoutRequest::hold($id,$_SESSION,$b);$this->json(200,($this->hold)($r['phone'],$r['body']));}
+   if($op==='lookup'){
+    $phone=$id->purchasePhone($_SESSION);self::fields($b,['key']);
+    if(!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key']))throw new RuntimeException('invalid fields');
+    if($this->recover===null)$this->json(404,['error'=>'not_found']);
+    $r=($this->recover)($phone,$b['key']);$this->json($r===null?404:200,$r??['error'=>'not_found']);
+   }
    self::fields($b,['reservation','key']);$phone=$id->purchasePhone($_SESSION);
    if(!is_string($b['reservation'])||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$b['reservation'])||!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key']))throw new RuntimeException('invalid fields');
    if($op==='ticket'&&$this->ticket===null)$this->json(404,['error'=>'not_found']);

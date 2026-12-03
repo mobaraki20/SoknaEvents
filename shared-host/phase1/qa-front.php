@@ -17,7 +17,7 @@ try{
   $d=$root.'/'.($prefix===''?'root':'sub').'-customer';
   $otp=new \SoknaEvents\OtpLab\OtpLab(new \SoknaEvents\OtpLab\FileOtpStore($d.'/otp'),file_get_contents($d.'/key'));
   $sink=function($phone,$code)use($d){$old=umask(0077);try{file_put_contents($d.'/sink',json_encode(['phone'=>$phone,'code'=>$code],JSON_THROW_ON_ERROR));}finally{umask($old);}};
-  (new \SoknaEvents\OtpLab\CustomerWeb($otp,$cfg['origin'],$prefix,$d.'/sessions',$sink,fn($b)=>$core->quotePublic($b),fn($phone,$b)=>$core->holdPublic($phone,$b),fn($phone,$r,$key)=>$core->publicReservation($phone,$r,$key),fn($phone,$r,$key)=>$core->retrievePublicTicket($phone,$r,$key,$ring,$cfg['media'])))->serve();
+  (new \SoknaEvents\OtpLab\CustomerWeb($otp,$cfg['origin'],$prefix,$d.'/sessions',$sink,fn($b)=>$core->quotePublic($b),fn($phone,$b)=>$core->holdPublic($phone,$b),fn($phone,$r,$key)=>$core->publicReservation($phone,$r,$key),fn($phone,$r,$key)=>$core->retrievePublicTicket($phone,$r,$key,$ring,$cfg['media']),fn($phone,$key)=>$core->recoverPublicReservation($phone,$key)))->serve();
  }
  (new \SoknaEvents\SharedHost\PortableWeb($core,$ring,$cfg['origin'],$prefix,$cfg['session'],$cfg['media'],$cfg['dummy'],$cfg['rate'],null,null,null,true))->serve();
 }catch(Throwable){http_response_code(503);header('Content-Type: application/json');echo '{"error":"unavailable"}';}

@@ -25,6 +25,30 @@ for name,source in sources.items():
   data=data.replace("</head>",'<script defer src="brand-display.js"></script></head>')
   if name=="registration.html": data=data.replace('<script defer src="ticket-delivery.js">','<script defer src="visual-snapshot.js"></script><script defer src="ticket-delivery.js">')
   data=data.replace('<script defer src="sms-report.js"></script>','')
+ if name=="ticket-delivery.js":
+  # Reuse the qualified card renderer: owners receive JPG, staff keep PNG.
+  changes=[
+   ("fullImage=null;ownerAccess=null;","fullImage=null;ownerAccess=null;by('ticket-full').dataset.ready='false';"),
+   ("fullImage=blob;},'image/png');","{fullImage=blob;by('ticket-full').dataset.ready='true';}},ownerAccess!==null?'image/jpeg':'image/png',0.96);"),
+   ("a.download='sokna-ticket.png';","a.download=blob.type==='image/jpeg'?'sokna-ticket.jpg':'sokna-ticket.png';"),
+   ("new File([blob],'sokna-ticket.png',{type:'image/png'})","new File([blob],blob.type==='image/jpeg'?'sokna-ticket.jpg':'sokna-ticket.png',{type:blob.type})")
+  ]
+  for old,new in changes:
+   if data.count(old)!=1:raise RuntimeError("ticket renderer contract changed")
+   data=data.replace(old,new)
+ if name=="events-public.html":
+  data=data.replace('<script defer src="events-public.js">','<script defer src="qr-code.js"></script><script defer src="visual-snapshot.js"></script><script defer src="ticket-delivery.js"></script><script defer src="events-public.js">')
+  data=data.replace("نمای آزمایشگاهی کاتالوگ · ثبت‌نام عمومی و پرداخت آنلاین در این مرحله فعال نیست.","ثبت‌نام در صورت آماده بودن سرویس فعال می‌شود؛ پرداخت آنلاین در این نسخه فعال نیست.")
+  registration=sources["registration.html"].read_text()
+  ticket=re.search(r'<section id="ticket-card".*?</section>',registration,re.S)
+  if not ticket:raise RuntimeError("owner ticket card missing")
+  panel=Path(__file__).with_name("customer-panel.html").read_text()
+  data=data.replace('</main>',panel+ticket.group(0)+'</main>')
+ if name=="events-public.js":
+  data=data.replace("renderTariffs(c,e);","renderTariffs(c,e);window.SoknaCheckout?.select(e);")
+  data=data.replace("const current=++generation;","window.SoknaCheckout?.select(null);const current=++generation;")
+  data=data.replace("در این نسخه آزمایشی، خرید و رزرو فعال نیست.","ثبت رزرو به دسترسی سامانه ثبت‌نام بستگی دارد.")
+  data+="\n"+Path(__file__).with_name("customer-checkout.js").read_text()
  (root/name).write_text(data)
 shutil.copyfile(Path(__file__).with_name("qa-front.php"),root/"_qa.php")
 (root/".htaccess").write_text("""Options -Indexes -MultiViews

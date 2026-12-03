@@ -1,0 +1,36 @@
+// Appended by the existing UI assembler. No OTP, payment provider or credential in browser.
+window.SoknaCheckout=(()=>{
+ const by=id=>document.getElementById(id),hex=/^[a-f0-9]{32}$/,uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,money=/^(0|[1-9][0-9]{0,16}|100000000000000000)$/;
+ const panel=by('customer-panel');if(!panel)return {select:()=>{}};
+ let session=null,event=null,draft=null,booking=null,pending=false,working=false,epoch=0;
+ const digits=s=>s.replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c)%10));
+ const say=s=>{by('customer-note').textContent=s;};
+ const label=v=>{const n=BigInt(v);return (n/10n).toLocaleString('fa-IR')+' تومان'+(n%10n?' و '+(n%10n).toLocaleString('fa-IR')+' ریال':'');};
+ function validSession(s){return s&&typeof s.authenticated==='boolean'&&typeof s.pending==='boolean'&&typeof s.csrf==='string'&&/^[a-f0-9]{64}$/.test(s.csrf);}
+ async function request(op,body){
+  const options={cache:'no-store',credentials:'same-origin'};
+  if(body!==undefined){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf};options.body=JSON.stringify(body);}
+  const r=await fetch('api/customer/'+op,options);let data;try{data=await r.json();}catch{throw Error('response');}
+  if(!r.ok){const e=Error('request');e.status=r.status;throw e;}return data;
+ }
+ function controls(){for(const el of panel.querySelectorAll('button,input,select'))if(el.id!=='customer-key')el.disabled=working;by('customer-quote').hidden=!session?.authenticated||!event||pending;by('customer-consent').hidden=!session?.authenticated||!draft;by('customer-confirm').textContent=pending?'تلاش مجدد با همان درخواست':'تأیید مبلغ و ثبت رزرو';}
+ function render(){panel.hidden=!session;by('customer-login').hidden=!!session?.authenticated;by('customer-verify').hidden=!session?.pending||!!session?.authenticated;by('customer-private').hidden=!session?.authenticated;by('customer-mobile-mask').textContent=session?.mobile_mask||'';controls();}
+ function clearBooking(){booking=null;by('customer-result').hidden=true;by('customer-ticket').hidden=true;window.SoknaDelivery.clear();}
+ function clearPrivate(){epoch++;draft=null;pending=false;clearBooking();for(const id of ['customer-mobile','customer-code','customer-first','customer-last','customer-discount','customer-key','customer-lookup-key'])by(id).value='';by('customer-price').textContent='';}
+ function select(e){event=e?.registration_state==='open'&&Array.isArray(e.types)&&e.types.length?e:null;if(!pending){draft=null;by('customer-key').value='';}const t=by('customer-type');t.replaceChildren();if(event){by('customer-event').textContent=event.title;for(const row of event.types){const o=document.createElement('option');o.value=row.id;o.textContent=row.name+' — '+label(row.price_irr);t.append(o);}}controls();}
+ function setSession(s){if(!validSession(s))throw Error('session');session=s;render();}
+ async function run(fn){if(working)return;working=true;controls();say('در حال بررسی…');try{await fn();}catch(e){if(e.status===401){clearPrivate();try{setSession(await request('session'));}catch{session=null;render();}say('لطفاً دوباره وارد شوید.');}else if(e.status===404)say('رزرو یا بلیت با این اطلاعات در دسترس نیست.');else if(e.status===409)say('شرایط رزرو تغییر کرده است. مبلغ و ظرفیت را دوباره بررسی کنید.');else say(pending?'نتیجه ثبت نامشخص است. کد پیگیری را نگه دارید و همان درخواست را دوباره بررسی کنید.':'درخواست انجام نشد. دوباره تلاش کنید.');}finally{working=false;controls();}}
+ function form(id,fn){by(id).addEventListener('submit',e=>{e.preventDefault();run(fn);});}
+ form('customer-login',async()=>{const r=await request('request',{mobile:digits(by('customer-mobile').value.trim())});if(r.pending!==true)throw Error('otp');setSession(await request('session'));say('کد ورود را وارد کنید.');});
+ form('customer-verify',async()=>{setSession(await request('verify',{code:digits(by('customer-code').value)}));by('customer-code').value='';say('ورود انجام شد.');});
+ by('customer-logout').onclick=()=>run(async()=>{setSession(await request('logout',{}));clearPrivate();render();say('خارج شدید.');});
+ by('customer-quote').addEventListener('input',()=>{if(!pending&&draft){draft=null;by('customer-key').value='';by('customer-price').textContent='';controls();}});
+ form('customer-quote',async()=>{if(!event||pending)return;const chosen=event;const selection={event:chosen.id,type:by('customer-type').value,quantity:Number(by('customer-quantity').value),code:by('customer-discount').value.trim()||null};const first=by('customer-first').value.trim(),last=by('customer-last').value.trim();const q=await request('quote',selection);if(event!==chosen||!money.test(q.amount_irr)||!money.test(q.gross_irr)||!money.test(q.discount_irr)||!Number.isSafeInteger(q.event_version)||q.event_version<1||q.quantity!==selection.quantity||BigInt(q.gross_irr)-BigInt(q.discount_irr)!==BigInt(q.amount_irr))throw Error('quote');const key=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');draft={...selection,first,last,key,event_version:q.event_version,expected_amount_irr:q.amount_irr};by('customer-key').value=key;by('customer-price').textContent='قیمت پایه: '+label(q.gross_irr)+' · تخفیف: '+label(q.discount_irr)+' · مبلغ نهایی: '+label(q.amount_irr);say('مبلغ را بررسی کنید؛ ظرفیت تا ثبت رزرو تضمین نشده است.');});
+ function showBooking(r,key){if(!r||!uuid.test(r.reservation_id)||!uuid.test(r.event_id)||!money.test(r.amount_irr)||!['held','confirmed','expired','cancelled'].includes(r.status))throw Error('booking');clearBooking();booking={reservation:r.reservation_id,event:r.event_id,key,status:r.status};const states={held:'رزرو ثبت شده و در انتظار تأیید است؛ پرداخت آنلاین فعال نیست.',confirmed:'رزرو تأیید شده است.',expired:'مهلت رزرو پایان یافته است.',cancelled:'رزرو لغو شده است.'};by('customer-booking').textContent=states[r.status]+' مبلغ: '+label(r.amount_irr);by('customer-result').hidden=false;by('customer-ticket').hidden=r.status!=='confirmed';by('customer-lookup-key').value=key;}
+ by('customer-confirm').onclick=()=>run(async()=>{if(!draft)return;pending=true;controls();let r;try{r=await request('hold',draft);}catch(e){if(e.status===400||e.status===409){pending=false;draft=null;}throw e;}if(!uuid.test(r.reservation_id))throw Error('hold');const key=draft.key;const status=await request('lookup',{key});showBooking(status,key);pending=false;draft=null;say('وضعیت رزرو به‌روزرسانی شد. کد پیگیری را نگه دارید.');});
+ form('customer-lookup',async()=>{const key=by('customer-lookup-key').value.trim();if(!hex.test(key)){say('کد پیگیری معتبر نیست.');return;}const r=await request('lookup',{key});showBooking(r,key);if(draft?.key===key){draft=null;pending=false;}say('وضعیت رزرو دریافت شد.');});
+ by('customer-ticket').onclick=()=>run(async()=>{if(!booking||booking.status!=='confirmed')return;const b=booking,stamp=epoch;await SoknaDelivery.openOwner({event:b.event,reservation:b.reservation,fetchMaterial:()=>request('ticket',{reservation:b.reservation,key:b.key}),isCurrent:()=>!!session?.authenticated&&booking===b&&epoch===stamp,onError:()=>say('بلیت در دسترس نیست. وضعیت رزرو را بررسی کنید.')});});
+ SoknaDelivery.init();window.addEventListener('pagehide',clearPrivate);
+ request('session').then(setSession).catch(()=>{session=null;render();});
+ return {select};
+})();
