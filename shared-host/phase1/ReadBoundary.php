@@ -62,20 +62,21 @@ trait ReadBoundary {
   * Each attempt commits before expensive password verification. Lock keys in sorted order. */
  public function loginSlot(string $username,string $remote,string $secret):bool{
   if(strlen($username)>128||strlen($secret)<32||filter_var($remote,FILTER_VALIDATE_IP)===false)throw new RuntimeException('invalid credentials');
-  $keys=[hash_hmac('sha256','account:'.strtolower($username),$secret)=>5,hash_hmac('sha256','ip:'.$remote,$secret)=>30];ksort($keys);
-  return $this->atomic(function()use($keys){
+  // Always acquire the IP row before the username row. Exhausted IPs cannot
+  // create unlimited new account counters by submitting random usernames.
+  $ip=hash_hmac('sha256','ip:'.bin2hex(inet_pton($remote)),$secret);
+  $account=hash_hmac('sha256','account:'.strtolower($username),$secret);
+  return $this->atomic(function()use($ip,$account){
    $now=$this->moment();$cut=(new DateTimeImmutable($now,new DateTimeZone('UTC')))->modify('-5 minutes')->format('Y-m-d H:i:s.u');
-   // Bound stale counter retention without touching current-window attempts.
    if(random_int(1,32)===1)$this->q('DELETE FROM login_windows WHERE opened_at<? ORDER BY opened_at LIMIT 100',[(new DateTimeImmutable($now,new DateTimeZone('UTC')))->modify('-1 day')->format('Y-m-d H:i:s.u')]);
-   $allowed=true;
-   foreach($keys as $key=>$limit){
+   foreach([[$ip,30],[$account,5]] as [$key,$limit]){
     $this->q('INSERT INTO login_windows(rate_key,opened_at,attempts) VALUES(?,?,0) ON DUPLICATE KEY UPDATE rate_key=rate_key',[$key,$now]);
     $r=$this->row('SELECT * FROM login_windows WHERE rate_key=? FOR UPDATE',[$key]);
     if($r['opened_at']<=$cut)$this->q('UPDATE login_windows SET opened_at=?,attempts=1 WHERE rate_key=?',[$now,$key]);
-    elseif((int)$r['attempts']>=$limit)$allowed=false;
+    elseif((int)$r['attempts']>=$limit)return false;
     else $this->q('UPDATE login_windows SET attempts=attempts+1 WHERE rate_key=?',[$key]);
    }
-   return $allowed;
+   return true;
   });
  }
 }

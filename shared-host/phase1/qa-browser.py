@@ -90,7 +90,9 @@ with sync_playwright() as p:
     api(viewer,"/events-test","ticket/retrieve",{"event":event,"reservation":h["reservation_id"]},v,expected=403)
     vp=viewer.new_page();vp.goto(origin+"/events-test/reports.html")
     expect(vp.locator("#report")).to_be_visible(timeout=15000)
-    expect(vp.locator("#finance-panel")).to_be_hidden()
+    expect(vp.locator("#finance")).to_be_empty()
+    expect(vp.locator("#finance-note")).to_have_text("مشاهده مبالغ نیازمند مجوز مالی گزارش است.")
+    check("viewer browser financial values absent",True)
     with vp.expect_download() as csv:
         vp.locator("#report-csv").click()
     data=Path(csv.value.path()).read_text(encoding="utf-8-sig")
@@ -103,6 +105,11 @@ with sync_playwright() as p:
         api(bad,"/events-test","login",{"username":"qa-nonexistent","password":"wrong"},s["csrf"],expected=401 if i<5 else 429)
         bad.close()
     check("login account throttle survives new browser sessions",True)
-    check("root and subfolder unresolved operation names differ",page.evaluate("""() => location.pathname.replace(/[^/]+$/, '') + 'events-staff-unresolved'""")=="/events-test/events-staff-unresolved")
+    # Set an actual pending marker in the subdirectory, not in the root.
+    page.evaluate("sessionStorage.setItem('/events-test/events-staff-unresolved','1')")
+    page.reload()
+    expect(page.locator("#event option[value='"+event+"']")).to_have_count(1,timeout=15000)
+    check("root and subfolder unresolved operation keys separated",page.evaluate("sessionStorage.getItem('/events-test/events-staff-unresolved')==='1' && sessionStorage.getItem('/events-staff-unresolved')===null"))
+    page.evaluate("sessionStorage.removeItem('/events-test/events-staff-unresolved')")
     browser.close()
 print("SHARED_HOST_WEB_QA_PASS; NOT INSTALLABLE")
