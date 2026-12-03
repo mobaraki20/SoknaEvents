@@ -1,4 +1,4 @@
-import json,os,subprocess
+import json,os,subprocess,zipfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 temp=Path(os.environ["RUNNER_TEMP"]);cfg=json.loads((temp/"install-browser.json").read_text())
@@ -26,6 +26,15 @@ with sync_playwright() as p:
  control("status","0"*64,status=403);control("status",foreign=True,status=400)
  check("independent maintenance rejects wrong key and foreign Origin",True)
  check("status available with no ordinary session",act("status")["current"]=="baseline")
+ # Rebuild a copy with a changed UI entry but original signature/manifest.
+ bad=temp/"tampered-update.zip"
+ with zipfile.ZipFile(pkg) as src,zipfile.ZipFile(bad,"w") as dst:
+  for info in src.infolist():
+   data=src.read(info.filename)
+   if info.filename=="ui/events.js":data=bytes([data[0]^1])+data[1:]
+   dst.writestr(info,data)
+ control("stage",file=bad,status=400)
+ check("signed bundle with tampered UI bytes rejected without staging",act("status")["current"]=="baseline" and act("status")["phase"]=="ready")
  check("signed update staged via actual browser",act("stage",pkg)["phase"]=="staged")
  check("normal installed API remains available while staged",ctx.request.get(origin+"/api/session").status==200)
  check("staging leaves old UI active","QA-UI-TWO" not in ctx.request.get(origin+"/events.html").text())
@@ -49,4 +58,7 @@ with sync_playwright() as p:
  check("normal API resumes exact original core",ctx.request.get(origin+"/api/session").status==200 and "qa_update_marker" not in ctx.request.get(origin+"/api/session").json())
  control("stage",file=pkg,status=400)
  check("replayed signed ZIP rejected after rollback",True)
+ subprocess.run(["sudo","-u","www-data","mv",root+"/control",root+"/control-qa-held"],check=True)
+ try:check("missing fixed control fails closed rather than loading baseline",ctx.request.get(origin+"/api/session").status==503)
+ finally:subprocess.run(["sudo","-u","www-data","mv",root+"/control-qa-held",root+"/control"],check=True)
  browser.close()

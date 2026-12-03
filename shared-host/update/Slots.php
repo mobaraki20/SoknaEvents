@@ -5,8 +5,8 @@ use RuntimeException;use Throwable;use ZipArchive;
 /**
  * Fixed control plane, independent of application and its DB login.
  * DEV26 principle: never overwrite code executing a request. Only named,
- * verified slots are selectable. This stage accepts CODE-ONLY releases.
- * Schema migration packages are explicitly rejected.
+ * verified slots are selectable. Signed releases may bundle core, UI and engine;
+ * bounded additive migration requires the separate durable journal.
  */
 final class Slots {
  public const FORMAT='sokna-events-code-update-v1';

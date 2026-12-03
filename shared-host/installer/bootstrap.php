@@ -25,7 +25,11 @@ function sokna_load(string $root,?string $core=null):\SoknaEvents\Install\Instal
  return new \SoknaEvents\Install\Installer($root);
 }
 
+function sokna_has_control(string $root):bool{
+ foreach(['control','release-state.json','baseline-components.json','release-trust.pub','releases','engine','rescue'] as $name){$p=$root.'/'.$name;if(file_exists($p)||is_link($p))return true;}
+ return false;
+}
 function sokna_core(string $root):string{
- if(!is_dir($root.'/control'))return $root.'/core'; // legacy QA package without updater
+ if(!sokna_has_control($root))return $root.'/core'; // legacy QA package without updater
  require_once $root.'/control/Slots.php';return (new \SoknaEvents\Update\Slots($root))->activeCore();
 }
