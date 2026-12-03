@@ -1,0 +1,178 @@
+name: Events isolated first-use database provisioning
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+    paths:
+      - '.github/workflows/events-private-first-use-v0466.yml'
+      - 'qa/private-first-use-v0466/**'
+permissions:
+  contents: read
+jobs:
+  first-use:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_stage_firstuse_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa -d sokna_events_stage_firstuse_ci" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install isolated PHP prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-pgsql php8.3-gd
+      - name: Exact first-use source and isolated synthetic database
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_stage_firstuse_ci
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d /tmp/sokna-firstuse-ci.XXXXXX)"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/"{src,public,migrations,deployment/staging,deployment/web-package,qa/web-package} "$RUNNER_TEMP/first-use-evidence"
+          test "$(sha256sum 'qa/target-v0418/ticket/migrations/001_schema.sql' | cut -d' ' -f1)" = '38369aa687cb4fa78d07a9d43faa2be21ebd9de15993c8010ae452a90b110d68' || { echo 'source integrity mismatch: migrations/001_schema.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/001_schema.sql' "$work/migrations/001_schema.sql"
+          test "$(sha256sum 'qa/target-v0418/ticket/migrations/002_relational_guards.sql' | cut -d' ' -f1)" = '546a40333d194ca431f8bfa6172410926895343ecfca3718e59151c7d1a6faab' || { echo 'source integrity mismatch: migrations/002_relational_guards.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/002_relational_guards.sql' "$work/migrations/002_relational_guards.sql"
+          test "$(sha256sum 'qa/target-v0418/ticket/migrations/003_core_commands.sql' | cut -d' ' -f1)" = '374d1928244488aed3b765aea0504785d98b75cf0169e4bb550f175dea157d2b' || { echo 'source integrity mismatch: migrations/003_core_commands.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/003_core_commands.sql' "$work/migrations/003_core_commands.sql"
+          test "$(sha256sum 'qa/target-v0418/ticket/migrations/004_reservation_lifecycle.sql' | cut -d' ' -f1)" = 'f3a18bf0e3ef7cddf3274c098f1c30105cd32db429564034941fcf9e7950deb5' || { echo 'source integrity mismatch: migrations/004_reservation_lifecycle.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/004_reservation_lifecycle.sql' "$work/migrations/004_reservation_lifecycle.sql"
+          test "$(sha256sum 'qa/target-v0418/ticket/migrations/005_runtime_boundary.sql' | cut -d' ' -f1)" = '6fcd1356a37e08e438486b7fca89d430a0a9ae78a00376d412291cab9bd9ccb9' || { echo 'source integrity mismatch: migrations/005_runtime_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/005_runtime_boundary.sql' "$work/migrations/005_runtime_boundary.sql"
+          test "$(sha256sum 'qa/target-v0418/ticket/migrations/006_qr_boundary.sql' | cut -d' ' -f1)" = '455745a452511feb51a0f7b962bfc90b4591a06d983d6812aa7f0d1b941ae544' || { echo 'source integrity mismatch: migrations/006_qr_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/006_qr_boundary.sql' "$work/migrations/006_qr_boundary.sql"
+          test "$(sha256sum 'qa/target-v0418/ticket/migrations/007_staff_read_boundary.sql' | cut -d' ' -f1)" = '0275ce54ab92b92cff036f030528b1c6ec56642a51365452d65f9ba0d61954f3' || { echo 'source integrity mismatch: migrations/007_staff_read_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/007_staff_read_boundary.sql' "$work/migrations/007_staff_read_boundary.sql"
+          test "$(sha256sum 'qa/target-v0418/ticket/migrations/008_registration_read_boundary.sql' | cut -d' ' -f1)" = '934dd28eca6adedb6150b43eba75add8270aae4f5e9bae088bc437a6688f335a' || { echo 'source integrity mismatch: migrations/008_registration_read_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/008_registration_read_boundary.sql' "$work/migrations/008_registration_read_boundary.sql"
+          test "$(sha256sum 'qa/target-v0418/ticket/migrations/009_ticket_delivery_boundary.sql' | cut -d' ' -f1)" = '3fe1b5daaf48754c9f4949de26af0323d7975bc7a8bac6ba77ab4f7cde74ee21' || { echo 'source integrity mismatch: migrations/009_ticket_delivery_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/009_ticket_delivery_boundary.sql' "$work/migrations/009_ticket_delivery_boundary.sql"
+          test "$(sha256sum 'qa/event-management-v0423/010_event_management_boundary.sql' | cut -d' ' -f1)" = '69909cd06b6c56823002dd02ef7405802135d1093e533e2ea589dd0b68e8c6e8' || { echo 'source integrity mismatch: migrations/010_event_management_boundary.sql'; exit 1; }
+          cp 'qa/event-management-v0423/010_event_management_boundary.sql' "$work/migrations/010_event_management_boundary.sql"
+          test "$(sha256sum 'qa/event-media-v0424/011_event_media_boundary.sql' | cut -d' ' -f1)" = 'c556bfd9ddcca37c3dbb44ef57a18f6f937ed8bd71398af79b34d15bcbc7da56' || { echo 'source integrity mismatch: migrations/011_event_media_boundary.sql'; exit 1; }
+          cp 'qa/event-media-v0424/011_event_media_boundary.sql' "$work/migrations/011_event_media_boundary.sql"
+          test "$(sha256sum 'qa/event-report-v0425/012_event_report_boundary.sql' | cut -d' ' -f1)" = '7e6a2576e3192d20dcc29c7a0b2706270f0c2d254c72cdf1428cd8e2af20976e' || { echo 'source integrity mismatch: migrations/012_event_report_boundary.sql'; exit 1; }
+          cp 'qa/event-report-v0425/012_event_report_boundary.sql' "$work/migrations/012_event_report_boundary.sql"
+          test "$(sha256sum 'qa/reservation-adjustment-v0426/013_reservation_adjustment_boundary.sql' | cut -d' ' -f1)" = '486092a4031ae3b719224679fa205671156fbd7ec0edd2243d2c9c8903afcf61' || { echo 'source integrity mismatch: migrations/013_reservation_adjustment_boundary.sql'; exit 1; }
+          cp 'qa/reservation-adjustment-v0426/013_reservation_adjustment_boundary.sql' "$work/migrations/013_reservation_adjustment_boundary.sql"
+          test "$(sha256sum 'qa/event-cancellation-v0428/014_event_cancellation_boundary.sql' | cut -d' ' -f1)" = '4f13d5153119b22226a373e5a3dee47bebde3f1fb4e7dae062f59150a68ddaeb' || { echo 'source integrity mismatch: migrations/014_event_cancellation_boundary.sql'; exit 1; }
+          cp 'qa/event-cancellation-v0428/014_event_cancellation_boundary.sql' "$work/migrations/014_event_cancellation_boundary.sql"
+          test "$(sha256sum 'qa/guest-v0430/015_complimentary_registration.sql' | cut -d' ' -f1)" = '4529941fe356d53cf48523277ee75dc11d73c1395958aa275ce6af3620ded9ce' || { echo 'source integrity mismatch: migrations/015_complimentary_registration.sql'; exit 1; }
+          cp 'qa/guest-v0430/015_complimentary_registration.sql' "$work/migrations/015_complimentary_registration.sql"
+          test "$(sha256sum 'qa/manual-discount-v0431/016_manual_discount.sql' | cut -d' ' -f1)" = '191f544747803a3fd628977b4c744cff3e1700ed117a431647b981e540e7c603' || { echo 'source integrity mismatch: migrations/016_manual_discount.sql'; exit 1; }
+          cp 'qa/manual-discount-v0431/016_manual_discount.sql' "$work/migrations/016_manual_discount.sql"
+          test "$(sha256sum 'qa/automatic-offers-v0432/017_automatic_offers.sql' | cut -d' ' -f1)" = '54b1e94b31977a2d60f498e8ddec11879476f643be4af1a803679be4a673818d' || { echo 'source integrity mismatch: migrations/017_automatic_offers.sql'; exit 1; }
+          cp 'qa/automatic-offers-v0432/017_automatic_offers.sql' "$work/migrations/017_automatic_offers.sql"
+          test "$(sha256sum 'qa/discount-codes-v0433/018_discount_codes.sql' | cut -d' ' -f1)" = '49621138ed43d60f916f098436177b7afa4760f66d9258eb6d56c1e6f2809290' || { echo 'source integrity mismatch: migrations/018_discount_codes.sql'; exit 1; }
+          cp 'qa/discount-codes-v0433/018_discount_codes.sql' "$work/migrations/018_discount_codes.sql"
+          test "$(sha256sum 'qa/sms-report-v0439/019_ticket_sms_history.sql' | cut -d' ' -f1)" = '8f8138602e2734484dd47d62e2049059e38872b24a450f20ea794aec111f5813' || { echo 'source integrity mismatch: migrations/019_ticket_sms_history.sql'; exit 1; }
+          cp 'qa/sms-report-v0439/019_ticket_sms_history.sql' "$work/migrations/019_ticket_sms_history.sql"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/brand-icon.png' | cut -d' ' -f1)" = '5f8e99b8d9b7d079411704a4325585889d279281b3871ff8a0d0e70247195160' || { echo 'source integrity mismatch: public/brand-icon.png'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/brand-icon.png' "$work/public/brand-icon.png"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/camera.js' | cut -d' ' -f1)" = '90cc346816378399f10bf6c2d41ac32745d7cf8c77df855e5902b70d201cef94' || { echo 'source integrity mismatch: public/camera.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/camera.js' "$work/public/camera.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/components.css' | cut -d' ' -f1)" = '7ca36729f8bd7a2055e3f42b0c9398694b235af27c543b2f4c1ca991def5a6c8' || { echo 'source integrity mismatch: public/components.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/components.css' "$work/public/components.css"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events-public.html' | cut -d' ' -f1)" = '7c5e8443048241479641a42e8b4722758b86cf00ccdc953e4a217f399310ff86' || { echo 'source integrity mismatch: public/events-public.html'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events-public.html' "$work/public/events-public.html"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events-public.js' | cut -d' ' -f1)" = '3465bbac46f8a3462db6668f2de3d0ebeeb82475d12cb48a0871af22da7b1659' || { echo 'source integrity mismatch: public/events-public.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events-public.js' "$work/public/events-public.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events.css' | cut -d' ' -f1)" = 'ad4053687eac489fa3fdf58eaaab2570cd147b270043e4770dff365962f119f9' || { echo 'source integrity mismatch: public/events.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events.css' "$work/public/events.css"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events.html' | cut -d' ' -f1)" = '0941526c521c03ec42e01b14f7493541a08651b29cebfbb675c72fbb460fae12' || { echo 'source integrity mismatch: public/events.html'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events.html' "$work/public/events.html"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events.js' | cut -d' ' -f1)" = '55aecc68c202aacb51d67fe925f5797f9ceb35fc5a6e13a500e6e50e2340f54b' || { echo 'source integrity mismatch: public/events.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events.js' "$work/public/events.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/qr-code.js' | cut -d' ' -f1)" = 'ad6130f5c56b8519af91d16a7b48aeaa382de79f450e81864fc2fe4ed71feeb1' || { echo 'source integrity mismatch: public/qr-code.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/qr-code.js' "$work/public/qr-code.js"
+          test "$(sha256sum 'qa/private-stage-v0465/public/registration.css' | cut -d' ' -f1)" = 'c8c8db9b1cd69e49367d167f5a3af93e7cd0bac109bdd4c961ee823485d091f9' || { echo 'source integrity mismatch: public/registration.css'; exit 1; }
+          cp 'qa/private-stage-v0465/public/registration.css' "$work/public/registration.css"
+          test "$(sha256sum 'qa/private-stage-v0465/public/registration.html' | cut -d' ' -f1)" = '1ab0e09e4fcac1c140788e30b3a662917bd796a511d87d0daa17c56676ae898c' || { echo 'source integrity mismatch: public/registration.html'; exit 1; }
+          cp 'qa/private-stage-v0465/public/registration.html' "$work/public/registration.html"
+          test "$(sha256sum 'qa/private-stage-v0465/public/registration.js' | cut -d' ' -f1)" = 'daabbc3bcc6b3c41937b9ab00f134fb9af49bd6dc8086eda2c498cf61d4aae3d' || { echo 'source integrity mismatch: public/registration.js'; exit 1; }
+          cp 'qa/private-stage-v0465/public/registration.js' "$work/public/registration.js"
+          test "$(sha256sum 'qa/private-stage-v0465/public/reports.css' | cut -d' ' -f1)" = 'e605e05be192c3ed9875683a01f76ec5ac75911d3a1cd1b45893606101dd23de' || { echo 'source integrity mismatch: public/reports.css'; exit 1; }
+          cp 'qa/private-stage-v0465/public/reports.css' "$work/public/reports.css"
+          test "$(sha256sum 'qa/private-stage-v0465/public/reports.html' | cut -d' ' -f1)" = '5eade9cbed59a9e2d5fe82e31d498c76a128c8a7cf64687c4567e24b43f67651' || { echo 'source integrity mismatch: public/reports.html'; exit 1; }
+          cp 'qa/private-stage-v0465/public/reports.html' "$work/public/reports.html"
+          test "$(sha256sum 'qa/private-stage-v0465/public/reports.js' | cut -d' ' -f1)" = 'd7594e9b6cb528f9964a8aed3145b9a38df8b142948b6b6a5732a9c0fcafe317' || { echo 'source integrity mismatch: public/reports.js'; exit 1; }
+          cp 'qa/private-stage-v0465/public/reports.js' "$work/public/reports.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/sms-report.js' | cut -d' ' -f1)" = '0cda520f3ba41c1c3a399956ee64d92687312708f236f53683f70f6e4fc32fd6' || { echo 'source integrity mismatch: public/sms-report.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/sms-report.js' "$work/public/sms-report.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/staff.css' | cut -d' ' -f1)" = 'e154ec214e0770b47f15f7878a87b98bc31b08b6f630e62b8864ec59ea7520be' || { echo 'source integrity mismatch: public/staff.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/staff.css' "$work/public/staff.css"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/staff.html' | cut -d' ' -f1)" = 'b3790629c8a9b7e60dbb6b5af41301f75b47f1b1038422357974b7820476e296' || { echo 'source integrity mismatch: public/staff.html'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/staff.html' "$work/public/staff.html"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/staff.js' | cut -d' ' -f1)" = '339eb449a8bcbc969448602a5e07269cfd02c4e842e2d35298e98777fb0856a7' || { echo 'source integrity mismatch: public/staff.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/staff.js' "$work/public/staff.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/ticket-delivery.js' | cut -d' ' -f1)" = 'd860e6a5a5fd1090cb0517b2e395673a043b803607604007361fe1a05d35ef23' || { echo 'source integrity mismatch: public/ticket-delivery.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/ticket-delivery.js' "$work/public/ticket-delivery.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/tokens.css' | cut -d' ' -f1)" = '541a6d6ea7f8293ea9eedd5e0278ebf458de7c62d14808fea5911c35381c2998' || { echo 'source integrity mismatch: public/tokens.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/tokens.css' "$work/public/tokens.css"
+          test "$(sha256sum 'qa/public-account-lab-v0441/AccountLab.php' | cut -d' ' -f1)" = '01ad910be9cde0d8a262a1928c46bbdd3e59b3dcc9c048d0e376ba481a5f9b92' || { echo 'source integrity mismatch: src/AccountLab.php'; exit 1; }
+          cp 'qa/public-account-lab-v0441/AccountLab.php' "$work/src/AccountLab.php"
+          test "$(sha256sum 'qa/owner-material-v0456/src/AudienceWeb.php' | cut -d' ' -f1)" = '4321d5d919add6f7c4a7c8895b6eab57054b108ac152bb3860eb06a840114940' || { echo 'source integrity mismatch: src/AudienceWeb.php'; exit 1; }
+          cp 'qa/owner-material-v0456/src/AudienceWeb.php' "$work/src/AudienceWeb.php"
+          test "$(sha256sum 'qa/owner-material-v0456/src/Bootstrap.php' | cut -d' ' -f1)" = 'a52a9d969bf2d1d49bc09653f718f4843b5afab7b469b86a7afaa198b33e8f18' || { echo 'source integrity mismatch: src/Bootstrap.php'; exit 1; }
+          cp 'qa/owner-material-v0456/src/Bootstrap.php' "$work/src/Bootstrap.php"
+          test "$(sha256sum 'qa/cumulative-v046/CatalogLab.php' | cut -d' ' -f1)" = '952047e07e0224fe8d89f7745635d2ac26cca7df824b795bdd1b55ab2fe8f9b0' || { echo 'source integrity mismatch: src/CatalogLab.php'; exit 1; }
+          cp 'qa/cumulative-v046/CatalogLab.php' "$work/src/CatalogLab.php"
+          test "$(sha256sum 'qa/account-continuity-draft-v0444/ContinuityLab.php' | cut -d' ' -f1)" = '3af66a899a3cd2e58894042fed6ba1475b2443cf49fa86cf962e9ba0f532cf2a' || { echo 'source integrity mismatch: src/ContinuityLab.php'; exit 1; }
+          cp 'qa/account-continuity-draft-v0444/ContinuityLab.php' "$work/src/ContinuityLab.php"
+          test "$(sha256sum 'qa/discount-codes-v0433/EventManagement.php' | cut -d' ' -f1)" = 'c5c84c18a1af1d1e22ecf7cd54e9671e9eb28a488987a25184675b0bb6bf46e3' || { echo 'source integrity mismatch: src/EventManagement.php'; exit 1; }
+          cp 'qa/discount-codes-v0433/EventManagement.php' "$work/src/EventManagement.php"
+          test "$(sha256sum 'qa/event-media-v0424/EventMedia.php' | cut -d' ' -f1)" = 'a448a70f9c613637ec66bbf62d8aa54868abc019de4f17aa624249b75d36a930' || { echo 'source integrity mismatch: src/EventMedia.php'; exit 1; }
+          cp 'qa/event-media-v0424/EventMedia.php' "$work/src/EventMedia.php"
+          test "$(sha256sum 'qa/event-report-v0425/EventReport.php' | cut -d' ' -f1)" = '4296b8db5afe4d126190f18f6d8a159e9c2f0baa4dfd27a6d6e08d45127ce9f3' || { echo 'source integrity mismatch: src/EventReport.php'; exit 1; }
+          cp 'qa/event-report-v0425/EventReport.php' "$work/src/EventReport.php"
+          test "$(sha256sum 'qa/my-tickets-lab-v0442/MyTicketsLab.php' | cut -d' ' -f1)" = '5668978dd725eb9c962ca661e230abfc3ebcd5e624b31d14bdb1675ca0d3b38c' || { echo 'source integrity mismatch: src/MyTicketsLab.php'; exit 1; }
+          cp 'qa/my-tickets-lab-v0442/MyTicketsLab.php' "$work/src/MyTicketsLab.php"
+          test "$(sha256sum 'qa/public-otp-lab-v0440/OtpLab.php' | cut -d' ' -f1)" = 'c0ffb8be1871e223171828d123e10ed5aa841b8448d8304875d56501a1f4db53' || { echo 'source integrity mismatch: src/OtpLab.php'; exit 1; }
+          cp 'qa/public-otp-lab-v0440/OtpLab.php' "$work/src/OtpLab.php"
+          test "$(sha256sum 'qa/owner-ticket-detail-v0444/OwnerTicketDetailLab.php' | cut -d' ' -f1)" = '0de7174a91bfc4c3d157f8c6c69462de88f9ebdef0107d3cdf0b5e2debb5ad4a' || { echo 'source integrity mismatch: src/OwnerTicketDetailLab.php'; exit 1; }
+          cp 'qa/owner-ticket-detail-v0444/OwnerTicketDetailLab.php' "$work/src/OwnerTicketDetailLab.php"
+          test "$(sha256sum 'qa/owner-ticket-material-v0444/OwnerTicketMaterialLab.php' | cut -d' ' -f1)" = 'a0629fca5d9ed7825f82b9bc9aab407f785dc99ba4f632241baac73924bb8e73' || { echo 'source integrity mismatch: src/OwnerTicketMaterialLab.php'; exit 1; }
+          cp 'qa/owner-ticket-material-v0444/OwnerTicketMaterialLab.php' "$work/src/OwnerTicketMaterialLab.php"
+          test "$(sha256sum 'qa/target-v0418/ticket/src/Registration.php' | cut -d' ' -f1)" = '7dd0dded5cee0ac542e7cf5f0eb4a80dd6428c1a9bb65d1b0801a5ef7da6218f' || { echo 'source integrity mismatch: src/Registration.php'; exit 1; }
+          cp 'qa/target-v0418/ticket/src/Registration.php' "$work/src/Registration.php"
+          test "$(sha256sum 'qa/reservation-adjustment-v0426/ReservationAdjustment.php' | cut -d' ' -f1)" = 'aa7156ce2c2d3c528e75dded6751d2def384a05b039207bc81e89e142a2d19ea' || { echo 'source integrity mismatch: src/ReservationAdjustment.php'; exit 1; }
+          cp 'qa/reservation-adjustment-v0426/ReservationAdjustment.php' "$work/src/ReservationAdjustment.php"
+          test "$(sha256sum 'qa/discount-codes-v0433/Runtime.php' | cut -d' ' -f1)" = 'a91a4752cd8bfca06e283d66d90acca43e9881a8f3bc65faf4df37b581327279' || { echo 'source integrity mismatch: src/Runtime.php'; exit 1; }
+          cp 'qa/discount-codes-v0433/Runtime.php' "$work/src/Runtime.php"
+          test "$(sha256sum 'qa/sms-report-v0439/SmsReport.php' | cut -d' ' -f1)" = '6bdfac38a9b9e0a121d395b1bff15f666b7685a989efbd3baf664e96f0879a9d' || { echo 'source integrity mismatch: src/SmsReport.php'; exit 1; }
+          cp 'qa/sms-report-v0439/SmsReport.php' "$work/src/SmsReport.php"
+          test "$(sha256sum 'qa/owner-ticket-material-v0444/TicketDelivery.php' | cut -d' ' -f1)" = 'c6982833af523648b36af1b5110a326e5d7e75a3b7e5d56a584cb03d7a9abbf6' || { echo 'source integrity mismatch: src/TicketDelivery.php'; exit 1; }
+          cp 'qa/owner-ticket-material-v0444/TicketDelivery.php' "$work/src/TicketDelivery.php"
+          test "$(sha256sum 'qa/cumulative-v046/Web.php' | cut -d' ' -f1)" = '380f984a7721eb6ca8d00bab6c151e87ba13da71a73bfc1cce144b6b1efa8918' || { echo 'source integrity mismatch: src/Web.php'; exit 1; }
+          cp 'qa/cumulative-v046/Web.php' "$work/src/Web.php"
+          test "$(sha256sum 'qa/private-stage-v0465/deployment/staging/PrivateStage.php' | cut -d' ' -f1)" = '454fc801c29bdb20b0726c6835ddfebc0f24beeeddff88e436033f5255e14f41' || { echo 'source integrity mismatch: deployment/staging/PrivateStage.php'; exit 1; }
+          cp 'qa/private-stage-v0465/deployment/staging/PrivateStage.php' "$work/deployment/staging/PrivateStage.php"
+          test "$(sha256sum 'qa/private-stage-v0465/deployment/staging/entry-candidate.php' | cut -d' ' -f1)" = '0f5192c23d74d3cb0e5b115eff82944fb9bfbfbec497e28825c1bf2007346f95' || { echo 'source integrity mismatch: deployment/staging/entry-candidate.php'; exit 1; }
+          cp 'qa/private-stage-v0465/deployment/staging/entry-candidate.php' "$work/deployment/staging/entry-candidate.php"
+          test "$(sha256sum 'qa/private-stage-v0465/deployment/staging/host_preflight.php' | cut -d' ' -f1)" = '99575abae00c08ed93a6da4f3745b2995e6ed4fcb08a29d5c10917348090b8e4' || { echo 'source integrity mismatch: deployment/staging/host_preflight.php'; exit 1; }
+          cp 'qa/private-stage-v0465/deployment/staging/host_preflight.php' "$work/deployment/staging/host_preflight.php"
+          test "$(sha256sum 'qa/private-first-use-v0466/deployment/web-package/provision_stage.php' | cut -d' ' -f1)" = 'b15933eeb6cf99af3155a3b793281a3260039ea28d205eed27981412fcebb026'
+          cp 'qa/private-first-use-v0466/deployment/web-package/provision_stage.php' "$work/deployment/web-package/provision_stage.php"
+          test "$(sha256sum 'qa/private-first-use-v0466/qa/web-package/test_provision_ci.php' | cut -d' ' -f1)" = 'a321f772d341507bcf829cffe504ade2c41c0c103e8b3fc056bf4d0380306cac'
+          cp 'qa/private-first-use-v0466/qa/web-package/test_provision_ci.php' "$work/qa/web-package/test_provision_ci.php"
+          timeout 90s php8.3 "$work/qa/web-package/test_provision_ci.php" > "$RUNNER_TEMP/first-use-evidence/results.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["all_pass"] is True and len(d["checks"])==10 and all(c["passed"] is True for c in d["checks"])' "$RUNNER_TEMP/first-use-evidence/results.json"
+      - name: Upload safe outcomes only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: first-use-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/first-use-evidence/
+          if-no-files-found: warn
+          retention-days: 7
