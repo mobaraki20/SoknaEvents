@@ -69,6 +69,7 @@ CREATE TABLE reservations (
  expires_at DATETIME(6) NULL, version INT NOT NULL CHECK(version>0),
  created_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL, created_at DATETIME(6) NOT NULL,
  automatic_offer JSON NULL,
+ manual_discount_reason VARCHAR(250) NULL,
  CHECK(admitted_count>=0 AND admitted_count<=quantity), CHECK(status<>'held' OR expires_at IS NOT NULL),
  FOREIGN KEY(event_id) REFERENCES events(id), FOREIGN KEY(created_by) REFERENCES users(id),
  UNIQUE(id,event_id), INDEX reservation_capacity(event_id,status,expires_at)
@@ -105,4 +106,57 @@ CREATE TABLE audit_events (
  entity_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  request_id VARBINARY(128) NOT NULL, created_at DATETIME(6) NOT NULL, safe_after_json JSON NULL,
  FOREIGN KEY(org_id) REFERENCES organizations(id), FOREIGN KEY(actor_id) REFERENCES users(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE brand_profiles (
+ id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ org_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ revision INT NOT NULL CHECK(revision>0), display_name VARCHAR(160) NOT NULL,
+ product_name VARCHAR(160) NOT NULL, profile_json JSON NOT NULL,
+ created_at DATETIME(6) NOT NULL,
+ UNIQUE(org_id,revision), UNIQUE(id,org_id),
+ FOREIGN KEY(org_id) REFERENCES organizations(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE active_brands (
+ org_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ brand_profile_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ FOREIGN KEY(brand_profile_id,org_id) REFERENCES brand_profiles(id,org_id)
+) ENGINE=InnoDB;
+CREATE TABLE payment_entries (
+ id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ reservation_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(kind IN('receipt','refund')),
+ amount_irr BIGINT NOT NULL CHECK(amount_irr BETWEEN 1 AND 100000000000000000),
+ method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method IN('cash','card_to_card','pos')),
+ external_ref VARCHAR(128) NULL, source_key VARBINARY(128) NOT NULL UNIQUE,
+ actor_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, occurred_at DATETIME(6) NOT NULL,
+ FOREIGN KEY(reservation_id) REFERENCES reservations(id), FOREIGN KEY(actor_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE tickets (
+ id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ reservation_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ version INT NOT NULL CHECK(version>0), token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+ token_ciphertext VARCHAR(4096) CHARACTER SET ascii NOT NULL,
+ key_version VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ brand_profile_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ display_snapshot_json JSON NOT NULL,
+ status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(status IN('active','revoked')),
+ issued_at DATETIME(6) NOT NULL,
+ active_slot TINYINT GENERATED ALWAYS AS (CASE WHEN status='active' THEN 1 ELSE NULL END) STORED,
+ UNIQUE(reservation_id,version), UNIQUE(reservation_id,active_slot), UNIQUE(id,reservation_id,event_id),
+ FOREIGN KEY(reservation_id,event_id) REFERENCES reservations(id,event_id), FOREIGN KEY(brand_profile_id) REFERENCES brand_profiles(id)
+) ENGINE=InnoDB;
+CREATE TABLE admissions (
+ id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ reservation_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ ticket_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ delta INT NOT NULL CHECK(delta BETWEEN 1 AND 100000),
+ actor_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method='qr'),
+ occurred_at DATETIME(6) NOT NULL, recorded_at DATETIME(6) NOT NULL,
+ idempotency_key VARBINARY(128) NOT NULL,
+ UNIQUE(actor_id,idempotency_key), FOREIGN KEY(actor_id) REFERENCES users(id),
+ FOREIGN KEY(ticket_id,reservation_id,event_id) REFERENCES tickets(id,reservation_id,event_id)
 ) ENGINE=InnoDB;

@@ -3,6 +3,8 @@ declare(strict_types=1);
 namespace SoknaEvents\SharedHost;
 use PDO; use PDOException; use RuntimeException; use Throwable; use DateTimeImmutable; use DateTimeZone;
 require_once __DIR__.'/AutomaticOffers.php';
+require_once __DIR__.'/TicketCrypto.php';
+use SoknaEvents\TicketCrypto;
 
 /** Phase 1 direct-SQL alternative to the standard hold primitive with automatic offers. Not wired to HTTP.
  * Codes, manual discounts, confirmation, and other writers must be ported before activation.
@@ -38,7 +40,13 @@ final class TransactionCore {
   $r=$this->row('SELECT auth_epoch FROM users WHERE id=? AND enabled=1',[$actor]);
   return $r!==null&&(string)$r['auth_epoch']===$epoch;
  }
- public function holdStandard(string $actor,string $epoch,array $b):array {
+ public function holdStandard(string $actor,string $epoch,array $b):array {return $this->hold($actor,$epoch,$b,null);}
+ public function holdDiscount(string $actor,string $epoch,array $b,string $kind,int $value,string $reason):array {
+  $reason=trim($reason);
+  if(!preg_match('/^[a-f0-9]{32}$/D',$b['key']??'')||!in_array($kind,['percent','fixed'],true)||$value<1||$value>100000000000000000||($kind==='percent'&&$value>99)||$reason===''||!preg_match('//u',$reason)||preg_match('/\p{Cc}/u',$reason)||mb_strlen($reason,'UTF-8')>250)throw new RuntimeException('invalid discount');
+  return $this->hold($actor,$epoch,$b,[$kind,$value,$reason]);
+ }
+ private function hold(string $actor,string $epoch,array $b,?array $manual):array {
   self::id($actor);
   $fields=['event','type','first','last','phone','source','quantity','key'];
   if(array_diff($fields,array_keys($b))||array_diff(array_keys($b),$fields))throw new RuntimeException('invalid fields');
@@ -46,7 +54,7 @@ final class TransactionCore {
   $first=self::field($b['first'],256);$last=self::field($b['last'],256);
   $phone=$b['phone']===null?null:self::field($b['phone'],64);$source=$b['source'];$qty=$b['quantity'];$key=self::field($b['key'],128);
   if(!in_array($source,['whatsapp','instagram','phone','in_person','other'],true)||!is_int($qty)||$qty<1||$qty>100000)throw new RuntimeException('invalid fields');
-  $fingerprint=hash('sha256',json_encode([$event,$type,$first,$last,$phone,$source,$qty],JSON_THROW_ON_ERROR));
+  $fingerprint=hash('sha256',json_encode($manual===null?[$event,$type,$first,$last,$phone,$source,$qty]:['manual-discount-v1',$event,$type,$first,$last,$phone,$source,$qty,...$manual],JSON_THROW_ON_ERROR));
   if($this->db->inTransaction())throw new RuntimeException('nested transaction');
   $this->db->beginTransaction();
   try{
@@ -57,6 +65,7 @@ final class TransactionCore {
    $ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$event]);
    if(!$ev||$ev['org_id']!==$user['org_id'])throw new RuntimeException('forbidden');
    if(!$this->row('SELECT 1 FROM event_access ea JOIN user_roles ur ON ur.user_id=ea.user_id JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ea.user_id=? AND ea.event_id=? AND rp.permission=? LIMIT 1',[$actor,$event,'reservations.write']))throw new RuntimeException('forbidden');
+   if($manual!==null)$this->requirePermission($actor,$event,'reservations.discount');
    $moment=(string)$this->q('SELECT UTC_TIMESTAMP(6)')->fetchColumn();
    try{$this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at) VALUES('hold',?,?,?,'in_progress',?)",[$actor,$key,$fingerprint,$moment]);}
    catch(PDOException $e){
@@ -74,9 +83,11 @@ final class TransactionCore {
    $typeOccupied=(int)$this->q("SELECT COALESCE(SUM(i.quantity),0) FROM reservation_items i JOIN reservations r ON r.id=i.reservation_id WHERE i.ticket_type_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?))",[$type,$moment])->fetchColumn();
    if($occupied+$qty>(int)$ev['capacity']||($tt['quota']!==null&&$typeOccupied+$qty>(int)$tt['quota']))throw new RuntimeException('capacity insufficient');
    $rid=self::uuid();$price=(int)$tt['price_irr'];$gross=$price*$qty;
-   $offer=AutomaticOffers::calculate($qty,$price,(int)$ev['group_min'],(int)$ev['group_percent'],(int)$ev['gift_paid'],(int)$ev['gift_free']);
+   $offer=$manual===null?AutomaticOffers::calculate($qty,$price,(int)$ev['group_min'],(int)$ev['group_percent'],(int)$ev['gift_paid'],(int)$ev['gift_free']):null;
    $delta=$offer===null?0:(int)$offer['discount_irr'];
    if($offer!==null){if($delta<=0||$delta>=$gross)throw new RuntimeException('invalid offer amount');$offer['event_version']=(int)$ev['version'];}
+   $manualAudit=null;
+   if($manual!==null){[$kind,$value,$reason]=$manual;$delta=$kind==='fixed'?$value:intdiv($gross,100)*$value+intdiv(($gross%100)*$value,100);if($delta<1||$delta>=$gross)throw new RuntimeException('discount outside paid amount');$manualAudit=['kind'=>$kind,'value'=>(string)$value,'gross_irr'=>(string)$gross,'discount_irr'=>(string)$delta,'amount_irr'=>(string)($gross-$delta)];}
    $amount=$gross-$delta;$expires=$now->modify('+24 hours')->format('Y-m-d H:i:s.u');
    $this->q("INSERT INTO reservations(id,event_id,booking_code,first_name_snapshot,last_name_snapshot,phone_snapshot,source,category,status,quantity,expires_at,version,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,'held',?,?,1,?,?)",[$rid,$event,'EV-'.str_replace('-','',$rid),$first,$last,$phone,$source,$price===0?'free':'paid',$qty,$expires,$actor,$moment]);
    $this->q('INSERT INTO reservation_items(id,reservation_id,event_id,ticket_type_id,quantity,unit_price_irr,discount_irr,line_total_irr) VALUES(?,?,?,?,?,?,?,?)',[self::uuid(),$rid,$event,$type,$qty,$price,$delta,$amount]);
@@ -87,6 +98,11 @@ final class TransactionCore {
     $this->q('UPDATE reservations SET automatic_offer=? WHERE id=? AND event_id=?',[$json,$rid,$event]);
     $response+=['gross_irr'=>(string)$gross,'discount_irr'=>(string)$delta,'automatic_offer'=>$offer];
     $this->q("INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at,safe_after_json) VALUES(?,?,?,'reservation.automatic_offer','reservation',?,?,?,?)",[self::uuid(),$ev['org_id'],$actor,$rid,$key,$moment,$json]);
+   }
+   if($manualAudit!==null){
+    $this->q('UPDATE reservations SET manual_discount_reason=? WHERE id=? AND event_id=?',[$manual[2],$rid,$event]);
+    $response+=['gross_irr'=>(string)$gross,'discount_irr'=>(string)$delta];
+    $this->audit($ev,$actor,'reservation.manual_discount','reservation',$rid,$key,$moment,$manualAudit);
    }
    $this->q("UPDATE idempotency_records SET status='completed',response_safe_json=? WHERE scope='hold' AND actor_key=? AND idem_key=?",[json_encode($response,JSON_THROW_ON_ERROR),$actor,$key]);
    $this->db->commit();return $response;
@@ -110,5 +126,123 @@ final class TransactionCore {
    $this->q("INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at,safe_after_json) VALUES(?,?,?,'event.offers','event',?,?,UTC_TIMESTAMP(6),?)",[self::uuid(),$ev['org_id'],$actor,$event,self::uuid(),$after]);
    $this->db->commit();return ['id'=>$event,'version'=>$new];
   }catch(Throwable $e){if($this->db->inTransaction())$this->db->rollBack();throw $e;}
+ }
+
+ private function requirePermission(string $actor,string $event,string $permission):void{
+  if(!$this->row('SELECT 1 FROM event_access ea JOIN user_roles ur ON ur.user_id=ea.user_id JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ea.user_id=? AND ea.event_id=? AND rp.permission=? LIMIT 1',[$actor,$event,$permission]))throw new RuntimeException('forbidden');
+ }
+ private function lockScope(string $actor,string $epoch,string $event,string $permission):array{
+  self::id($actor);self::id($event);
+  $u=$this->row('SELECT enabled,auth_epoch,org_id FROM users WHERE id=? FOR UPDATE',[$actor]);
+  if(!$u||(int)$u['enabled']!==1||(string)$u['auth_epoch']!==$epoch)throw new RuntimeException('unauthorized');
+  $ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$event]);
+  if(!$ev||$ev['org_id']!==$u['org_id'])throw new RuntimeException('forbidden');
+  $this->requirePermission($actor,$event,$permission);return $ev;
+ }
+ private function atomic(callable $fn):mixed{
+  if($this->db->inTransaction())throw new RuntimeException('nested transaction');
+  $this->db->beginTransaction();try{$r=$fn();$this->db->commit();return $r;}catch(Throwable $e){if($this->db->inTransaction())$this->db->rollBack();throw $e;}
+ }
+ private function idem(string $scope,string $actor,string $key,array $args,string $moment):?array{
+  $hash=hash('sha256',json_encode($args,JSON_THROW_ON_ERROR));
+  try{$this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at) VALUES(?,?,?,?,'in_progress',?)",[$scope,$actor,$key,$hash,$moment]);return null;}
+  catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1062)throw $e;}
+  $old=$this->row('SELECT request_hash,status,response_safe_json FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? FOR UPDATE',[$scope,$actor,$key]);
+  if(!$old||!hash_equals($old['request_hash'],$hash))throw new RuntimeException('idempotency mismatch');
+  if($old['status']!=='completed')throw new RuntimeException('idempotency review required');
+  return json_decode($old['response_safe_json'],true,32,JSON_THROW_ON_ERROR);
+ }
+ private function finish(string $scope,string $actor,string $key,array $response):array{
+  $this->q("UPDATE idempotency_records SET status='completed',response_safe_json=? WHERE scope=? AND actor_key=? AND idem_key=?",[json_encode($response,JSON_THROW_ON_ERROR),$scope,$actor,$key]);return $response;
+ }
+ private function audit(array $ev,string $actor,string $action,string $entity,string $id,string $key,string $moment,?array $after=null):void{
+  $this->q('INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at,safe_after_json) VALUES(?,?,?,?,?,?,?,?,?)',[self::uuid(),$ev['org_id'],$actor,$action,$entity,$id,$key,$moment,$after===null?null:json_encode($after,JSON_THROW_ON_ERROR)]);
+ }
+ private function moment():string{return (string)$this->q('SELECT UTC_TIMESTAMP(6)')->fetchColumn();}
+ private static function fields(array $b,array $required):void{if(array_diff($required,array_keys($b))||array_diff(array_keys($b),$required))throw new RuntimeException('invalid fields');}
+ public function confirmManual(string $actor,string $epoch,array $b,TicketCrypto $crypto):array{
+  self::fields($b,['event','reservation','amount_irr','method','reference','key']);
+  $event=self::id($b['event']);$res=self::id($b['reservation']);$key=self::field($b['key'],128);$amount=$b['amount_irr'];$method=$b['method'];
+  $ref=$b['reference']===null?null:self::field($b['reference'],128);
+  if(!is_string($amount)||!preg_match('/^(0|[1-9][0-9]{0,17})$/D',$amount)||(int)$amount>100000000000000000||!in_array($method,['cash','card_to_card','pos','none'],true))throw new RuntimeException('invalid request');
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$key,$amount,$method,$ref,$crypto){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.confirm');
+   if($amount!=='0')$this->requirePermission($actor,$event,'payments.manual');
+   $moment=$this->moment();$old=$this->idem('manual-confirm',$actor,$key,[$event,$res,$amount,$method,$ref],$moment);if($old!==null)return $old;
+   $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
+   if(!$r||$r['status']!=='held'||$r['expires_at']===null||$r['expires_at']<=$moment)throw new RuntimeException('reservation not confirmable');
+   if(!in_array($ev['status'],['scheduled','active'],true))throw new RuntimeException('event not confirmable');
+   $occupied=(int)$this->q("SELECT COALESCE(SUM(quantity),0) FROM reservations WHERE event_id=? AND (status='confirmed' OR (status='held' AND expires_at>?))",[$event,$moment])->fetchColumn();
+   if($occupied>(int)$ev['capacity'])throw new RuntimeException('capacity inconsistent');
+   $items=$this->q('SELECT i.*,t.quota FROM reservation_items i JOIN ticket_types t ON t.id=i.ticket_type_id AND t.event_id=i.event_id WHERE i.reservation_id=? AND i.event_id=?',[$res,$event])->fetchAll(PDO::FETCH_ASSOC);
+   $total=0;$qty=0;foreach($items as $i){$total+=(int)$i['line_total_irr'];$qty+=(int)$i['quantity'];
+    if($i['quota']!==null&&(int)$this->q("SELECT COALESCE(SUM(j.quantity),0) FROM reservation_items j JOIN reservations rr ON rr.id=j.reservation_id WHERE j.ticket_type_id=? AND (rr.status='confirmed' OR (rr.status='held' AND rr.expires_at>?))",[$i['ticket_type_id'],$moment])->fetchColumn()>(int)$i['quota'])throw new RuntimeException('ticket quota inconsistent');
+   }
+   if($qty!==(int)$r['quantity']||(string)$total!==$amount||($r['category']==='paid'&&($total<=0||$method==='none'))||($r['category']!=='paid'&&($total!==0||$method!=='none')))throw new RuntimeException('amount or category mismatch');
+   if($this->row('SELECT 1 FROM payment_entries WHERE reservation_id=? LIMIT 1',[$res])||$this->row('SELECT 1 FROM tickets WHERE reservation_id=? LIMIT 1',[$res]))throw new RuntimeException('existing financial or ticket history requires review');
+   $brand=$this->row('SELECT b.* FROM active_brands a JOIN brand_profiles b ON b.id=a.brand_profile_id AND b.org_id=a.org_id WHERE a.org_id=?',[$ev['org_id']]);if(!$brand)throw new RuntimeException('active brand missing');
+   if($total>0)$this->q("INSERT INTO payment_entries(id,reservation_id,kind,amount_irr,method,external_ref,source_key,actor_id,occurred_at) VALUES(?,?,'receipt',?,?,?,?,?,?)",[self::uuid(),$res,$amount,$method,$ref,'manual-confirm:'.$res,$actor,$moment]);
+   $material=$crypto->issue($event,$res);$tid=self::uuid();
+   $snapshot=['event_title'=>$ev['title'],'venue'=>$ev['venue'],'starts_at'=>(new DateTimeImmutable($ev['starts_at'],new DateTimeZone('UTC')))->format(DATE_ATOM),'first_name'=>$r['first_name_snapshot'],'last_name'=>$r['last_name_snapshot'],'quantity'=>$qty,'booking_code'=>$r['booking_code']];
+   $this->q("INSERT INTO tickets(id,reservation_id,event_id,version,token_hash,token_ciphertext,key_version,brand_profile_id,display_snapshot_json,status,issued_at) VALUES(?,?,?,1,?,?,?,?,?,'active',?)",[$tid,$res,$event,$material['hash'],$material['ciphertext'],$material['version'],$brand['id'],json_encode($snapshot,JSON_THROW_ON_ERROR),$moment]);
+   $this->q("UPDATE reservations SET status='confirmed',expires_at=NULL,version=version+1 WHERE id=?",[$res]);
+   $this->audit($ev,$actor,'reservation.confirmed','reservation',$res,$key,$moment);
+   return $this->finish('manual-confirm',$actor,$key,['reservation_id'=>$res,'ticket_id'=>$tid,'status'=>'confirmed','amount_irr'=>$amount,'quantity'=>$qty]);
+  });
+ }
+ public function retrieveTicket(string $actor,string $epoch,string $event,string $res,TicketCrypto $crypto,string $keyVersion):array{
+  self::id($res);
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$crypto,$keyVersion){
+   $ev=$this->lockScope($actor,$epoch,$event,'tickets.distribute');
+   $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
+   if(!in_array($ev['status'],['scheduled','active'],true)||!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']>=(int)$r['quantity'])throw new RuntimeException('ticket unavailable');
+   $t=$this->row("SELECT t.*,b.display_name,b.revision,b.profile_json FROM tickets t JOIN brand_profiles b ON b.id=t.brand_profile_id WHERE t.reservation_id=? AND t.event_id=? AND t.status='active' AND b.org_id=? FOR UPDATE",[$res,$event,$ev['org_id']]);
+   if(!$t||$t['key_version']!==$keyVersion)throw new RuntimeException('ticket unavailable');
+   $token=$crypto->decrypt($t['token_ciphertext'],$event,$res);if(!hash_equals($t['token_hash'],hash('sha256',$token)))throw new RuntimeException('ticket unavailable');
+   $d=json_decode($t['display_snapshot_json'],true,32,JSON_THROW_ON_ERROR);
+   $this->audit($ev,$actor,'ticket.material_requested','ticket',$t['id'],self::uuid(),$this->moment());
+   return ['event'=>$event,'reservation'=>$res,'token'=>$token,'display'=>['brand'=>$t['display_name'],'event_title'=>$d['event_title'],'venue'=>$d['venue'],'starts_at'=>$d['starts_at'],'first'=>$d['first_name'],'last'=>$d['last_name'],'quantity'=>$d['quantity']]];
+  });
+ }
+ private static function tokenHash(string $token):string{
+  if(!preg_match('/^[0-9a-f]{64}$/D',$token))throw new RuntimeException('invalid ticket');return hash('sha256',$token);
+ }
+ private function findTicket(string $event,string $hash):?array{
+  return $this->row("SELECT r.*,t.id AS ticket_id,t.status AS ticket_status FROM tickets t JOIN reservations r ON r.id=t.reservation_id AND r.event_id=t.event_id WHERE t.event_id=? AND t.token_hash=? FOR UPDATE",[$event,$hash]);
+ }
+ private static function admissionOpen(array $ev,string $moment):bool{
+  return in_array($ev['status'],['scheduled','active'],true)&&$ev['admission_from']!==null&&$ev['admission_to']!==null&&$moment>=$ev['admission_from']&&$moment<$ev['admission_to'];
+ }
+ public function previewQr(string $actor,string $epoch,string $event,string $token):array{
+  $hash=self::tokenHash($token);
+  return $this->atomic(function()use($actor,$epoch,$event,$hash){
+   $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');$r=$this->findTicket($event,$hash);
+   if(!$r||$r['status']!=='confirmed'||$r['ticket_status']!=='active')return ['status'=>'invalid'];
+   $a=(int)$r['admitted_count'];$q=(int)$r['quantity'];$state=!self::admissionOpen($ev,$this->moment())?'closed':($a>=$q?'used':($a>0?'partial':'valid'));
+   return ['status'=>$state,'first'=>$r['first_name_snapshot'],'last'=>$r['last_name_snapshot'],'quantity'=>$q,'admitted'=>$a,'remaining'=>$q-$a];
+  });
+ }
+ public function admitQr(string $actor,string $epoch,string $event,string $token,int $qty,string $key):array{
+  $hash=self::tokenHash($token);self::field($key,128);if($qty<1||$qty>100000)throw new RuntimeException('invalid quantity');
+  return $this->atomic(function()use($actor,$epoch,$event,$hash,$qty,$key){
+   $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');$r=$this->findTicket($event,$hash);
+   if(!$r||$r['status']!=='confirmed'||$r['ticket_status']!=='active')throw new RuntimeException('invalid ticket');
+   $moment=$this->moment();$old=$this->idem('admit',$actor,$key,['qr-v1',$event,$r['id'],$r['ticket_id'],$qty],$moment);if($old!==null)return $old;
+   if(!self::admissionOpen($ev,$moment))throw new RuntimeException('admission closed');
+   $admitted=(int)$r['admitted_count']+$qty;if($admitted>(int)$r['quantity'])throw new RuntimeException('admission exceeds remaining');
+   $this->q("INSERT INTO admissions(id,event_id,reservation_id,ticket_id,delta,actor_id,method,occurred_at,recorded_at,idempotency_key) VALUES(?,?,?,?,?,?,'qr',?,?,?)",[self::uuid(),$event,$r['id'],$r['ticket_id'],$qty,$actor,$moment,$moment,$key]);
+   $this->q('UPDATE reservations SET admitted_count=?,version=version+1 WHERE id=?',[$admitted,$r['id']]);
+   $this->audit($ev,$actor,'admission.confirmed','reservation',$r['id'],$key,$moment);
+   return $this->finish('admit',$actor,$key,['reservation_id'=>$r['id'],'admitted'=>$admitted,'remaining'=>(int)$r['quantity']-$admitted]);
+  });
+ }
+ public function expireHolds(string $actor,string $epoch,string $event,int $limit):int{
+  if($limit<1||$limit>1000)throw new RuntimeException('invalid limit');
+  return $this->atomic(function()use($actor,$epoch,$event,$limit){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');$moment=$this->moment();
+   $rows=$this->q("SELECT id FROM reservations WHERE event_id=? AND status='held' AND expires_at<=? ORDER BY expires_at,id LIMIT ".$limit." FOR UPDATE",[$event,$moment])->fetchAll(PDO::FETCH_COLUMN);
+   foreach($rows as $id){$this->q("UPDATE reservations SET status='expired',version=version+1 WHERE id=?",[$id]);$this->audit($ev,$actor,'reservation.expired','reservation',$id,'expiry:'.$id,$moment);}
+   return count($rows);
+  });
  }
 }
