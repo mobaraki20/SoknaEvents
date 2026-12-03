@@ -227,7 +227,7 @@ jobs:
           cp 'qa/visual-web-v0473/qa/staging/seed_visual_module.php' "$work/qa/staging/seed_visual_module.php"
           test "$(sha256sum 'qa/visual-web-v0473/qa/staging/qualify_stage_visual.sh' | cut -d' ' -f1)" = '190d5babd21ef15ed3cee5f8edb65909f1cda98b753fc3b4bbafd370391813a4'
           cp 'qa/visual-web-v0473/qa/staging/qualify_stage_visual.sh' "$work/qa/staging/qualify_stage_visual.sh"
-          test "$(sha256sum 'qa/visual-web-v0473/qa/staging/test_visual_https.py' | cut -d' ' -f1)" = '8fb19bc0a1051c9175f88c45666ed15d38bde3b697313a6c3ba438098913b16b'
+          test "$(sha256sum 'qa/visual-web-v0473/qa/staging/test_visual_https.py' | cut -d' ' -f1)" = 'c437cecbcb76d2875ad6cd0daa86b366fc873180ecfabc607a2cecf2e6075920'
           cp 'qa/visual-web-v0473/qa/staging/test_visual_https.py' "$work/qa/staging/test_visual_https.py"
           test "$(sha256sum 'qa/visual-web-v0473/candidate/visual-snapshots/public/reports.css' | cut -d' ' -f1)" = '6ad4df7a06a9aa3e450ceb99f57a568b8a09c363d549f1b45917a9761f2c90cb'
           cp 'qa/visual-web-v0473/candidate/visual-snapshots/public/reports.css' "$work/candidate/visual-snapshots/public/reports.css"
