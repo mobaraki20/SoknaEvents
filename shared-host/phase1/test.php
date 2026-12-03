@@ -17,8 +17,8 @@ if(($argv[1]??'')==='worker'){
 }
 $p=db();$g=new TransactionCore($p);
 check('dedicated empty schema and ordinary non-root account',(string)$p->query('SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&str_starts_with((string)$p->query('SELECT CURRENT_USER()')->fetchColumn(),'events_qa@')&&(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===0);
-$sql=file_get_contents(__DIR__.'/schema.sql');foreach(explode(';',$sql) as $statement){$statement=trim(preg_replace('/^--.*$/m','',$statement));if($statement!=='')$p->exec($statement);}
-check('all 11 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===11);
+$sql=preg_replace('/^--.*$/m','',file_get_contents(__DIR__.'/schema.sql'));foreach(explode(';',$sql) as $statement){$statement=trim($statement);if($statement!=='')$p->exec($statement);}
+check('all 12 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===12);
 $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");
 $hash=password_hash('disposable-test-only',PASSWORD_ARGON2ID);
 foreach([1,2,3] as $i)execq($p,"INSERT INTO users VALUES(?,'installation',?,?,1,1,UTC_TIMESTAMP(6))",[id($i),'qa-'.$i,$hash]);
