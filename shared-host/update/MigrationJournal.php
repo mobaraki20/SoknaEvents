@@ -75,19 +75,28 @@ SQL
  /** Exact engine-specific replacement of the legacy payment method CHECK.
   * The constraint name comes from database metadata, never a request. */
  public static function paymentStatements(PDO $p):array{
+  $maria=str_contains(strtolower((string)$p->query('SELECT VERSION()')->fetchColumn()),'mariadb');
+  // MariaDB represents inline column checks differently from table constraints.
+  $show=$p->query('SHOW CREATE TABLE payment_entries')->fetch(PDO::FETCH_NUM)[1];
+  if($maria){
+   if(!preg_match("/^\s*\x60method\x60 varchar\(16\) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK \(\x60method\x60 in \('cash','card_to_card','pos'\)\),?$/mi",$show))throw new RuntimeException('payment source constraint');
+   return ["ALTER TABLE payment_entries MODIFY COLUMN method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method IN('cash','card_to_card','pos','online'))",...self::PAYMENT_TABLES];
+  }
   $rows=$p->query("SELECT t.CONSTRAINT_NAME,c.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS t JOIN information_schema.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='payment_entries' AND t.CONSTRAINT_TYPE='CHECK'")->fetchAll(PDO::FETCH_ASSOC);
   $matches=[];
   foreach($rows as $r){
    $expr=strtolower($r['CHECK_CLAUSE']);
-   $expr=preg_replace("/_(?:ascii|utf8mb4|utf8mb3)(?=')/",'',$expr);
+   // MySQL exposes charset introducers and may expose explicit conversion
+   // of the constants to the method column's ASCII charset.
+   $expr=preg_replace("/_[a-z0-9_]+(?=')/",'',$expr);
+   $expr=preg_replace("/convert\(\s*('(?:cash|card_to_card|pos)')\s+using\s+ascii\s*\)/i",'$1',$expr);
    $expr=preg_replace('/[\s\x60()]+/','',$expr);
    if($expr==="methodin'cash','card_to_card','pos'")$matches[$r['CONSTRAINT_NAME']]=true;
   }
   if(count($matches)!==1)throw new RuntimeException('payment source constraint');
   $name=array_key_first($matches);
   if(!preg_match('/^[A-Za-z0-9_]{1,64}$/D',$name)||$name==='sokna_payment_method')throw new RuntimeException('payment source constraint');
-  $drop=str_contains(strtolower((string)$p->query('SELECT VERSION()')->fetchColumn()),'mariadb')?'CONSTRAINT':'CHECK';
-  return ["ALTER TABLE payment_entries DROP $drop \x60$name\x60, ADD CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))",...self::PAYMENT_TABLES];
+  return ["ALTER TABLE payment_entries DROP CHECK \x60$name\x60, ADD CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))",...self::PAYMENT_TABLES];
  }
  public function validatePlan(string $raw,string $sig,string $from,string $to):array{
   if(strlen($raw)>65536||strlen($sig)!==64)throw new RuntimeException('migration signature');
@@ -103,7 +112,7 @@ SQL
    // Narrow initial gate: factory-approved additive DDL only. Not a general SQL sanitizer.
    if($payment){
     if($index===0){
-     if(!preg_match("/^ALTER TABLE payment_entries DROP (?:CHECK|CONSTRAINT) \x60[A-Za-z0-9_]{1,64}\x60, ADD CONSTRAINT sokna_payment_method CHECK\(method IN\('cash','card_to_card','pos','online'\)\)$/D",$step['sql']))throw new RuntimeException('unsupported DDL');
+     if($step['sql']!=="ALTER TABLE payment_entries MODIFY COLUMN method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method IN('cash','card_to_card','pos','online'))"&&!preg_match("/^ALTER TABLE payment_entries DROP CHECK \x60[A-Za-z0-9_]{1,64}\x60, ADD CONSTRAINT sokna_payment_method CHECK\(method IN\('cash','card_to_card','pos','online'\)\)$/D",$step['sql']))throw new RuntimeException('unsupported DDL');
     }elseif($step['sql']!==self::PAYMENT_TABLES[$index-1])throw new RuntimeException('unsupported DDL');
    }else{
    if(!preg_match('/^ALTER TABLE [a-z_][a-z0-9_]* ADD COLUMN [a-z_][a-z0-9_]* (?:INT|BIGINT|VARCHAR\([1-9][0-9]{0,2}\)) NULL$/D',$step['sql'])||str_contains($step['sql'],';'))throw new RuntimeException('unsupported DDL');

@@ -10,7 +10,7 @@ function writePrivate(string $p,string $v):void{file_put_contents($p,$v);chmod($
 function dbFields(string $name):array{return ['db_host'=>'127.0.0.1','db_port'=>getenv('DB_PORT'),'db_name'=>$name,'db_user'=>'events_qa','db_password'=>'disposable-ci-only'];}
 function provision(PDO $p,string $schema):void{foreach(explode(';',preg_replace('/^--.*$/m','',$schema)) as $sql)if(trim($sql)!=='')$p->exec(trim($sql));}
 $source=file_get_contents(__DIR__.'/../phase1/schema.sql');$extension=file_get_contents(__DIR__.'/candidate.sql');
-$target=str_replace("CHECK(method IN('cash','card_to_card','pos'))","CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))",$source,$count);if($count!==1)throw new RuntimeException('schema contract');$target.="\n".$extension;
+$target=null;
 $r=root();$token=bin2hex(random_bytes(32));writePrivate($r.'/install-token.json',json_encode(['sha256'=>hash('sha256',$token)]));
 $b=dbFields('sokna_pay_migration')+['admin_user'=>'qa-manager','admin_password'=>bin2hex(random_bytes(20)),'brand'=>'QA payment migration'];
 $i=new Installer($r);$i->run($b,$token,'https://source.invalid','',$source);$cfg=$i->readPrivate('config.json');$p=Installer::connect($b);$g=new C($p);$actor=$p->query('SELECT id FROM users WHERE enabled=1')->fetchColumn();
@@ -21,8 +21,13 @@ $h=$g->holdStandard($actor,'1',['event'=>$event,'type'=>$type,'first'=>'QA','las
 $g->confirmManual($actor,'1',['event'=>$event,'reservation'=>$h['reservation_id'],'amount_irr'=>'125000','method'=>'cash','reference'=>null,'key'=>'migration-confirm'],$ring->activeCrypto());
 $ticket=$g->retrieveTicket($actor,'1',$event,$h['reservation_id'],$ring,null,$r.'/media');
 $ledger=$p->query('SELECT * FROM payment_entries')->fetchAll(PDO::FETCH_ASSOC);
-$from=hash('sha256',$source);$to=hash('sha256',$target);
+$from=hash('sha256',$source);
 $ref=Installer::connect(dbFields('sokna_pay_mig_ref'));provision($ref,$source);
+// Diagnostic output is schema-only and from a disposable fixture.
+echo $ref->query('SHOW CREATE TABLE payment_entries')->fetch(PDO::FETCH_NUM)[1].PHP_EOL;
+echo json_encode($ref->query("SELECT t.CONSTRAINT_NAME,c.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS t JOIN information_schema.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='payment_entries' AND t.CONSTRAINT_TYPE='CHECK'")->fetchAll(PDO::FETCH_ASSOC),JSON_THROW_ON_ERROR).PHP_EOL;
+$maria=str_contains(strtolower((string)$ref->query('SELECT VERSION()')->fetchColumn()),'mariadb');
+$target=str_replace("CHECK(method IN('cash','card_to_card','pos'))",($maria?'':'CONSTRAINT sokna_payment_method ')."CHECK(method IN('cash','card_to_card','pos','online'))",$source,$count);if($count!==1)throw new RuntimeException('schema contract');$target.="\n".$extension;$to=hash('sha256',$target);
 $steps=[];$statements=M::paymentStatements($ref);
 $expected=array_values(array_filter(array_map('trim',explode(';',preg_replace('/^--.*$/m','',$extension)))));
 check('factory uses exact candidate table statements',array_slice($statements,1)===$expected);
