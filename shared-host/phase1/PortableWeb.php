@@ -1,0 +1,128 @@
+<?php
+declare(strict_types=1);
+namespace SoknaEvents\SharedHost;
+use SoknaEvents\TicketKeyring;use RuntimeException;use Throwable;use PDOException;
+require_once __DIR__.'/TransactionCore.php';
+/** Candidate API boundary. Only the isolated QA front controller may instantiate this version. */
+final class PortableWeb {
+ public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret){
+  if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?$~D',$origin)||!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix))throw new RuntimeException('invalid route configuration');
+  foreach([$sessionDir,$mediaDir] as $path)if(realpath($path)!==$path||!is_dir($path)||(fileperms($path)&0077)!==0||!is_writable($path))throw new RuntimeException('private storage unavailable');
+ }
+ private function json(int $code,array $v):never{http_response_code($code);header('Content-Type: application/json; charset=utf-8');if(session_status()===PHP_SESSION_ACTIVE)session_write_close();echo json_encode($v,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);exit;}
+ private function image(?string $v):never{if($v===null)$this->json(404,['error'=>'not_found']);header('Content-Type: image/jpeg');header('Content-Length: '.strlen($v));if(session_status()===PHP_SESSION_ACTIVE)session_write_close();echo $v;exit;}
+ private static function fields(array $b,array $k):void{if(count($b)!==count($k)||array_diff($k,array_keys($b)))throw new RuntimeException('invalid fields');}
+ private static function money(mixed $v):int{if(!is_string($v)||!preg_match('/^(0|[1-9][0-9]{0,16}|100000000000000000)$/D',$v))throw new RuntimeException('invalid amount');return (int)$v;}
+ private function fresh():void{if(!session_regenerate_id(true))throw new RuntimeException('session unavailable');$_SESSION=['csrf'=>bin2hex(random_bytes(32))];}
+ public function serve():never{
+  header('Cache-Control: no-store, private');header('X-Content-Type-Options: nosniff');header('Referrer-Policy: no-referrer');header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'");
+  try{
+   if(($_SERVER['HTTPS']??'')!=='on'||($_SERVER['HTTP_HOST']??'')!==substr($this->origin,8))$this->json(404,['error'=>'not_found']);
+   $raw=$_SERVER['REQUEST_URI']??'';$path=parse_url($raw,PHP_URL_PATH);$method=$_SERVER['REQUEST_METHOD']??'';
+   if(!is_string($path)||!str_starts_with($path,$this->prefix.'/api/'))$this->json(404,['error'=>'not_found']);
+   $path=substr($path,strlen($this->prefix));if(!preg_match('~^/api/[a-z0-9/_-]+$~D',$path))$this->json(404,['error'=>'not_found']);
+   $c=$this->core;
+   if($method==='GET'){
+    if($path==='/api/public/events')$this->json(200,$c->publishedEvents());
+    if($path==='/api/public/media')$this->json(200,$c->publishedMedia());
+    if($path==='/api/public/brand')$this->json(200,$c->publishedBrand());
+    if(preg_match('~^/api/public/catalog/([a-z0-9][a-z0-9-]{0,79})$~D',$path,$m)){$d=$c->publicDetail($m[1]);$this->json($d===null?404:200,$d??['error'=>'not_found']);}
+    if($path==='/api/brand/logo')$this->image($c->brandImage($_GET['id']??'',$this->mediaDir));
+   }
+   ini_set('session.use_strict_mode','1');ini_set('session.use_only_cookies','1');ini_set('session.use_trans_sid','0');
+   session_save_path($this->sessionDir);session_name(($this->prefix===''?'__Host-':'__Secure-').'sokna-'.substr(hash('sha256',$this->origin.$this->prefix),0,20));
+   session_set_cookie_params(['lifetime'=>0,'path'=>$this->prefix.'/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);
+   if(!session_start())throw new RuntimeException('session unavailable');
+   $_SESSION['csrf']??=bin2hex(random_bytes(32));$a=$_SESSION['actor']??null;$e=$_SESSION['epoch']??null;
+   $auth=is_string($a)&&is_string($e)&&is_int($_SESSION['expires']??null)&&$_SESSION['expires']>time()&&$c->valid($a,$e);
+   $stale=$a!==null&&!$auth;if($stale)$this->fresh();
+   if($method==='GET'&&$path==='/api/session')$this->json(200,['authenticated'=>$auth,'csrf'=>$_SESSION['csrf'],'staff_admin'=>$auth&&$c->feature($a,$e,'iam.manage'),'staff_lifecycle'=>$auth&&$c->feature($a,$e,'iam.manage'),'brand_settings'=>$auth&&$c->feature($a,$e,'brand.manage')]);
+   if($method==='GET'&&$path==='/api/media/image')$this->image($c->eventImage($auth?$a:null,$auth?$e:null,$_GET['id']??'',$this->mediaDir));
+   if($method!=='POST')$this->json(405,['error'=>'method']);
+   if(($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->json(403,['error'=>'origin']);
+   if($stale)$this->json(401,['error'=>'unauthorized']);
+   if(!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))$this->json(403,['error'=>'csrf']);
+   if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json')$this->json(415,['error'=>'content_type']);
+   $large=in_array($path,['/api/brand/save','/api/media/upload'],true);if($large&&!$auth)$this->json(401,['error'=>'unauthorized']);
+   $limit=$large?5596800:16384;$raw=file_get_contents('php://input',false,null,0,$limit+1);if($raw===false||strlen($raw)>$limit)$this->json(413,['error'=>'body_size']);
+   try{$b=json_decode($raw,true,32,JSON_THROW_ON_ERROR);}catch(Throwable){$this->json(400,['error'=>'json']);}
+   if(!is_array($b)||array_is_list($b)&&$b!==[])$this->json(400,['error'=>'fields']);
+   if($path==='/api/login'){
+    if($auth)$this->json(409,['error'=>'already_authenticated']);self::fields($b,['username','password']);
+    if(!is_string($b['username'])||!is_string($b['password'])||strlen($b['username'])>128||strlen($b['password'])>1024)$this->json(400,['error'=>'fields']);
+    if(!$c->loginSlot($b['username'],$_SERVER['REMOTE_ADDR']??'',$this->rateSecret)){$this->json(429,['error'=>'rate_limit']);}
+    try{$s=$c->loginStaff($b['username'],$b['password'],$this->dummy,time());}catch(RuntimeException){$this->json(401,['error'=>'credentials']);}
+    $this->fresh();$_SESSION=$s;$this->json(200,['authenticated'=>true,'csrf'=>$s['csrf']]);
+   }
+   if(!$auth)$this->json(401,['error'=>'unauthorized']);
+   if($path==='/api/logout'){self::fields($b,[]);$this->fresh();$this->json(200,['authenticated'=>false,'csrf'=>$_SESSION['csrf']]);}
+   // All actor/epoch values derive exclusively from server session.
+   $r=match($path){
+    '/api/manage/list'=>$this->emptyCall($b,fn()=>$c->manageEvents($a,$e)),
+    '/api/manage/save'=>$c->saveEvent($a,$e,$b),
+    '/api/manage/action'=>$this->manage($a,$e,$b),
+    '/api/registration/events'=>$this->emptyCall($b,fn()=>$c->scopedEvents($a,$e,'registration')),
+    '/api/staff/events'=>$this->emptyCall($b,fn()=>$c->scopedEvents($a,$e,'staff')),
+    '/api/report/events'=>$this->emptyCall($b,fn()=>$c->scopedEvents($a,$e,'report')),
+    '/api/registration/catalog'=>$this->checked($b,['event'],fn()=>$c->registrationCatalog($a,$e,$b['event'])),
+    '/api/registration/page'=>$this->checked($b,['event','after','limit'],fn()=>$c->registrationPage($a,$e,$b['event'],$b['after'],$b['limit'])),
+    '/api/report/summary'=>$this->checked($b,['event'],fn()=>$c->eventReport($a,$e,$b['event'],$this->mediaDir)),
+    '/api/hold'=>$c->holdStandard($a,$e,$b),
+    '/api/guest-hold','/api/discount-hold','/api/code-hold'=>$this->hold($a,$e,$path,$b),
+    '/api/confirm'=>$c->confirmManual($a,$e,$b,$this->ring->activeCrypto()),
+    '/api/expire'=>$this->checked($b,['event','limit'],fn()=>['expired'=>$c->expireHolds($a,$e,$b['event'],$b['limit'])]),
+    '/api/ticket/retrieve'=>$this->checked($b,['event','reservation'],fn()=>$c->retrieveTicket($a,$e,$b['event'],$b['reservation'],$this->ring,null,$this->mediaDir)),
+    '/api/qr/preview'=>$this->checked($b,['event','token'],fn()=>$c->previewQr($a,$e,$b['event'],$b['token'])),
+    '/api/qr/admit'=>$this->checked($b,['event','token','quantity','key'],fn()=>$c->admitQr($a,$e,$b['event'],$b['token'],$b['quantity'],$b['key'])),
+    '/api/qr/outcome'=>$this->checked($b,['event','key'],fn()=>$c->admissionOutcome($a,$e,$b['event'],$b['key'])),
+    '/api/adjustment/detail'=>$this->checked($b,['event','reservation'],fn()=>$c->reservationAdjustment($a,$e,$b['event'],$b['reservation'])),
+    '/api/adjustment/change'=>$this->adjust($a,$e,$b),
+    '/api/media/list'=>$this->checked($b,['event'],fn()=>$c->manageMedia($a,$e,$b['event'])),
+    '/api/media/upload'=>$this->checked($b,['event','version','role','image'],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],$b['role'],null,$b['image'],$this->mediaDir)),
+    '/api/media/remove'=>$this->checked($b,['event','version','asset'],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],'remove',$b['asset'],null,$this->mediaDir)),
+    '/api/brand/read'=>$this->emptyCall($b,fn()=>$c->readBrand($a,$e)),
+    '/api/brand/save'=>$c->saveBrand($a,$e,$b,$this->mediaDir),
+    '/api/iam/list','/api/iam/lifecycle/list'=>$this->emptyCall($b,fn()=>$c->staffDirectory($a,$e)),
+    '/api/iam/create','/api/iam/disable','/api/iam/lifecycle/password','/api/iam/lifecycle/role','/api/iam/lifecycle/reenable'=>$this->iam($a,$e,$path,$b),
+    default=>null};
+   if($r===null)$this->json(404,['error'=>'not_found']);$this->json(200,$r);
+  }catch(PDOException $x){$this->json(503,['error'=>'unavailable']);}
+  catch(\TypeError|\ValueError){$this->json(400,['error'=>'operation_rejected']);}
+  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance'],true)=>409,default=>400};$this->json($code,['error'=>'operation_rejected']);}
+  catch(Throwable){$this->json(503,['error'=>'unavailable']);}
+ }
+ private function checked(array $b,array $keys,callable $fn):array{self::fields($b,$keys);return $fn();}
+ private function emptyCall(array $b,callable $fn):array{return $this->checked($b,[],$fn);}
+ private function hold(string $a,string $e,string $path,array $b):array{
+  $keys=['event','type','first','last','phone','source','quantity','key'];
+  $extra=match($path){'/api/guest-hold'=>['category','inviter','reason'],'/api/discount-hold'=>['kind','value','reason'],default=>['code']};
+  self::fields($b,[...$keys,...$extra]);$base=array_intersect_key($b,array_flip($keys));
+  return match($path){'/api/guest-hold'=>$this->core->holdGuest($a,$e,$base,$b['category'],$b['inviter'],$b['reason']),'/api/discount-hold'=>$this->core->holdDiscount($a,$e,$base,$b['kind'],self::money($b['value']),$b['reason']),default=>$this->core->holdCode($a,$e,$base,$b['code'])};
+ }
+ private function manage(string $a,string $e,array $b):array{
+  $op=$b['action']??null;$id=$b['id']??null;$v=$b['version']??null;if(!is_string($id)||!is_int($v)||$v<1)throw new RuntimeException('invalid fields');
+  $base=['id','version','action'];$c=$this->core;
+  return match($op){
+   'metadata'=>$this->checked($b,[...$base,'title','venue','starts_at','ends_at','capacity','slug','summary'],fn()=>$c->saveEvent($a,$e,array_diff_key($b,['action'=>1]))),
+   'tariff_list'=>$this->checked($b,$base,fn()=>$c->tariffList($a,$e,$id)),
+   'tariff_save'=>$this->checked($b,[...$base,'type_id','name','price_irr','enabled'],fn()=>$c->saveTariff($a,$e,$id,$v,$b['type_id'],$b['name'],$b['price_irr'],$b['enabled'])),
+   'offers'=>$this->checked($b,[...$base,'group_min','group_percent','gift_paid','gift_free'],fn()=>$c->setOffers($a,$e,$id,$v,$b['group_min'],$b['group_percent'],$b['gift_paid'],$b['gift_free'])),
+   'code_create'=>$this->checked($b,[...$base,'code','kind','value','max_uses','expires_at'],fn()=>$c->setDiscountCode($a,$e,$id,$v,$b['code'],$b['kind'],self::money($b['value']),$b['max_uses'],$b['expires_at'],false)),
+   'code_disable'=>$this->checked($b,[...$base,'code'],fn()=>$c->setDiscountCode($a,$e,$id,$v,$b['code'],null,null,null,null,true)),
+   'cancel'=>$this->checked($b,[...$base,'reason','key'],fn()=>$c->cancelEvent($a,$e,$id,$v,$b['reason'],$b['key'])),
+   default=>$this->checked($b,$base,fn()=>$c->eventAction($a,$e,$id,$v,$op))};
+ }
+ private function adjust(string $a,string $e,array $b):array{
+  $keys=['event','reservation','version','operation','reason','key'];$extra=match($b['operation']??null){'correct'=>['first','last'],'refund'=>['amount_irr','method'],'cancel'=>[],default=>throw new RuntimeException('invalid fields')};
+  self::fields($b,[...$keys,...$extra]);return $this->core->adjustReservation($a,$e,$b+['first'=>null,'last'=>null,'amount_irr'=>null,'method'=>null]);
+ }
+ private function iam(string $a,string $e,string $path,array $b):array{
+  $op=basename($path);$keys=['manager_username','manager_password'];$c=$this->core;
+  if($op==='create')return $this->checked($b,[...$keys,'username','password','role','events'],fn()=>$c->createStaff($a,$e,$b['manager_username'],$b['manager_password'],$b['username'],$b['password'],$b['role'],$b['events']));
+  if($op==='disable'){
+   self::fields($b,[...$keys,'target']);$d=$c->staffDirectory($a,$e);$target=null;foreach($d['users'] as $u)if($u['id']===$b['target']&&$u['manageable'])$target=$u;
+   if(!$target)throw new RuntimeException('forbidden');$b['expected']=$target['epoch'];
+  }else self::fields($b,[...$keys,'target','expected',...($op==='role'?['role','events']:['password'])]);
+  return $c->changeStaff($a,$e,$b['manager_username'],$b['manager_password'],$b['target'],$b['expected'],$op,$b['password']??null,$b['role']??null,$b['events']??null);
+ }
+}
