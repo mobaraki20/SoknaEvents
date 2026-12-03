@@ -27,7 +27,7 @@ class Client:
  def data(self,path,b):
   c,r,_=self.req(path,b);assert c==200;return json.loads(r)
 import csv,io,subprocess,uuid
-from PIL import Image
+from PIL import Image,ImageChops,ImageStat
 try:
  a=Client();a.session();check('outer gate protects visual assets',a.req('/visual-snapshot.js',auth=False)[0]==401);check('unauthenticated material and report denied',a.req('/api/ticket/retrieve',{})[0]==401 and a.req('/api/report/summary',{})[0]==401)
  check('manager real login',a.login('qa-staff','disposable-staff-only')==200)
@@ -44,7 +44,9 @@ try:
    row=p.locator('#rows .reservation-row').filter(has=p.locator('b').filter(has_text=re.compile('^مخاطب '+last+'$')));expect(row).to_have_count(1);row.locator('.ticket-open').click();expect(p.locator('#ticket-card')).to_be_visible(timeout=20000);p.wait_for_function('!busy');p.wait_for_timeout(500)
    with p.expect_download(timeout=20000) as dl:p.click('#ticket-full')
    path=dl.value.path();raw=path.read_bytes();assert subprocess.check_output(['zbarimg','--quiet','--raw',str(path)],stderr=subprocess.DEVNULL).decode().strip()==token;dl.value.delete();p.click('#ticket-close');return raw
-  png1=download('آزمایشی',old['token']);png2=download('برند آزمایشی',historical['token']);check('real browser PNG and independently decoded QR',Image.open(io.BytesIO(png1)).convert('RGB').getpixel((10,10))==(15,107,102) and Image.open(io.BytesIO(png2)).convert('RGB').getpixel((10,10))==(36,82,122));check('historical logo panel rendered',Image.open(io.BytesIO(png2)).convert('RGB').getpixel((680,60))[0]>180)
+  png1=download('آزمایشی',old['token']);png2=download('برند آزمایشی',historical['token']);check('real browser PNG and independently decoded QR',Image.open(io.BytesIO(png1)).convert('RGB').getpixel((10,10))==(15,107,102) and Image.open(io.BytesIO(png2)).convert('RGB').getpixel((10,10))==(36,82,122));
+  # Verify the actual historical JPEG within its bounded white panel; center brightness depends on logo artwork.
+  canvas=Image.open(io.BytesIO(png2)).convert('RGB');logo=Image.open(io.BytesIO(base64.b64decode(historical['visual']['logo_jpeg'],validate=True))).convert('RGB');scale=min(180/logo.width,76/logo.height);lw=max(1,int(logo.width*scale+0.5));lh=max(1,int(logo.height*scale+0.5));x=592+(180-lw)/2;y=22+(76-lh)/2;expected=logo.resize((lw,lh),Image.Resampling.BILINEAR);actual=canvas.crop((round(x),round(y),round(x)+lw,round(y)+lh));delta=ImageStat.Stat(ImageChops.difference(actual,expected)).mean;check('historical logo panel rendered',canvas.getpixel((586,16))==(255,255,255) and max(delta)<18 and max(ImageStat.Stat(expected).stddev)>10)
   # Change active brand again after the previous profile's logo was removed. Neither old ticket may change.
   values=dict(revision=3,display_name='هویت تازه آزمایشی',product_name='Events QA',palette='charcoal',phone='',email='',logo_action='replace',image=base64.b64encode((ROOT/'release/public/brand-icon.png').read_bytes()).decode());latest=a.data('/api/brand/save',values);check('new active revision persisted',latest['revision']==4 and latest['palette']=='charcoal' and latest['logo_id'] is not None)
   check('historical material survives new active brand',a.data('/api/ticket/retrieve',dict(event=event,reservation=old_res))==old and a.data('/api/ticket/retrieve',dict(event=event,reservation=historical_res))==historical)
