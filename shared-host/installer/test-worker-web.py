@@ -1,4 +1,4 @@
-import json,os,hashlib
+import json,os,hashlib,subprocess
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 cfg=json.loads(Path(os.environ["INSTALL_QA_CONFIG"]).read_text())[""]["form"]
@@ -33,6 +33,17 @@ with sync_playwright() as p:
  assert post("offsite",fields|{"confirmed":False}).status==400
  assert post("offsite",fields,token="bad").status==403
  assert post("offsite",fields|{"sha256":"0"*64}).status==409
+ assert post("offsite",fields|{"password":"wrong password"}).status==429
+ assert post("status",{}).json()["offsite_confirmation"] is None
+ # Synthetic fixture only: advance the existing reauthentication window beyond its five-minute expiry.
+ # Never clear or bypass this limit in application code.
+ assert os.environ.get("GITHUB_ACTIONS")=="true"
+ subprocess.run(["sudo","-u","www-data","php8.3","-r",r'''
+ $root="/var/lib/sokna-first-root";require $root."/core/TransactionCore.php";require $root."/core/Installer.php";
+ $i=new \SoknaEvents\Install\Installer($root);$cfg=$i->readPrivate("config.json");$p=$i::connect($cfg["db"]);
+ if($p->query("SELECT DATABASE()")->fetchColumn()!=="sokna_shared_qa")throw new RuntimeException("QA database required");
+ $p->exec("UPDATE iam_reauth_window SET opened_at=UTC_TIMESTAMP(6)-INTERVAL 6 MINUTE");
+ '''],check=True)
  assert post("offsite",fields|{"password":"wrong password"}).status==403
  assert post("status",{}).json()["offsite_confirmation"] is None
  print("PASS offsite confirmation requires explicit consent, CSRF, matching receipt and manager reauthentication",flush=True)
