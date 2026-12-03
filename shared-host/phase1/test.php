@@ -138,7 +138,11 @@ check('closed admission preview',$g->previewQr(id(1),'1',id(16),$token)['status'
 reject(fn()=>$g->admitQr(id(1),'1',id(16),$token,1,'closed'),'admission closed');
 execq($p,'UPDATE events SET admission_to=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR WHERE id=?',[id(16)]);
 $ad=$g->admitQr(id(1),'1',id(16),$token,1,'admit-first');check('partial group admission exact',$ad['admitted']===1&&$ad['remaining']===1&&$g->previewQr(id(1),'1',id(16),$token)['status']==='partial');
-check('admission exact replay no extra entry',$g->admitQr(id(1),'1',id(16),$token,1,'admit-first')===$ad&&(int)$p->query('SELECT COUNT(*) FROM admissions')->fetchColumn()===1);
+ $replayed=$g->admitQr(id(1),'1',id(16),$token,1,'admit-first');
+// MySQL native JSON canonicalizes object key order; compare exact key set and strict value types independently of order.
+$expected=$ad;ksort($expected);ksort($replayed);
+check('admission replay exact fields and types',$replayed===$expected);
+check('admission replay does not add ledger row',(int)$p->query('SELECT COUNT(*) FROM admissions')->fetchColumn()===1);
 reject(fn()=>$g->admitQr(id(1),'1',id(16),$token,2,'admit-first'),'idempotency mismatch');check('changed admission replay denied',true);
 reject(fn()=>$g->admitQr(id(1),'1',id(16),$token,2,'too-many'),'admission exceeds remaining');check('admission cannot exceed quantity',true);
 $ad2=$g->admitQr(id(1),'1',id(16),$token,1,'admit-last');check('full admission and used state',$ad2['remaining']===0&&$g->previewQr(id(1),'1',id(16),$token)['status']==='used');
