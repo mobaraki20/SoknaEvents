@@ -57,7 +57,8 @@ try:
  removed=a.data('/api/brand/save',dict(values,revision=2,palette='plum',phone='',email='',logo_action='remove'));check('remove resets active logo and contacts',removed['revision']==3 and removed['logo_id'] is None and removed['phone']==removed['email']=='' and removed['palette']=='plum')
  check('previous logo no longer public but file preserved',a.req('/api/brand/logo?id='+lid)[0]==404 and subprocess.check_output(['sudo','-u','www-data','sha256sum',str(ROOT/'private/media'/(lid+'.jpg'))],text=True).split()[0]==digest)
  check('blocked routes remain absent',a.req('/api/public/checkout',{})[0]==404 and a.req('/candidate/030_brand_appearance.sql')[0]==404 and a.req('/api/recovery/restore',{})[0]==404)
- check('logout denies settings but public projection remains',a.req('/api/logout',{})[0]==200 and a.req('/api/brand/read',{})[0]==401 and a.req('/api/public/brand')[0]==200)
+ # Logout rotates both session ID and CSRF; the next request must use the new token.
+ c,raw,h=a.req('/api/logout',{}); logged_out=json.loads(raw);old_csrf=a.csrf;a.csrf=logged_out.get('csrf','');check('logout denies settings but public projection remains',c==200 and logged_out.get('authenticated') is False and bool(a.csrf) and a.csrf!=old_csrf and a.req('/api/brand/read',{})[0]==401 and a.req('/api/public/brand')[0]==200)
  complete=True
 finally:
  OUT.parent.mkdir(exist_ok=True);OUT.write_text(json.dumps({'scope':'actual local CA TLS Nginx PHP-FPM PostgreSQL GD and Chromium, versioned brand profile; private synthetic opt-in only; no production or checkout','checks':checks,'all_pass':complete and all(x['passed'] for x in checks)},indent=2))

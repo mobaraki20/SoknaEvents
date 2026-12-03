@@ -216,7 +216,7 @@ jobs:
           cp 'qa/brand-web-v0471/qa/staging/seed_brand_module.php' "$work/qa/staging/seed_brand_module.php"
           test "$(sha256sum 'qa/brand-web-v0471/qa/staging/check_brand_history.php' | cut -d' ' -f1)" = 'cc6850f1a5fa3736b0542a5fe64503a4c518bad8caffc38cea73db2c34e26328'
           cp 'qa/brand-web-v0471/qa/staging/check_brand_history.php' "$work/qa/staging/check_brand_history.php"
-          test "$(sha256sum 'qa/brand-web-v0471/qa/staging/test_brand_https.py' | cut -d' ' -f1)" = 'fc614aa22361e8a5d3ad447545136b5f70a4ca53806d0266f4b554ad0ae81d53'
+          test "$(sha256sum 'qa/brand-web-v0471/qa/staging/test_brand_https.py' | cut -d' ' -f1)" = 'babf55b76d66260eca392ba3085e5fcf67962f1bcf5abe3f7ee2f334ffb7b9e5'
           cp 'qa/brand-web-v0471/qa/staging/test_brand_https.py' "$work/qa/staging/test_brand_https.py"
           test "$(sha256sum 'qa/brand-web-v0471/qa/staging/qualify_stage_brand.sh' | cut -d' ' -f1)" = 'dc1efac8074aefe83d2d5892274b19647caa0767b6cdcc60557ad22624cf3dda'
           cp 'qa/brand-web-v0471/qa/staging/qualify_stage_brand.sh' "$work/qa/staging/qualify_stage_brand.sh"
