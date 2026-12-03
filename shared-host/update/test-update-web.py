@@ -28,6 +28,14 @@ with sync_playwright() as p:
  check("status available with no ordinary session",act("status")["current"]=="baseline")
  expect(page.locator("#phase-title")).to_have_text("آماده");expect(page.locator("#result pre")).to_have_count(0)
  check("maintenance status renders human-readable Persian instead of raw JSON",True)
+ # Before any update there is a scheduled snapshot but no pinned recovery point.
+ # The choice of archive type is explicit; a missing pin is not silently replaced.
+ params={"recovery_key":key,"backup_password":"Synthetic emergency archive before update!"}
+ absent=ctx.request.post(origin+"/emergency.php",form=params|{"mode":"pinned"},headers={"Origin":origin})
+ check("missing recovery pin does not silently substitute automatic snapshot",absent.status==400)
+ automatic=ctx.request.post(origin+"/emergency.php",form=params|{"mode":"automatic"},headers={"Origin":origin})
+ check("automatic emergency export works before first update with no pin",automatic.ok and automatic.headers["x-backup-kind"]=="automatic" and automatic.body()[:11]==b"SOKNA-SKB1\n")
+
  # Rebuild a copy with a changed UI entry but original signature/manifest.
  bad=temp/"tampered-update.zip"
  with zipfile.ZipFile(pkg) as src,zipfile.ZipFile(bad,"w") as dst:
