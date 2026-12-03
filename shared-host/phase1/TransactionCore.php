@@ -35,6 +35,7 @@ final class TransactionCore {
   $db->exec("SET NAMES utf8mb4 COLLATE utf8mb4_bin");
   $db->exec("SET SESSION sql_mode='STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO'");
   $db->exec("SET SESSION innodb_lock_wait_timeout=5");
+  if(!$this->paymentCandidate&&(int)$db->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN('payment_intents','payment_observations')")->fetchColumn()>0)throw new RuntimeException('payment disabled');
  }
  private function q(string $sql,array $args=[]):\PDOStatement{$s=$this->db->prepare($sql);$s->execute($args);return $s;}
  private function row(string $sql,array $args=[]):?array{return $this->q($sql,$args)->fetch(PDO::FETCH_ASSOC)?:null;}
@@ -353,6 +354,13 @@ final class TransactionCore {
    if($this->row('SELECT 1 FROM payment_intents WHERE provider=? AND authority=?',[$provider,$authority]))throw new RuntimeException('payment authority collision');
    $this->q("UPDATE payment_intents SET state='pending',authority=?,updated_at=? WHERE id=?",[$authority,$this->moment(),$id]);
    return $this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
+  });
+ }
+ /** For the trusted gateway adapter only; never expose authority in customer status. */
+ public function paymentVerificationDescriptor(string $id):array{
+  self::payId($id);return $this->atomic(function()use($id){
+   [$ev,$r,$i]=$this->payLock($id);if($i['authority']===null)throw new RuntimeException('payment authority required');
+   return ['intent'=>$id,'provider'=>$i['provider'],'authority'=>$i['authority'],'amount_irr'=>(string)$i['amount_irr']];
   });
  }
  /** Verified server evidence only. Keep prior credit intact when contradictions are found. */

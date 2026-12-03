@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-require __DIR__.'/../phase1/TransactionCore.php';require __DIR__.'/PaymentDecision.php';
+require __DIR__.'/../phase1/TransactionCore.php';require __DIR__.'/PaymentDecision.php';require __DIR__.'/PaymentCoordinator.php';
 use SoknaEvents\SharedHost\TransactionCore as C;
 use SoknaEvents\TicketKeyring;
 if(getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||!preg_match('/^[1-9][0-9]{0,4}$/D',(string)getenv('DB_PORT')))throw new RuntimeException('CI only');
@@ -78,6 +78,19 @@ $barrier=sys_get_temp_dir().'/qa-pay-'.bin2hex(random_bytes(16));$file=$barrier.
 foreach([1,2] as $n){$proc=proc_open([PHP_BINARY,__FILE__,'race',$barrier,$file],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);if(!is_resource($proc))throw new RuntimeException('worker');fclose($pipes[0]);$workers[]=[$proc,$pipes];}
 touch($barrier);$out=[];try{foreach($workers as [$proc,$pipes]){$out[]=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);if(proc_close($proc)!==0)throw new RuntimeException($err);}}finally{unlink($barrier);unlink($file);}
 check('parallel verification produces one ledger and ticket',$out===['credited','credited']&&counts($r6)===[1,1]);
+// Real persistence with a synthetic provider adapter; no network or credentials.
+$gateway=new class implements \SoknaEvents\Payment\PaymentGateway{
+ public int $starts=0;public bool $timeout=true;public array $seen=[];
+ public function initiate(array $b):array{$this->starts++;$this->seen=$b;return ['authority'=>'qa-coordinator-auth'];}
+ public function verify(array $b):array{if($this->timeout)throw new RuntimeException('synthetic timeout');return ['intent'=>$b['intent'],'provider'=>$b['provider'],'authority'=>$b['authority'],'outcome'=>'verified','amount_irr'=>$b['amount_irr'],'receipt'=>'qa-coordinator-receipt'];}
+};
+$coordinator=new \SoknaEvents\Payment\PaymentCoordinator($provider,$gateway,$g->preparePayment(...),$g->claimPaymentDispatch(...),$g->bindPaymentAuthority(...),$g->paymentVerificationDescriptor(...),fn($id,$proof)=>reconcile($id,$proof));
+[$r8,$k8]=hold(17);$s=$coordinator->start($phone,$r8,$k8);$i8=$s['intent'];
+check('coordinator creates durable intent and binds actual stored authority',$s['state']==='pending'&&$gateway->seen===['intent'=>$i8,'provider'=>$provider,'amount_irr'=>'125000']&&$g->paymentVerificationDescriptor($i8)['authority']==='qa-coordinator-auth'&&!isset($s['authority']));
+check('coordinator retries start without external re-dispatch',$coordinator->start($phone,$r8,$k8)===$s&&$gateway->starts===1);
+check('coordinator persists unknown verification without finance',$coordinator->refresh($i8)['state']==='unknown'&&counts($r8)===[0,0]);
+$gateway->timeout=false;check('coordinator reconciles verified response into actual ledger and ticket',$coordinator->refresh($i8)['state']==='credited'&&counts($r8)===[1,1]);
+check('coordinator verified retry remains exactly one credit',$coordinator->refresh($i8)['state']==='credited'&&counts($r8)===[1,1]);
 [$r7,$k7,$i7]=prep(16);bind($i7,'auth-16');
 $p->exec("ALTER TABLE tickets ADD CONSTRAINT qa_payment_fault CHECK(reservation_id<>'".$r7."')");
 try{reconcile($i7,proof($i7,'auth-16','receipt-16'));throw new RuntimeException('failure not triggered');}catch(PDOException){}
