@@ -101,7 +101,7 @@ function maintenance_secure_backup_encrypt_file(string $sourcePath, string $dest
     if (!is_file($sourcePath) || !is_readable($sourcePath)) throw new RuntimeException('فایل پشتیبان برای رمزنگاری قابل خواندن نیست.');
     $sourceSize = (int)(filesize($sourcePath) ?: 0);
     if ($sourceSize < 1 || $sourceSize > MAINTENANCE_SECURE_BACKUP_MAX_PLAINTEXT_BYTES) throw new RuntimeException('حجم فایل پشتیبان برای خروج امن معتبر نیست.');
-    if (is_file($destinationPath)) throw new RuntimeException('فایل موقت خروج امن از قبل وجود دارد.');
+    if (file_exists($destinationPath) || is_link($destinationPath)) throw new RuntimeException('فایل موقت خروج امن از قبل وجود دارد.');
 
     $salt = random_bytes(SODIUM_CRYPTO_PWHASH_SALTBYTES);
     $key = maintenance_secure_backup_derive_key($passphrase, $salt, MAINTENANCE_SECURE_BACKUP_KDF_OPSLIMIT, MAINTENANCE_SECURE_BACKUP_KDF_MEMLIMIT);
@@ -180,7 +180,7 @@ function maintenance_secure_backup_decrypt_file(string $sourcePath, string $dest
     $encryptedSize = (int)(filesize($sourcePath) ?: 0);
     $maxEncrypted = MAINTENANCE_SECURE_BACKUP_MAX_PLAINTEXT_BYTES + (4 * 1024 * 1024);
     if ($encryptedSize < strlen(MAINTENANCE_SECURE_BACKUP_MAGIC) + 4 || $encryptedSize > $maxEncrypted) throw new RuntimeException('حجم فایل پشتیبان امن معتبر نیست.');
-    if (is_file($destinationPath)) throw new RuntimeException('فایل موقت بازیابی از قبل وجود دارد.');
+    if (file_exists($destinationPath) || is_link($destinationPath)) throw new RuntimeException('فایل موقت بازیابی از قبل وجود دارد.');
 
     $input = fopen($sourcePath, 'rb');
     if (!$input) throw new RuntimeException('فایل پشتیبان امن باز نشد.');

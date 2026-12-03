@@ -65,6 +65,8 @@ try {
     $foreign=$dir.'/foreign.skb';$foreignOut=$dir.'/foreign.tar.gz';symlink($dir.'/not-created',$foreignOut);
     dev19_expect_failure(fn()=>maintenance_secure_backup_decrypt_file($encrypted,$foreignOut,$passphrase),'symlink destination');
     if(!is_link($foreignOut)||file_exists($dir.'/not-created'))throw new RuntimeException('Symlink modified.');
+    dev19_expect_failure(fn()=>maintenance_secure_backup_encrypt_file($source,$foreignOut,$passphrase),'symlink export destination');
+    if(!is_link($foreignOut)||file_exists($dir.'/not-created'))throw new RuntimeException('Symlink modified on export.');
     unlink($foreignOut);
     echo "PASS: inherited Persian passphrase, multi-frame roundtrip, confidentiality, wrong password, tamper, truncation, trailing bytes, existing files, 0600, symlink rejection.\n";
     echo "dev19 secure backup runtime PASS: authenticated roundtrip, no plaintext sentinel, wrong-pass/tamper/truncation fail closed.\n";
