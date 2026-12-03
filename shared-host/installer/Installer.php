@@ -4,6 +4,10 @@ namespace SoknaEvents\Install;
 use PDO;use RuntimeException;use Throwable;
 final class Installer {
  public const RELEASE='shared-host-first-use-qa1';
+ private const MYSQL_PAYMENT="ALTER TABLE payment_entries DROP CHECK \x60payment_entries_chk_3\x60, ADD CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))";
+ private const MARIA_PAYMENT="ALTER TABLE payment_entries MODIFY COLUMN method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method IN('cash','card_to_card','pos','online'))";
+ private const MYSQL_MARKER='-- SOKNA_ENGINE_MYSQL: ';
+ private const MARIA_MARKER='-- SOKNA_ENGINE_MARIADB: ';
  public function __construct(private string $root){
   if(realpath($root)!==$root||!is_dir($root)||is_link($root)||(fileperms($root)&0077)!==0||!is_writable($root))throw new RuntimeException('private_root');
  }
@@ -44,7 +48,22 @@ final class Installer {
   $names=$p->query('SELECT TABLE_NAME,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME')->fetchAll(PDO::FETCH_ASSOC);
   $out=[];foreach($names as $n){$t=$n['TABLE_NAME'];if($n['TABLE_TYPE']!=='BASE TABLE'||!preg_match('/^[a-z_]+$/D',$t))throw new RuntimeException('database_not_empty');$r=$p->query('SHOW CREATE TABLE '.$t)->fetch(PDO::FETCH_NUM);$out[$t]=hash('sha256',$r[1]);}ksort($out);return $out;
  }
- private static function statements(string $schema):array{
+ private static function databaseEngine(PDO $p):string{return stripos((string)$p->query('SELECT VERSION()')->fetchColumn(),'MariaDB')!==false?'mariadb':'mysql';}
+ /** One portable package contract, with reviewed engine-specific DDL in exact tagged lines.
+  * The archive supplies no executable SQL; only the locally verified package supplies this contract. */
+ public static function canonicalPaymentSchema(string $base,string $extension):string{
+  if(self::candidateEngine($base)!==null||substr_count($base,"CHECK(method IN('cash','card_to_card','pos'))")!==1)throw new RuntimeException('schema_invalid');
+  $parts=self::statements($extension);
+  if(count($parts)!==2||!str_starts_with($parts[0],'CREATE TABLE payment_intents (')||!str_starts_with($parts[1],'CREATE TABLE payment_observations ('))throw new RuntimeException('schema_invalid');
+  return rtrim($base)."\n\n".self::MYSQL_MARKER.self::MYSQL_PAYMENT.";\n".self::MARIA_MARKER.self::MARIA_PAYMENT.";\n".rtrim($extension)."\n";
+ }
+ private static function statements(string $schema,?string $engine=null):array{
+  if(str_contains($schema,'-- SOKNA_ENGINE_')){
+   if(self::candidateEngine($schema)!=='dual'||!in_array($engine,['mysql','mariadb'],true))throw new RuntimeException('schema_engine');
+   $line=$engine==='mysql'?self::MYSQL_MARKER.self::MYSQL_PAYMENT.';':self::MARIA_MARKER.self::MARIA_PAYMENT.';';
+   $sqlLine=$engine==='mysql'?self::MYSQL_PAYMENT.';':self::MARIA_PAYMENT.';';
+   $schema=str_replace($line,$sqlLine,$schema);
+  }
   $sql=preg_replace('/^--.*$/m','',$schema);$parts=array_values(array_filter(array_map('trim',explode(';',$sql))));
   foreach($parts as $s)if(!preg_match('/^(CREATE TABLE|ALTER TABLE) [a-z_]+ /D',$s))throw new RuntimeException('schema_invalid');return $parts;
  }
@@ -53,17 +72,41 @@ final class Installer {
   $i=preg_match('/^CREATE TABLE payment_intents \(/m',$schema)===1;
   $o=preg_match('/^CREATE TABLE payment_observations \(/m',$schema)===1;
   if($i!==$o)throw new RuntimeException('schema_invalid');
+  if(str_contains($schema,'-- SOKNA_ENGINE_')){
+   if(!$i||substr_count($schema,'-- SOKNA_ENGINE_')!==2||substr_count($schema,self::MYSQL_MARKER.self::MYSQL_PAYMENT.";\n")!==1||substr_count($schema,self::MARIA_MARKER.self::MARIA_PAYMENT.";\n")!==1||preg_match('/^ALTER TABLE payment_entries (MODIFY COLUMN|DROP CHECK) /m',$schema))throw new RuntimeException('schema_invalid');
+   return 'dual';
+  }
   if(!$i)return null;
   if(preg_match_all('/^ALTER TABLE payment_entries (MODIFY COLUMN|DROP CHECK) /m',$schema,$m)!==1)throw new RuntimeException('schema_invalid');
   return $m[1][0]==='MODIFY COLUMN'?'mariadb':'mysql';
  }
  private static function installConnection(array $b,string $schema):PDO{
   $engine=self::candidateEngine($schema);$p=self::openDatabase($b,$engine!==null);
-  if($engine!==null){
-   $actual=stripos((string)$p->query('SELECT VERSION()')->fetchColumn(),'MariaDB')!==false?'mariadb':'mysql';
-   if($actual!==$engine)throw new RuntimeException('schema_engine');
-  }
+  if($engine!==null&&$engine!=='dual'&&self::databaseEngine($p)!==$engine)throw new RuntimeException('schema_engine');
   return $p;
+ }
+ public static function schemaHasPayment(string $schema):bool{return self::candidateEngine($schema)!==null;}
+ /** A verified release may connect during a journaled migration, before all target tables exist. */
+ public static function connectSchema(array $b,string $schema,string $expected):PDO{
+  if(!preg_match('/^[a-f0-9]{64}$/D',$expected)||!hash_equals($expected,hash('sha256',$schema)))throw new RuntimeException('schema mismatch');
+  return self::installConnection($b,$schema);
+ }
+ /** Ordinary installed runtime must have every exact table in the trusted local contract. */
+ public static function installedConnection(array $cfg,string $path):array{
+  if(!is_file($path)||is_link($path)||realpath($path)!==$path||filesize($path)>1048576)throw new RuntimeException('schema mismatch');
+  $schema=file_get_contents($path);$p=self::connectSchema($cfg['db'],$schema,$cfg['schema']);
+  preg_match_all('/^CREATE TABLE ([a-z_]+) \(/m',$schema,$m);$expected=$m[1];sort($expected);
+  $actual=[];foreach($p->query('SELECT TABLE_NAME,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchAll(PDO::FETCH_ASSOC) as $row){if($row['TABLE_TYPE']!=='BASE TABLE')throw new RuntimeException('schema mismatch');$actual[]=$row['TABLE_NAME'];}sort($actual);
+  if($actual!==$expected)throw new RuntimeException('schema mismatch');
+  return [$p,self::schemaHasPayment($schema)];
+ }
+ public static function ensureAuditPrincipal(PDO $p):void{
+  if(!$p->inTransaction())throw new RuntimeException('principal transaction');
+  $id=\SoknaEvents\SharedHost\TransactionCore::PUBLIC_AUDIT_ACTOR;$name=\SoknaEvents\SharedHost\TransactionCore::PUBLIC_AUDIT_NAME;
+  $q=$p->prepare('SELECT id,org_id,username,enabled,auth_epoch FROM users WHERE id=? OR username=? FOR UPDATE');$q->execute([$id,$name]);$rows=$q->fetchAll(PDO::FETCH_ASSOC);
+  if(!$rows){self::q($p,"INSERT INTO users VALUES(?,'installation',?,?,0,1,UTC_TIMESTAMP(6))",[$id,$name,password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID)]);return;}
+  $u=$rows[0];if(count($rows)!==1||$u['id']!==$id||$u['org_id']!=='installation'||$u['username']!==$name||(int)$u['enabled']!==0||(string)$u['auth_epoch']!=='1')throw new RuntimeException('public audit principal mismatch');
+  foreach(['user_roles','event_access'] as $table){$q=$p->prepare('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?');$q->execute([$id]);if((int)$q->fetchColumn()!==0)throw new RuntimeException('public audit principal mismatch');}
  }
  public function run(array $b,string $token,string $origin,string $prefix,string $schema):array{
   $lock=$this->lock();
@@ -73,8 +116,8 @@ final class Installer {
    if(in_array(false,self::requirements(),true))throw new RuntimeException('requirements');
    $name=trim($b['admin_user']??'');$pass=$b['admin_password']??'';$brand=trim($b['brand']??'');
    if(!preg_match('/^[a-z][a-z0-9._-]{2,63}$/D',$name)||strlen($pass)<16||strlen($pass)>256||str_contains($pass,"\0")||!preg_match('//u',$pass)||!preg_match('/\A[^\p{Cc}]{1,120}\z/u',$brand))throw new RuntimeException('admin_fields');
-   $p=self::installConnection($b,$schema);$sql=self::statements($schema);$digest=hash('sha256',$schema);
-   $target=hash('sha256',json_encode([$b['db_host'],$b['db_port'],$b['db_name'],$b['db_user'],$origin,$prefix],JSON_THROW_ON_ERROR));
+   $p=self::installConnection($b,$schema);$sql=self::statements($schema,self::databaseEngine($p));$digest=hash('sha256',$schema);
+   $target=hash('sha256',json_encode([$b['db_host'],$b['db_port'],$b['db_name'],$b['db_user'],$origin,$prefix,...(self::schemaHasPayment($schema)?[self::databaseEngine($p)]:[])],JSON_THROW_ON_ERROR));
    // Database advisory lock also prevents two different package copies installing into the same DB.
    $dbLock='sokna-install-'.substr(hash('sha256',(string)$p->query('SELECT DATABASE()')->fetchColumn()),0,40);
    $s=$p->prepare('SELECT GET_LOCK(?,0)');$s->execute([$dbLock]);if((int)$s->fetchColumn()!==1)throw new RuntimeException('busy');
@@ -111,7 +154,7 @@ final class Installer {
       foreach([['stage-admission',['admission.confirm:event']],['stage-report-reader',['reports.read']],['stage-registration',['payments.manual','reservations.confirm','reservations.write','tickets.distribute']]] as [$role,$perms]){$id=self::uuid();self::q($p,'INSERT INTO roles VALUES(?,?)',[$id,$role]);foreach($perms as $perm)self::q($p,'INSERT INTO role_permissions VALUES(?,?)',[$id,$perm]);}
       self::q($p,"INSERT INTO users VALUES(?,'installation',?,?,1,1,UTC_TIMESTAMP(6))",[$uid,$name,password_hash($pass,PASSWORD_ARGON2ID)]);
       self::q($p,'INSERT INTO user_roles VALUES(?,?)',[$uid,$rid]);
-      if(self::candidateEngine($schema)!==null)self::q($p,"INSERT INTO users VALUES(?,'installation',?,?,0,1,UTC_TIMESTAMP(6))",[\SoknaEvents\SharedHost\TransactionCore::PUBLIC_AUDIT_ACTOR,\SoknaEvents\SharedHost\TransactionCore::PUBLIC_AUDIT_NAME,password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID)]);
+      if(self::schemaHasPayment($schema))self::ensureAuditPrincipal($p);
       self::q($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',1,?,'رویدادها','{}',UTC_TIMESTAMP(6))",[$bid,$brand]);
       self::q($p,"INSERT INTO active_brands VALUES('installation',?)",[$bid]);$p->commit();
      }catch(Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
@@ -149,7 +192,7 @@ final class Installer {
      foreach(['ROUTINES'=>'ROUTINE_SCHEMA','TRIGGERS'=>'TRIGGER_SCHEMA','EVENTS'=>'EVENT_SCHEMA'] as $t=>$col)if((int)$p->query("SELECT COUNT(*) FROM information_schema.$t WHERE $col=DATABASE()")->fetchColumn()!==0)throw new RuntimeException('database_not_empty');
      foreach(['sessions','media','backups'] as $d){$f=$this->file($d);if(!is_dir($f)&&!mkdir($f,0700))throw new RuntimeException('private_write');\SoknaEvents\Recovery\Maintenance::privateDir($f);if(count(scandir($f))!==2)throw new RuntimeException('private_file');}
      $state=['release'=>self::RELEASE,'schema'=>hash('sha256',$schema),'phase'=>'restore_running','next'=>0,'inventory'=>[]];$this->atomicFile('install-state.json',$state);
-     foreach(self::statements($schema) as $sql)$p->exec($sql);
+     foreach(self::statements($schema,self::databaseEngine($p)) as $sql)$p->exec($sql);
      $keys=\SoknaEvents\Recovery\BusinessSnapshot::restoreEmpty($p,$this->root.'/media',$plain,$schema,self::RELEASE);
      $state['phase']='restored';$state['inventory']=self::inventory($p);$this->atomicFile('install-state.json',$state);
      $config=['release'=>self::RELEASE,'schema'=>hash('sha256',$schema),'origin'=>$origin,'prefix'=>$prefix,'db'=>array_intersect_key($b,array_flip(['db_host','db_port','db_name','db_user','db_password'])),'keys'=>$keys,'dummy'=>password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID),'rate'=>bin2hex(random_bytes(32))];

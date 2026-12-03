@@ -56,18 +56,18 @@ final class Control {
     $m=$this->slots->candidateManifest($s['candidate']);if($m['mode']==='migration'){$migration->prepare($cfg,$m);return $this->status();}
     $dir=$this->slots->activeCore();
     require_once $dir.'/TransactionCore.php';require_once $dir.'/Installer.php';require_once $dir.'/BackupWorker.php';
-    $p=\SoknaEvents\Install\Installer::connect($cfg['db']);
+    [$p]=\SoknaEvents\Install\Installer::installedConnection($cfg,$dir.'/schema.sql');
     $r=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($p,$this->root,$cfg);$this->slots->beginProbe($r['receipt']);
     return $this->status();
    }
    if($action==='probe'){
     $dir=$this->slots->probeCore();
     require_once $dir.'/TransactionCore.php';require_once $dir.'/Installer.php';require_once $dir.'/PortableWeb.php';require_once $dir.'/BackupWorker.php';
-    $p=\SoknaEvents\Install\Installer::connect($cfg['db']);$core=new \SoknaEvents\SharedHost\TransactionCore($p);
+    [$p,$paymentSchema]=\SoknaEvents\Install\Installer::installedConnection($cfg,$dir.'/schema.sql');$core=new \SoknaEvents\SharedHost\TransactionCore($p,$paymentSchema);
     $p->exec('SET TRANSACTION READ ONLY');$p->beginTransaction();
     try{
      $brand=$core->publishedBrand();$events=$core->publishedEvents();
-     $ok=isset($brand['display_name'])&&is_array($events)&&(int)$p->query('SELECT COUNT(*) FROM users')->fetchColumn()>=1&&(int)$p->query('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchColumn()===25;
+     $ok=isset($brand['display_name'])&&is_array($events)&&(int)$p->query('SELECT COUNT(*) FROM users')->fetchColumn()>=1&&(int)$p->query('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchColumn()===($paymentSchema?27:25);
      $p->rollBack();
     }finally{if($p->inTransaction())$p->rollBack();}
     $this->slots->completeProbe(fn($path)=>$path===$dir&&$ok);return $this->status();

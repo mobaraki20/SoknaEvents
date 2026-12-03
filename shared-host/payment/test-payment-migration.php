@@ -30,7 +30,8 @@ echo json_encode($ref->query("SELECT t.CONSTRAINT_NAME,c.CHECK_CLAUSE FROM infor
 // No weakening of SHOW CREATE fingerprints; the target contract includes the
 // engine-specific constraint replacement chosen from actual baseline metadata.
 $steps=[];$statements=M::paymentStatements($ref);
-$target=rtrim($source)."\n\n".implode(";\n",$statements).";\n";
+$engineTarget=rtrim($source)."\n\n".implode(";\n",$statements).";\n";
+$target=Installer::canonicalPaymentSchema($source,$extension);
 $to=hash('sha256',$target);
 $expected=array_values(array_filter(array_map('trim',explode(';',preg_replace('/^--.*$/m','',$extension)))));
 check('factory uses exact candidate table statements',array_slice($statements,1)===$expected);
@@ -39,11 +40,15 @@ $freshFields=dbFields('sokna_pay_mig_fresh')+['admin_user'=>'qa-manager','admin_
 $fresh=Installer::connect($freshFields);$freshRoot=root();$freshToken=bin2hex(random_bytes(32));
 writePrivate($freshRoot.'/install-token.json',json_encode(['sha256'=>hash('sha256',$freshToken)]));
 $freshInstaller=new Installer($freshRoot);
-$wrongTarget=str_replace($statements[0],str_contains($statements[0],'MODIFY COLUMN')?'ALTER TABLE payment_entries DROP CHECK wrong':'ALTER TABLE payment_entries MODIFY COLUMN method VARCHAR(16)',$target);
+$wrongTarget=str_replace($statements[0],str_contains($statements[0],'MODIFY COLUMN')?'ALTER TABLE payment_entries DROP CHECK wrong':'ALTER TABLE payment_entries MODIFY COLUMN method VARCHAR(16)',$engineTarget);
 reject(fn()=>$freshInstaller->run($freshFields,$freshToken,'https://fresh.invalid','/events',$wrongTarget),'schema_engine','wrong engine schema refused before DDL');
 check('wrong engine leaves empty database and no journal',(int)$fresh->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")->fetchColumn()===0&&!file_exists($freshRoot.'/install-state.json'));
 $installed=$freshInstaller->run($freshFields,$freshToken,'https://fresh.invalid','/events',$target);
 $freshCfg=$freshInstaller->readPrivate('config.json');
+writePrivate($freshRoot.'/schema.sql',$target);[$checked,$payment]=Installer::installedConnection($freshCfg,$freshRoot.'/schema.sql');
+check('installed connection accepts exact canonical payment catalog',$payment&&M::fingerprint($checked)===M::fingerprint($fresh));
+$wrongCfg=$freshCfg;$wrongCfg['schema']=str_repeat('f',64);
+reject(fn()=>Installer::installedConnection($wrongCfg,$freshRoot.'/schema.sql'),'schema mismatch','installed connection refuses untrusted schema digest');
 check('actual installer provisions exact candidate schema and consumes token',$installed['tables']===27&&$freshCfg['schema']===$to&&$freshCfg['prefix']==='/events'&&!file_exists($freshRoot.'/install-token.json'));
 $qa=$fresh->prepare('SELECT username,enabled,auth_epoch FROM users WHERE id=?');$qa->execute([C::PUBLIC_AUDIT_ACTOR]);$u=$qa->fetch(PDO::FETCH_ASSOC);
 $qr=$fresh->prepare('SELECT COUNT(*) FROM user_roles WHERE user_id=?');$qr->execute([C::PUBLIC_AUDIT_ACTOR]);

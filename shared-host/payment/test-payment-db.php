@@ -21,7 +21,7 @@ check('fresh isolated candidate database',q($p,'SELECT DATABASE()')->fetchColumn
 $source=file_get_contents(__DIR__.'/../phase1/schema.sql');
 foreach(explode(';',preg_replace('/^--.*$/m','',$source)) as $sql)if(trim($sql)!=='')$p->exec(trim($sql));
 $statements=M::paymentStatements($p);foreach($statements as $sql)$p->exec($sql);
-$schema=rtrim($source)."\n\n".implode(";\n",$statements).";\n";
+$schema=Installer::canonicalPaymentSchema($source,file_get_contents(__DIR__.'/candidate.sql'));
 check('candidate 27 tables, existing product schema unchanged',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===27);
 $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");$p->exec("INSERT INTO iam_mutex VALUES('installation')");
 $hash=password_hash('disposable-payment-only',PASSWORD_ARGON2ID);
@@ -118,7 +118,9 @@ $installer=new Installer($restoreRoot);$p2=Installer::connect($fields);
 reject(fn()=>$installer->restore($fields,$token,'https://restore.invalid','/events',$source,$archive['path'],$pw),'incompatible backup','installer rejects legacy schema for payment archive');
 check('incompatible restore makes no database or journal changes',(int)$p2->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")->fetchColumn()===0&&!file_exists($restoreRoot.'/install-state.json'));
 $installer->restore($fields,$token,'https://restore.invalid','/events',$schema,$archive['path'],$pw);
-$cfg=$installer->readPrivate('config.json');$restored=$cfg['keys'];$g2=new C($p2,true);$ring2=new TicketKeyring($restored,'initial');
+$cfg=$installer->readPrivate('config.json');$restored=$cfg['keys'];
+file_put_contents($restoreRoot.'/schema.sql',$schema);chmod($restoreRoot.'/schema.sql',0600);
+[$checked,$payment]=Installer::installedConnection($cfg,$restoreRoot.'/schema.sql');check('restored canonical installed contract accepts all 27 tables',$payment&&M::fingerprint($checked)===M::fingerprint($p2));$g2=new C($p2,true);$ring2=new TicketKeyring($restored,'initial');
 check('actual installer restore publishes target configuration only after success',$cfg['schema']===hash('sha256',$schema)&&$cfg['prefix']==='/events'&&$cfg['origin']==='https://restore.invalid'&&$installer->readPrivate('install-state.json')['phase']==='restored'&&!file_exists($restoreRoot.'/install-token.json'));
 if(M::fingerprint($p2)!==M::fingerprint($p)){
  foreach($p->query('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME')->fetchAll(PDO::FETCH_COLUMN) as $table){
@@ -140,7 +142,7 @@ reject(fn()=>new C($p2),'payment disabled','legacy runtime refuses payment schem
 // Rewrite an internally consistent manifest but corrupt one observation. Structural
 // checks pass; semantic restore must refuse and roll back every inserted row.
 $bad=$root.'/work/bad.zip';copy($plain,$bad);$z=new ZipArchive();$z->open($bad);$name='db/payment_observations.rows';$rows=explode("\n",trim($z->getFromName($name)));$row=json_decode($rows[0],true);$idx=array_search('proof_intent',$m['tables']['payment_observations']['columns'],true);$row[$idx]=base64_encode(str_repeat('0',32));$rows[0]=json_encode($row,JSON_THROW_ON_ERROR);$data=implode("\n",$rows)."\n";$z->addFromString($name,$data);$z->setCompressionName($name,ZipArchive::CM_STORE);$m['files'][$name]=['bytes'=>strlen($data),'sha256'=>hash('sha256',$data)];$z->addFromString('manifest.json',json_encode($m,JSON_THROW_ON_ERROR));$z->setCompressionName('manifest.json',ZipArchive::CM_STORE);$z->close();
-$p3=target('sokna_payment_bad',$schema);
+$p3=target('sokna_payment_bad',rtrim($source)."\n\n".implode(";\n",$statements).";\n");
 reject(fn()=>$B::restoreEmpty($p3,$root.'/bad',$bad,$schema,$release),'payment evidence mismatch','semantic payment evidence tamper rejected after structural validation');
 check('failed semantic restore leaves empty database and media',(int)$p3->query('SELECT COUNT(*) FROM users')->fetchColumn()===0&&(int)$p3->query('SELECT COUNT(*) FROM payment_entries')->fetchColumn()===0&&count(scandir($root.'/bad'))===2);
 // Run the deliberate DDL fault only AFTER exact-schema snapshot/restore qualification.

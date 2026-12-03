@@ -53,3 +53,33 @@ jobs:
           php8.3 -d memory_limit=128M shared-host/payment/test-payment-db.php
           docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_pay_migration; CREATE DATABASE sokna_pay_mig_ref; CREATE DATABASE sokna_pay_mig_fresh; CREATE DATABASE sokna_pay_mig_restore; GRANT ALL ON sokna_pay_migration.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_mig_ref.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_mig_fresh.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_mig_restore.* TO 'events_qa'@'%';"
           php8.3 -d memory_limit=128M shared-host/payment/test-payment-migration.php
+      - name: Build and verify exact portable 27-table QA ZIP
+        env:
+          SOKNA_FACTORY_SCHEMA: payment-v2
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_CONTAINER: ${{ job.services.db.id }}
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: |
+          set -euo pipefail
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_pay_package; CREATE DATABASE sokna_pay_package_restore; GRANT ALL ON sokna_pay_package.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_package_restore.* TO 'events_qa'@'%';"
+          # Synthetic public-key material: exact QA package only, never operator credentials.
+          export SOKNA_UPDATE_PUBLIC_KEY="$(php8.3 -r 'echo base64_encode(sodium_crypto_sign_publickey(sodium_crypto_sign_seed_keypair(hash("sha256","sokna-events-disposable-ci-v1:signer:".$argv[1],true))));' "$GITHUB_SHA")"
+          export SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA"
+          python shared-host/installer/build.py "$RUNNER_TEMP/payment-package"
+          archive="$RUNNER_TEMP/payment-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+          python shared-host/factory/receipt.py inspect "$archive" "$GITHUB_SHA"
+          sha256sum "$archive" > "$RUNNER_TEMP/payment-package.sha"
+          python - <<'PY'
+          import os,zipfile
+          from pathlib import Path
+          t=Path(os.environ["RUNNER_TEMP"]);p=t/"payment-package"
+          z=p/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+          with zipfile.ZipFile(z) as archive:
+           for n in ("payment-install","payment-restore"):
+            target=t/n;archive.extractall(target)
+            private=target/"private"
+            private.chmod(0o700)
+            for x in private.rglob("*"):x.chmod(0o700 if x.is_dir() else 0o600)
+          PY
+          php8.3 -d memory_limit=128M shared-host/payment/test-payment-package.php "$RUNNER_TEMP/payment-install/private" "$RUNNER_TEMP/payment-restore/private" "$RUNNER_TEMP/payment-package/install-token.txt"
+          sha256sum -c "$RUNNER_TEMP/payment-package.sha"

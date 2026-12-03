@@ -27,7 +27,7 @@ try{
  }
  require_once $core.'/PortableWeb.php';
  require_once $core.'/BackupWorker.php';
- $p=$i::connect($cfg['db']);$c=new \SoknaEvents\SharedHost\TransactionCore($p);
+ [$p,$paymentSchema]=$i::installedConnection($cfg,$core.'/schema.sql');$c=new \SoknaEvents\SharedHost\TransactionCore($p,$paymentSchema);
  $ring=new \SoknaEvents\TicketKeyring($cfg['keys'],'initial');
  (new \SoknaEvents\SharedHost\PortableWeb($c,$ring,$origin,$prefix,$root.'/sessions',$root.'/media',$cfg['dummy'],$cfg['rate'],function(string $password,string $mode)use($p,$root,$cfg,$runtimeLock){$r=$mode==='automatic'?\SoknaEvents\Recovery\BackupWorker::exportAutomatic($root,$cfg,$password):\SoknaEvents\Recovery\Maintenance::capture($p,$root,$cfg,$password);if(isset($r['work']))register_shutdown_function(fn()=>\SoknaEvents\Recovery\Maintenance::clean($r['work']));\SoknaEvents\Recovery\BackupWorker::recordPortable($root,$cfg,$r['receipt']);flock($runtimeLock,LOCK_UN);return $r;},fn()=>\SoknaEvents\Recovery\BackupWorker::status($root),fn(string $sha)=>\SoknaEvents\Recovery\BackupWorker::confirmOffsite($root,$cfg,$sha)))->serve();
 }catch(Throwable){http_response_code(503);header('Cache-Control: no-store');header('Content-Type: application/json');echo '{"error":"unavailable"}';}

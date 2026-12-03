@@ -82,7 +82,7 @@ final class BackupWorker {
    if($cfg['release']!==Installer::RELEASE)throw new RuntimeException('release mismatch');
    $vault=self::vault($root,true);$latest=self::lastAutomatic($root,$vault,self::inventory($root),$cfg['schema']);
    if($latest&&time()-$latest['created_at']<BackupPolicy::INTERVAL){self::heartbeat($root,'not_due');return 'not_due';}
-   $p=Installer::connect($cfg['db']);Maintenance::capture($p,$root,$cfg,$vault['password'],'automatic',$vault['id']);
+   [$p]=Installer::installedConnection($cfg,__DIR__.'/schema.sql');Maintenance::capture($p,$root,$cfg,$vault['password'],'automatic',$vault['id']);
    self::prune($root,$vault);self::heartbeat($root,'completed');return 'completed';
   }catch(Throwable $e){self::heartbeat($root,'failed');throw $e;}
   finally{if($ownedRuntimeLock===null&&is_resource($lock)){flock($lock,LOCK_UN);fclose($lock);}flock($worker,LOCK_UN);fclose($worker);}

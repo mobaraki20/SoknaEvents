@@ -19,6 +19,12 @@ subprocess.run([sys.executable,str(src/"qa-ui-build.py"),str(web)],check=True)
 for name in ["bootstrap.php","install.php","api.php","index.php","install.css","maintenance.html","maintenance.js","restore.php"]:shutil.copyfile(ins/name,web/name)
 for name in ["TransactionCore.php","AutomaticOffers.php","EventCatalog.php","Appearance.php","ImageCodec.php","VisualSnapshot.php","TicketKeyring.php","TicketCrypto.php","ReadBoundary.php","PortableWeb.php","schema.sql"]:shutil.copyfile(src/name,core/name)
 shutil.copyfile(ins/"Installer.php",core/"Installer.php")
+schema_profile=os.environ.get("SOKNA_FACTORY_SCHEMA","legacy-v1")
+if schema_profile not in ("legacy-v1","payment-v2"):raise RuntimeError("schema profile")
+if schema_profile=="payment-v2":
+ if not qa_commit:raise RuntimeError("payment schema is QA only until publication qualification")
+ schema=subprocess.check_output(["php","-r",r'require $argv[1];echo \SoknaEvents\Install\Installer::canonicalPaymentSchema(file_get_contents($argv[2]),file_get_contents($argv[3]));',str(ins/"Installer.php"),str(src/"schema.sql"),"shared-host/payment/candidate.sql"])
+ (core/"schema.sql").write_bytes(schema)
 for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php","BackupWorker.php","backup-worker.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
 p=web/"events.html";p.write_text(p.read_text().replace('<button class="btn" id="logout"','<a class="btn" id="maintenance-link" href="maintenance.html" hidden>پشتیبان‌گیری</a><button class="btn" id="logout"'))
 p=web/"events.js";p.write_text(p.read_text().replace("show('iam-link',false);","show('maintenance-link',false);show('iam-link',false);").replace("show('brand-link',authenticated&&s.brand_settings===true);","show('brand-link',authenticated&&s.brand_settings===true);show('maintenance-link',authenticated&&s.maintenance===true);"))
@@ -68,7 +74,7 @@ token=fixture_token('install')
 (private/"install-token.json").write_text(json.dumps({"sha256":hashlib.sha256(token.encode()).hexdigest()}))
 (private/"install-token.json").chmod(0o600)
 manifest={"release":"shared-host-first-use-qa1","status":"PRIVATE_FIRST_USE_QA_NOT_PRODUCTION","files":{},"directories":["private/releases"] if trust else []}
-if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"disposable-ci-v1"})
+if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"disposable-ci-v1","schema_profile":schema_profile})
 for f in sorted(root.rglob("*")):
  if f.is_file():manifest["files"][f.relative_to(root).as_posix()]={"bytes":f.stat().st_size,"sha256":hashlib.sha256(f.read_bytes()).hexdigest()}
 (root/"MANIFEST.json").write_text(json.dumps(manifest,indent=2))
