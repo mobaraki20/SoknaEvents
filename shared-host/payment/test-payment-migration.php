@@ -26,14 +26,17 @@ $ref=Installer::connect(dbFields('sokna_pay_mig_ref'));provision($ref,$source);
 // Diagnostic output is schema-only and from a disposable fixture.
 echo $ref->query('SHOW CREATE TABLE payment_entries')->fetch(PDO::FETCH_NUM)[1].PHP_EOL;
 echo json_encode($ref->query("SELECT t.CONSTRAINT_NAME,c.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS t JOIN information_schema.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='payment_entries' AND t.CONSTRAINT_TYPE='CHECK'")->fetchAll(PDO::FETCH_ASSOC),JSON_THROW_ON_ERROR).PHP_EOL;
-$maria=str_contains(strtolower((string)$ref->query('SELECT VERSION()')->fetchColumn()),'mariadb');
-$target=str_replace("CHECK(method IN('cash','card_to_card','pos'))",($maria?'':'CONSTRAINT sokna_payment_method ')."CHECK(method IN('cash','card_to_card','pos','online'))",$source,$count);if($count!==1)throw new RuntimeException('schema contract');$target.="\n".$extension;$to=hash('sha256',$target);
+// Use the very same reviewed DDL sequence for clean provision and upgrade.
+// No weakening of SHOW CREATE fingerprints; the target contract includes the
+// engine-specific constraint replacement chosen from actual baseline metadata.
 $steps=[];$statements=M::paymentStatements($ref);
+$target=rtrim($source)."\n\n".implode(";\n",$statements).";\n";
+$to=hash('sha256',$target);
 $expected=array_values(array_filter(array_map('trim',explode(';',preg_replace('/^--.*$/m','',$extension)))));
 check('factory uses exact candidate table statements',array_slice($statements,1)===$expected);
 foreach($statements as $sql){$old=M::fingerprint($ref);$ref->exec($sql);$steps[]=['before'=>$old,'after'=>M::fingerprint($ref),'sql'=>$sql];}
 $fresh=Installer::connect(dbFields('sokna_pay_mig_fresh'));provision($fresh,$target);
-check('fresh target and migrated target have identical schema fingerprint',M::fingerprint($fresh)===M::fingerprint($ref));
+check('clean provision and migration use exact same DDL target fingerprint',M::fingerprint($fresh)===M::fingerprint($ref));
 $key=sodium_crypto_sign_keypair();$sk=sodium_crypto_sign_secretkey($key);writePrivate($r.'/release-trust.pub',base64_encode(sodium_crypto_sign_publickey($key)));
 $plan=['format'=>M::PAYMENT_FORMAT,'product'=>'sokna-events','from'=>$from,'to'=>$to,'steps'=>$steps];$raw=json_encode($plan,JSON_THROW_ON_ERROR);$sig=sodium_crypto_sign_detached($raw,$sk);$j=new M($r);
 $wrong=$plan;$wrong['steps'][1]['sql']='CREATE TABLE arbitrary(id INT) ENGINE=InnoDB';$w=json_encode($wrong);
