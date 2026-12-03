@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace SoknaEvents\Update;
 use RuntimeException;use Throwable;
-require_once __DIR__.'/Slots.php';
+require_once (defined('SOKNA_FIXED_CONTROL')?SOKNA_FIXED_CONTROL:__DIR__).'/Slots.php';
 require_once __DIR__.'/MigrationControl.php';
 /** Independent control; no application classes loaded for status or rollback. */
 final class Control {

@@ -13,6 +13,8 @@ final class Slots {
  public const MAX_BYTES=33554432;
  public const MAX_FILES=128;
  public const CORE_FILES=['Appearance.php','AutomaticOffers.php','BackupPolicy.php','BackupWorker.php','BusinessSnapshot.php','EventCatalog.php','ImageCodec.php','Installer.php','Maintenance.php','PortableWeb.php','ReadBoundary.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php','TransactionCore.php','VisualSnapshot.php','backup-worker.php','schema.sql'];
+ public const UI_FILES=['brand-display.js','brand-icon.png','brand.html','brand.js','camera.js','components.css','events-public.html','events-public.js','events.css','events.html','events.js','maintenance.html','maintenance.js','qr-code.js','registration.css','registration.html','registration.js','reports.css','reports.html','reports.js','sms-report.js','staff.css','staff.html','staff.js','ticket-delivery.js','tokens.css','users.html','users.js','visual-snapshot.js'];
+ public const ENGINE_FILES=['Control.php','MigrationControl.php'];
  private string $base;
  public function __construct(private string $root){
   self::privateDir($root);$this->base=$root.'/releases';self::privateDir($this->base);
@@ -58,12 +60,13 @@ final class Slots {
  }
  private function manifest(string $raw,string $signature):array{
   if(strlen($signature)!==SODIUM_CRYPTO_SIGN_BYTES||!sodium_crypto_sign_verify_detached($signature,$raw,$this->publicKey()))self::fail('signature');
-  $m=self::decode($raw);self::exact($m,($m['mode']??null)==='migration'?['format','product','from','release','sequence','schema','mode','files','source_schema','plan','plan_sig']:['format','product','from','release','sequence','schema','mode','files']);
+  $m=self::decode($raw);$fields=($m['mode']??null)==='migration'?['format','product','from','release','sequence','schema','mode','files','source_schema','plan','plan_sig']:['format','product','from','release','sequence','schema','mode','files'];if(array_key_exists('components',$m))$fields[]='components';self::exact($m,$fields);
   if($m['format']!==self::FORMAT||$m['product']!=='sokna-events'||!in_array($m['mode'],['code-only','migration'],true))self::fail('unsupported update');
   self::id($m['from']);self::id($m['release']);self::digest($m['schema']);
   if($m['from']===$m['release']||!is_int($m['sequence'])||$m['sequence']<1||$m['sequence']>2147483647||!is_array($m['files']))self::fail('release contract');
   self::exact($m['files'],self::CORE_FILES);$sum=0;
   foreach($m['files'] as $name=>$r){if(!is_array($r))self::fail('file entry');self::exact($r,['bytes','sha256']);self::digest($r['sha256']);if(!is_int($r['bytes'])||$r['bytes']<1||$r['bytes']>self::MAX_BYTES)self::fail('file size');$sum+=$r['bytes'];}
+  if(isset($m['components'])){$sum+=$this->componentCatalog($m['components']);}
   if($sum>self::MAX_BYTES||$m['files']['schema.sql']['sha256']!==$m['schema'])self::fail('schema contract');
   if($m['mode']==='migration'){
    self::digest($m['source_schema']);if(!is_string($m['plan'])||!is_string($m['plan_sig']))self::fail('migration contract');
@@ -97,16 +100,40 @@ final class Slots {
   self::privateDir($dir);$actual=array_values(array_diff(scandir($dir),['.','..']));sort($actual);$want=array_keys($files);sort($want);if($actual!==$want)self::fail('file set');
   foreach($files as $n=>$r){$p=$dir.'/'.$n;if(!is_file($p)||is_link($p)||realpath($p)!==$p||filesize($p)!==$r['bytes']||hash_file('sha256',$p)!==$r['sha256'])self::fail('file integrity');if(str_ends_with($n,'.php'))token_get_all(self::read($p,self::MAX_BYTES),TOKEN_PARSE);}
  }
+ private function componentCatalog(array $c):int{
+  self::exact($c,['ui','engine']);$sum=0;
+  foreach(['ui'=>self::UI_FILES,'engine'=>self::ENGINE_FILES] as $kind=>$names){
+   if(!is_array($c[$kind]))self::fail('component catalog');self::exact($c[$kind],$names);
+   foreach($c[$kind] as $r){if(!is_array($r))self::fail('component entry');self::exact($r,['bytes','sha256']);self::digest($r['sha256']);if(!is_int($r['bytes'])||$r['bytes']<1||$r['bytes']>self::MAX_BYTES)self::fail('component size');$sum+=$r['bytes'];}
+  }if($sum>self::MAX_BYTES)self::fail('component size');return $sum;
+ }
+ private function componentSet(string $base,array $c):array{
+  $this->componentCatalog($c);foreach($c as $kind=>$files)$this->verifyFiles($base.'/'.$kind,$files);
+  return ['ui'=>$base.'/ui','engine'=>$base.'/engine'];
+ }
+ /** Component integrity does not depend on loading the application's PHP. */
+ public function components(string $id,string $schema):?array{
+  self::id($id);self::digest($schema);
+  if($id!=='baseline'){
+   $dir=$this->base.'/'.$id;self::privateDir($dir);
+   $m=$this->manifest(self::read($dir.'/manifest.json'),self::read($dir.'/manifest.sig',64));
+   if($m['release']!==$id||$m['schema']!==$schema)self::fail('slot contract');
+   if(isset($m['components']))return $this->componentSet($dir,$m['components']);
+  }
+  $p=$this->root.'/baseline-components.json';
+  if(!file_exists($p)&&!is_link($p))return null;
+  return $this->componentSet($this->root,self::decode(self::read($p)));
+ }
  public function verifySlot(string $id,string $schema):array{
   self::id($id);self::digest($schema);
   if($id==='baseline'){
    $m=self::decode(self::read($this->root.'/baseline-core.json'));if(($m['schema']??null)!==$schema||!is_array($m['files']??null))self::fail('baseline contract');self::exact($m['files'],self::CORE_FILES);
-   $dir=$this->root.'/core';$this->verifyFiles($dir,$m['files']);return ['path'=>$dir,'sequence'=>0,'schema'=>$schema];
+   $dir=$this->root.'/core';$this->verifyFiles($dir,$m['files']);$this->components($id,$schema);return ['path'=>$dir,'sequence'=>0,'schema'=>$schema];
   }
   $slot=$this->base.'/'.$id;self::privateDir($slot);
   $m=$this->manifest(self::read($slot.'/manifest.json'),self::read($slot.'/manifest.sig',64));
   if($m['release']!==$id||$m['schema']!==$schema)self::fail('slot contract');
-  $this->verifyFiles($slot.'/core',$m['files']);return ['path'=>$slot.'/core','sequence'=>$m['sequence'],'schema'=>$schema];
+  $this->verifyFiles($slot.'/core',$m['files']);$this->components($id,$schema);return ['path'=>$slot.'/core','sequence'=>$m['sequence'],'schema'=>$schema];
  }
  private function migrationGuard():void{
   $p=$this->root.'/migration-journal.json';if(file_exists($p)||is_link($p))self::fail('database recovery required');
@@ -124,23 +151,32 @@ final class Slots {
   $z=new ZipArchive();if($z->open($zip,ZipArchive::RDONLY)!==true)self::fail('archive');
   $work=null;
   try{
-   if($z->numFiles!==count(self::CORE_FILES)+2||$z->numFiles>self::MAX_FILES)self::fail('archive file set');
+   if($z->numFiles<count(self::CORE_FILES)+2||$z->numFiles>self::MAX_FILES)self::fail('archive file set');
    $raw=$z->getFromName('manifest.json',65537);$sig=$z->getFromName('manifest.sig',65);
    if(!is_string($raw)||strlen($raw)>65536||!is_string($sig))self::fail('manifest');
    $m=$this->manifest($raw,$sig);
    if($m['from']!==$s['current']||$m['sequence']<=$s['high_water']||($m['mode']==='migration'?$m['source_schema']:$m['schema'])!==$s['schema']||$m['release']==='baseline')self::fail('incompatible source or schema');
+   if(isset($m['components'])&&!is_file($this->root.'/baseline-components.json'))self::fail('component loader required');
+   if(!isset($m['components'])&&$s['current']!=='baseline'&&isset($this->candidateManifest($s['current'])['components']))self::fail('complete component bundle required');
    $dest=$this->base.'/'.$m['release'];if(file_exists($dest)||is_link($dest))self::fail('release exists');
    $expected=['manifest.json'=>strlen($raw),'manifest.sig'=>strlen($sig)];foreach($m['files'] as $n=>$r)$expected['core/'.$n]=$r['bytes'];
+   foreach($m['components']??[] as $kind=>$catalog)foreach($catalog as $n=>$r)$expected[$kind.'/'.$n]=$r['bytes'];
+   if($z->numFiles!==count($expected))self::fail('archive file set');
    $seen=[];for($j=0;$j<$z->numFiles;$j++){$v=$z->statIndex($j);$n=$v['name'];if(isset($seen[$n])||!isset($expected[$n])||$v['size']!==$expected[$n]||$v['comp_method']!==ZipArchive::CM_STORE||$v['comp_size']!==$v['size'])self::fail('archive entry');$seen[$n]=true;
     if($z->getExternalAttributesIndex($j,$os,$attr)&&$os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000)self::fail('archive entry type');
    }
    if(disk_free_space($this->base)<array_sum($expected)+1048576)self::fail('disk space');
    $work=$this->base.'/.stage-'.bin2hex(random_bytes(16));if(!mkdir($work,0700)||!mkdir($work.'/core',0700))self::fail('stage directory');
    foreach($m['files'] as $n=>$r){$data=$z->getFromName('core/'.$n,$r['bytes']+1);if(!is_string($data)||strlen($data)!==$r['bytes']||hash('sha256',$data)!==$r['sha256'])self::fail('file integrity');if(str_ends_with($n,'.php'))token_get_all($data,TOKEN_PARSE);self::put($work.'/core/'.$n,$data);}
+   foreach($m['components']??[] as $kind=>$catalog){
+    if(!mkdir($work.'/'.$kind,0700))self::fail('stage directory');
+    foreach($catalog as $n=>$r){$data=$z->getFromName($kind.'/'.$n,$r['bytes']+1);if(!is_string($data)||strlen($data)!==$r['bytes']||hash('sha256',$data)!==$r['sha256'])self::fail('component integrity');if(str_ends_with($n,'.php'))token_get_all($data,TOKEN_PARSE);self::put($work.'/'.$kind.'/'.$n,$data);}
+   }
+   if(isset($m['components']))$this->componentSet($work,$m['components']);
    self::put($work.'/manifest.json',$raw);self::put($work.'/manifest.sig',$sig);$this->verifyFiles($work.'/core',$m['files']);
    if(!rename($work,$dest))self::fail('stage publish');$work=null;
    $s['candidate']=$m['release'];$s['phase']='staged';$s['high_water']=$m['sequence'];$s['recovery']=null;$this->writeState($s);return $s;
-  }finally{$z->close();if($work!==null&&is_dir($work)){foreach(self::CORE_FILES as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');rmdir($work);}}
+  }finally{$z->close();if($work!==null&&is_dir($work)){foreach(self::CORE_FILES as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');foreach(['ui'=>self::UI_FILES,'engine'=>self::ENGINE_FILES] as $kind=>$names){if(is_dir($work.'/'.$kind)){foreach($names as $n)if(is_file($work.'/'.$kind.'/'.$n))unlink($work.'/'.$kind.'/'.$n);rmdir($work.'/'.$kind);}}rmdir($work);}}
  }
  /** Record the actual verified recovery artifact before any candidate is allowed to execute. */
  public function beginProbe(array $receipt):array{
@@ -179,7 +215,7 @@ final class Slots {
   $slot=$this->base.'/'.$id;self::privateDir($slot);
   $m=$this->manifest(self::read($slot.'/manifest.json'),self::read($slot.'/manifest.sig',64));
   if($m['release']!==$id)self::fail('slot contract');
-  $this->verifyFiles($slot.'/core',$m['files']);return $m;
+  $this->verifyFiles($slot.'/core',$m['files']);$this->components($id,$m['schema']);return $m;
  }
  public function publishMigrated(array $j):array{
   $s=$this->state();$ctx=$j['context'];$m=$this->candidateManifest($ctx['candidate']);

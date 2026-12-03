@@ -34,10 +34,19 @@ trust=os.environ.get("SOKNA_UPDATE_PUBLIC_KEY")
 if trust:
  assert len(base64.b64decode(trust,validate=True))==32
  control=private/"control";control.mkdir(mode=0o700);(private/"releases").mkdir(mode=0o700)
- for name in ["Slots.php","Control.php","worker.php","MigrationJournal.php","MigrationControl.php"]:shutil.copyfile(Path("shared-host/update")/name,control/name)
+ for name in ["Slots.php","worker.php","MigrationJournal.php","FixedGate.php","Dispatch.php","EmergencyExport.php"]:shutil.copyfile(Path("shared-host/update")/name,control/name)
  shutil.copyfile(ins/"update.php",web/"update.php")
  p=web/"maintenance.html";p.write_text(p.read_text().replace('<a href="events.html">بازگشت</a>','<a href="update.php">به‌روزرسانی و بازیابی مستقل</a> · <a href="events.html">بازگشت</a>'))
  p=web/".htaccess";p.write_text(p.read_text().replace("install|restore","install|restore|update"))
+ ui=private/"ui";engine=private/"engine";rescue=private/"rescue"
+ for d in [ui,engine,rescue]:d.mkdir(mode=0o700)
+ for name in ["brand-display.js","brand-icon.png","brand.html","brand.js","camera.js","components.css","events-public.html","events-public.js","events.css","events.html","events.js","maintenance.html","maintenance.js","qr-code.js","registration.css","registration.html","registration.js","reports.css","reports.html","reports.js","sms-report.js","staff.css","staff.html","staff.js","ticket-delivery.js","tokens.css","users.html","users.js","visual-snapshot.js"]:shutil.move(web/name,ui/name)
+ for name in ["Control.php","MigrationControl.php"]:shutil.copyfile(Path("shared-host/update")/name,engine/name)
+ for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","TicketKeyring.php","TicketCrypto.php"]:shutil.copyfile(core/name,rescue/name)
+ shutil.copyfile(ins/"asset.php",web/"asset.php");shutil.copyfile(ins/"emergency.php",web/"emergency.php")
+ p=web/".htaccess";p.write_text(p.read_text().replace("install|restore|update","install|restore|update|emergency|asset").replace("RewriteEngine On","RewriteEngine On\\nRewriteRule ^(?!install\\\\.css$)[a-z0-9-]+\\\\.(html|js|css|png)$ asset.php [END]"))
+ components={kind:{p.name:{"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted((private/kind).iterdir())} for kind in ["ui","engine"]}
+ (private/"baseline-components.json").write_text(json.dumps(components));(private/"baseline-components.json").chmod(0o600)
  (private/"release-trust.pub").write_text(trust)
  recovery=secrets.token_hex(32);(private/"update-recovery.json").write_text(json.dumps({"sha256":hashlib.sha256(recovery.encode()).hexdigest()}))
  (out/"update-recovery-key.txt").write_text(recovery);(out/"update-recovery-key.txt").chmod(0o600)

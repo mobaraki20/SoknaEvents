@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace SoknaEvents\Update;
 use RuntimeException;use PDO;
-require_once __DIR__.'/Slots.php';require_once __DIR__.'/MigrationJournal.php';
+require_once (defined('SOKNA_FIXED_CONTROL')?SOKNA_FIXED_CONTROL:__DIR__).'/Slots.php';require_once (defined('SOKNA_FIXED_CONTROL')?SOKNA_FIXED_CONTROL:__DIR__).'/MigrationJournal.php';
 /** Fixed control coordinates signed plan, actual DB, version pointer, and config.
  * All methods are invoked under the exclusive runtime lock. */
 final class MigrationControl {
