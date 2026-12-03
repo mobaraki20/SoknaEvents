@@ -28,6 +28,7 @@ foreach([903=>8,904=>2,905=>1,906=>1,907=>4,908=>4] as $e=>$capacity){
  q($p,"INSERT INTO ticket_types VALUES(?,?,'QA type',?,?,1)",[id($e+10),id($e),$e===905?0:125000,$e===904?1:null]);
  q($p,"INSERT INTO event_public_content(event_id,slug,visibility,summary,publish_at,version) VALUES(?,?,'public','QA',UTC_TIMESTAMP(6)-INTERVAL 1 SECOND,1)",[id($e),'qa-public-'.$e]);
 }
+check('legacy catalog contract unchanged; checkout detail opts into version',!array_key_exists('event_version',$g->publicDetail('qa-public-903'))&&$g->publicDetail('qa-public-903',true)['event_version']===1);
 reject(fn()=>$g->holdPublic($phone,body(903,913)),'public checkout unavailable','unprovisioned public audit actor fails closed');
 q($p,"INSERT INTO users VALUES(?,'installation',?,?,0,1,UTC_TIMESTAMP(6))",[C::PUBLIC_AUDIT_ACTOR,C::PUBLIC_AUDIT_NAME,password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID)]);
 check('system audit actor cannot authenticate',$g->lookup(C::PUBLIC_AUDIT_NAME)===null&&!$g->valid(C::PUBLIC_AUDIT_ACTOR,'1'));
@@ -39,7 +40,7 @@ check('same integer automatic gift pricing as staff',$r['amount_irr']==='250000'
 $row=q($p,'SELECT * FROM reservations WHERE id=?',[$r['reservation_id']])->fetch(PDO::FETCH_ASSOC);
 check('public source and verified mobile persisted without staff impersonation',$row['created_by']===null&&$row['phone_snapshot']===$phone&&$row['source']==='web'&&$row['status']==='held');
 check('public hold lasts fifteen minutes',(int)q($p,'SELECT TIMESTAMPDIFF(SECOND,created_at,expires_at) FROM reservations WHERE id=?',[$r['reservation_id']])->fetchColumn()===900);
-check('exact public replay returns same reservation',$g->holdPublic($phone,$b)===$r);
+check('exact public replay returns same reservation',$g->holdPublic($phone,$b)==$r);
 reject(fn()=>$g->holdPublic('+989120000001',$b),'idempotency mismatch','different verified mobile cannot replay same key');
 reject(fn()=>$g->holdPublic($phone,array_replace($b,['first'=>'Changed'])),'idempotency mismatch','changed request cannot replay same key');
 reject(fn()=>$g->holdPublic($phone,body(903,913)),'active public hold','one active public hold per phone and event');

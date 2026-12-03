@@ -83,6 +83,8 @@ final class TransactionCore {
  public function publicReservation(string $phone,string $reservation,string $key):?array{
   if(!preg_match('/^\+989[0-9]{9}$/D',$phone)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
   self::id($reservation);
+  if($this->db->inTransaction())throw new RuntimeException('nested transaction');
+  $this->db->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
   return $this->atomic(function()use($phone,$reservation,$key){
    $idem=$this->row("SELECT response_safe_json FROM idempotency_records WHERE scope='public-hold' AND actor_key=? AND idem_key=? AND status='completed'",[self::PUBLIC_AUDIT_ACTOR,$key]);if(!$idem)return null;
    $old=json_decode($idem['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
