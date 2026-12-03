@@ -1,0 +1,86 @@
+name: Events automatic group and gift offers qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'qa/automatic-offers-v0432/**'
+      - '.github/workflows/events-offers.yml'
+permissions:
+  contents: read
+jobs:
+  management:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify unchanged baseline and new files
+        run: |
+          set -euo pipefail
+          python3 qa/target-v0418/verify.py ticket source
+          test "$(git hash-object qa/event-management-v0423/010_event_management_boundary.sql)" = 6ef648ada8541277dbfd1c744ead3376aac82e30
+          test "$(git hash-object qa/event-report-v0425/EventReport.php)" = b929e2971f64ba890a2fa592da3f342758ef0f43
+          test "$(git hash-object qa/event-report-v0425/012_event_report_boundary.sql)" = b097c40fc2a1cd88c1466e884008eba08d5018c8
+          test "$(git hash-object qa/event-media-v0424/011_event_media_boundary.sql)" = ee9964e83b3ea836b393099f71b2340d0eaee355
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql
+          fi
+      - name: Actual automatic offers on disposable PostgreSQL
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/"{src,migrations,qa} "$RUNNER_TEMP/offers-evidence"
+          cp qa/target-v0418/ticket/src/{Runtime,Registration}.php "$work/src/"
+          cp qa/event-report-v0425/EventReport.php "$work/src/"
+          cp qa/reservation-adjustment-v0426/ReservationAdjustment.php "$work/src/"
+          cp qa/reservation-adjustment-v0426/013_reservation_adjustment_boundary.sql "$work/qa/"
+          test "$(git hash-object qa/reservation-adjustment-v0426/ReservationAdjustment.php)" = dda98f6668f10b7b1690db7bd1f116a60e9b2de1
+          test "$(git hash-object qa/reservation-adjustment-v0426/013_reservation_adjustment_boundary.sql)" = 1905e8398b99babe363d4bbc3974656c9a563904
+          cp qa/target-v0418/ticket/migrations/00[12345]*.sql "$work/migrations/"
+          cp qa/target-v0418/ticket/migrations/00[6789]*.sql "$work/qa/"
+          cp qa/event-management-v0423/010_event_management_boundary.sql "$work/qa/"
+          cp qa/event-media-v0424/011_event_media_boundary.sql "$work/qa/"
+          cp qa/event-report-v0425/012_event_report_boundary.sql "$work/qa/"
+          cp qa/target-v0418/ticket/qa/{test_pdo,test_registration_pdo}.php "$work/qa/"
+          cp qa/event-cancellation-v0428/EventManagement.php "$work/src/"
+          cp qa/event-cancellation-v0428/014_event_cancellation_boundary.sql "$work/qa/"
+          cp qa/guest-v0430/015_complimentary_registration.sql "$work/qa/"
+          cp qa/manual-discount-v0431/016_manual_discount.sql "$work/qa/"
+          cp qa/automatic-offers-v0432/{017_automatic_offers.sql,seed_offers.php,test_offers_pdo.php} "$work/qa/"
+          test "$(git hash-object "$work/qa/017_automatic_offers.sql")" = 0fbf01b82c9ca414483521249b16be78a6af6aac
+          test "$(git hash-object "$work/qa/seed_offers.php")" = 241a538eea7423f2a729e7d8217b63d087432cc4
+          test "$(git hash-object "$work/qa/test_offers_pdo.php")" = ead3a5afe35c3395def160765181410a9b761c59
+          php "$work/qa/seed_offers.php"
+          cp qa/automatic-offers-v0432/{Runtime,EventManagement}.php "$work/src/"
+          test "$(git hash-object "$work/src/Runtime.php")" = d9254c5cc1bbacfd153de685fc4a201de832c586
+          test "$(git hash-object "$work/src/EventManagement.php")" = ff4662b4a69ee2c547c941e203826f4416f93ffe
+          status=0
+          php "$work/qa/test_offers_pdo.php" || status=1
+          cp "$work/qa/"*-results.json "$RUNNER_TEMP/offers-evidence/"
+          python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1]);[(lambda d,n: (d["all_pass"] is True and len(d["checks"])==n and all(x["passed"] is True for x in d["checks"])) or sys.exit(1))(json.loads((p/f).read_text()),n) for f,n in [("pdo-results.json",14),("registration-pdo-results.json",13),("offers-pdo-results.json",23)]]' "$RUNNER_TEMP/offers-evidence"
+          exit "$status"
+      - name: Publish only check outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offers-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/offers-evidence/*-results.json
+          if-no-files-found: warn
+          retention-days: 7

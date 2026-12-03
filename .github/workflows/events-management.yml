@@ -1,0 +1,68 @@
+name: Events minimal management qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'qa/event-management-v0423/**'
+      - '.github/workflows/events-management.yml'
+permissions:
+  contents: read
+jobs:
+  management:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify unchanged baseline and new files
+        run: |
+          set -euo pipefail
+          python3 qa/target-v0418/verify.py ticket source
+          test "$(git hash-object qa/event-management-v0423/010_event_management_boundary.sql)" = 6ef648ada8541277dbfd1c744ead3376aac82e30
+          test "$(git hash-object qa/event-management-v0423/EventManagement.php)" = a5a11e846941aa18f1ba21cf5c097dea444d6f38
+          test "$(git hash-object qa/event-management-v0423/test_event_management_pdo.php)" = 9458d6d4ccddb00e4be4ab1f67c7c7367cc262a8
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql
+          fi
+      - name: Actual event management with disposable PostgreSQL
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/"{src,migrations,qa} "$RUNNER_TEMP/management-evidence"
+          cp qa/target-v0418/ticket/src/{Runtime,Registration}.php "$work/src/"
+          cp qa/event-management-v0423/EventManagement.php "$work/src/"
+          cp qa/target-v0418/ticket/migrations/00[12345]*.sql "$work/migrations/"
+          cp qa/target-v0418/ticket/migrations/00[6789]*.sql "$work/qa/"
+          cp qa/event-management-v0423/010_event_management_boundary.sql "$work/qa/"
+          cp qa/target-v0418/ticket/qa/{test_pdo,test_registration_pdo}.php "$work/qa/"
+          cp qa/event-management-v0423/test_event_management_pdo.php "$work/qa/"
+          status=0
+          php "$work/qa/test_event_management_pdo.php" || status=1
+          cp "$work/qa/"*-results.json "$RUNNER_TEMP/management-evidence/"
+          python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1]);[(lambda d,n: (d["all_pass"] is True and len(d["checks"])==n and all(x["passed"] is True for x in d["checks"])) or sys.exit(1))(json.loads((p/f).read_text()),n) for f,n in [("pdo-results.json",14),("registration-pdo-results.json",13),("event-management-pdo-results.json",34)]]' "$RUNNER_TEMP/management-evidence"
+          exit "$status"
+      - name: Publish only check outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: event-management-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/management-evidence/*-results.json
+          if-no-files-found: warn
+          retention-days: 7

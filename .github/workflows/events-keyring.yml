@@ -1,0 +1,88 @@
+name: Events versioned ticket keyring qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'qa/keyring-v0419/**'
+      - '.github/workflows/events-keyring.yml'
+permissions:
+  contents: read
+jobs:
+  rotation-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      source:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
+      target:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify unchanged candidate and new resolver
+        run: |
+          set -euo pipefail
+          python3 qa/target-v0418/verify.py ticket source
+          echo '9f8f57debead2859e98fcccc61b33b93ee32ca8bda06b6c2c65a0872ecd44618  qa/keyring-v0419/TicketDelivery.php' | sha256sum -c -
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql
+          fi
+      - name: Issue, rotate and recover using independent synthetic database
+        env:
+          SRC: ${{ job.services.source.id }}
+          DST: ${{ job.services.target.id }}
+          SOURCE_DSN: pgsql:host=127.0.0.1;port=${{ job.services.source.ports[5432] }};dbname=sokna_events_qa_ci
+          TARGET_DSN: pgsql:host=127.0.0.1;port=${{ job.services.target.ports[5432] }};dbname=sokna_events_qa_ci
+          SOKNA_DISPOSABLE_DB: 'YES'
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/"{src,migrations,qa,private} "$RUNNER_TEMP/keyring-evidence"
+          cp qa/target-v0418/ticket/src/{Runtime,Registration,TicketDelivery}.php "$work/src/"
+          cp qa/keyring-v0419/TicketDelivery.php "$work/src/VersionedTicketDelivery.php"
+          cp qa/target-v0418/ticket/migrations/00[12345]*.sql "$work/migrations/"
+          cp qa/target-v0418/ticket/migrations/00[6789]*.sql "$work/qa/"
+          cp qa/target-v0418/ticket/qa/{test_pdo,test_registration_pdo}.php "$work/qa/"
+          cp qa/keyring-v0419/test_rotation.php "$work/qa/"
+          export QA_PRIVATE="$work/private" QA_EVIDENCE="$RUNNER_TEMP/keyring-evidence"
+          [[ "$SRC" =~ ^[0-9a-f]{64}$ && "$DST" =~ ^[0-9a-f]{64}$ && "$SRC" != "$DST" ]]
+          test "$(docker exec "$DST" psql -XqAt -U qa -d postgres -c "SELECT count(*) FROM pg_roles WHERE rolname IN ('events_owner','events_runtime')")" = 0
+          test "$(docker exec "$DST" psql -XqAt -U qa -d postgres -c "SELECT count(*) FROM pg_database WHERE datname='sokna_events_qa_ci'")" = 0
+          SOKNA_PDO_DSN="$SOURCE_DSN" php "$work/qa/test_rotation.php" source
+          cp "$work/qa/"*-results.json "$QA_EVIDENCE/"
+          docker exec "$SRC" pg_dumpall -U qa --roles-only --no-role-passwords > "$work/private/roles.sql"
+          test "$(grep -c '^CREATE ROLE qa;$' "$work/private/roles.sql")" = 1
+          sed '/^CREATE ROLE qa;$/d' "$work/private/roles.sql" > "$work/private/roles-import.sql"
+          docker exec -i "$DST" psql -Xq -v ON_ERROR_STOP=1 -U qa -d postgres < "$work/private/roles-import.sql"
+          docker exec "$DST" psql -Xq -v ON_ERROR_STOP=1 -U qa -d postgres -c "ALTER ROLE events_runtime PASSWORD 'disposable-runtime-only'"
+          docker exec "$SRC" pg_dump -U qa -d sokna_events_qa_ci -Fc > "$work/private/database.dump"
+          docker exec "$DST" createdb -U qa -O qa sokna_events_qa_ci
+          docker exec -i "$DST" pg_restore -U qa -d sokna_events_qa_ci --exit-on-error --single-transaction < "$work/private/database.dump"
+          docker stop "$SRC" >/dev/null
+          SOKNA_PDO_DSN="$TARGET_DSN" php "$work/qa/test_rotation.php" target
+      - name: Publish only check outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: keyring-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/keyring-evidence/*-results.json
+          if-no-files-found: warn
+          retention-days: 7

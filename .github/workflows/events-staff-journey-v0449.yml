@@ -1,0 +1,190 @@
+name: Events exact cumulative staff journey
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+    paths:
+      - '.github/workflows/events-staff-journey-v0449.yml'
+permissions:
+  contents: read
+jobs:
+  staff-journey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Ensure PHP PDO and GD
+        run: |
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("gd") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql php-gd
+          fi
+      - name: Exact cumulative staff HTTP journey
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/"{src,public,migrations}
+          test "$(git hash-object 'qa/discount-codes-v0433/Runtime.php')" = '6aa485f30facd67b4c5cd87bb1b53861ca943cc3'
+          cp 'qa/discount-codes-v0433/Runtime.php' "$work/src/Runtime.php"
+          test "$(git hash-object 'qa/target-v0418/ticket/src/Registration.php')" = 'fefe2917d937d8ba9084bd6578546fa07ca64373'
+          cp 'qa/target-v0418/ticket/src/Registration.php' "$work/src/Registration.php"
+          test "$(git hash-object 'qa/owner-ticket-material-v0444/TicketDelivery.php')" = '95761904a42fdb5ffa58d16a9726a7583ded02d8'
+          cp 'qa/owner-ticket-material-v0444/TicketDelivery.php' "$work/src/TicketDelivery.php"
+          test "$(git hash-object 'qa/sms-report-v0439/Bootstrap.php')" = '5763b36278f0439c50e38e5299c7390d75199817'
+          cp 'qa/sms-report-v0439/Bootstrap.php' "$work/src/Bootstrap.php"
+          test "$(git hash-object 'qa/cumulative-v046/Web.php')" = 'c8dd31ccbdc5359ea574822af59805cc56ec4509'
+          cp 'qa/cumulative-v046/Web.php' "$work/src/Web.php"
+          test "$(git hash-object 'qa/discount-codes-v0433/EventManagement.php')" = 'bb238d6fe73f83bfb03957857765e8b566db57e1'
+          cp 'qa/discount-codes-v0433/EventManagement.php' "$work/src/EventManagement.php"
+          test "$(git hash-object 'qa/event-media-v0424/EventMedia.php')" = '69fcee2a2e857f24e7e731c603edfea74b88dd99'
+          cp 'qa/event-media-v0424/EventMedia.php' "$work/src/EventMedia.php"
+          test "$(git hash-object 'qa/event-report-v0425/EventReport.php')" = 'b929e2971f64ba890a2fa592da3f342758ef0f43'
+          cp 'qa/event-report-v0425/EventReport.php' "$work/src/EventReport.php"
+          test "$(git hash-object 'qa/reservation-adjustment-v0426/ReservationAdjustment.php')" = 'dda98f6668f10b7b1690db7bd1f116a60e9b2de1'
+          cp 'qa/reservation-adjustment-v0426/ReservationAdjustment.php' "$work/src/ReservationAdjustment.php"
+          test "$(git hash-object 'qa/sms-report-v0439/SmsReport.php')" = '4b438ef227859458934470daa2a98cbb683aa94d'
+          cp 'qa/sms-report-v0439/SmsReport.php' "$work/src/SmsReport.php"
+          test "$(git hash-object 'qa/target-v0418/http-pdo/public/index.php')" = '97d154acb4ab94b2d40bdfa5da54f8f222b7429c'
+          cp 'qa/target-v0418/http-pdo/public/index.php' "$work/public/index.php"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/001_schema.sql')" = '27768ce033b8923cc2ab2cd69aa72405ab9a85d1'
+          cp 'qa/target-v0418/ticket/migrations/001_schema.sql' "$work/migrations/001_schema.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/002_relational_guards.sql')" = '99217d28d53d0a7d32684d525792a616b26ef8ad'
+          cp 'qa/target-v0418/ticket/migrations/002_relational_guards.sql' "$work/migrations/002_relational_guards.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/003_core_commands.sql')" = '1e6210bd5bf70d42369938b77ae6d7a0379c8577'
+          cp 'qa/target-v0418/ticket/migrations/003_core_commands.sql' "$work/migrations/003_core_commands.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/004_reservation_lifecycle.sql')" = '4ab061032ecd06f407b10888dce1a3fd8131e934'
+          cp 'qa/target-v0418/ticket/migrations/004_reservation_lifecycle.sql' "$work/migrations/004_reservation_lifecycle.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/005_runtime_boundary.sql')" = 'ea8bc18e9ac22e49e8307955aa3b409d09403550'
+          cp 'qa/target-v0418/ticket/migrations/005_runtime_boundary.sql' "$work/migrations/005_runtime_boundary.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/006_qr_boundary.sql')" = '652fc52ee44ab73d81527e0eb52022b28cfece4c'
+          cp 'qa/target-v0418/ticket/migrations/006_qr_boundary.sql' "$work/migrations/006_qr_boundary.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/007_staff_read_boundary.sql')" = '32e999ed73d25126ca3cece65880c92491c54e95'
+          cp 'qa/target-v0418/ticket/migrations/007_staff_read_boundary.sql' "$work/migrations/007_staff_read_boundary.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/008_registration_read_boundary.sql')" = 'dc213a210dcc3626f2d2e374d13d806315664feb'
+          cp 'qa/target-v0418/ticket/migrations/008_registration_read_boundary.sql' "$work/migrations/008_registration_read_boundary.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/009_ticket_delivery_boundary.sql')" = '1c238f5fff027fdee1d02935a4adf77bdd4ce45d'
+          cp 'qa/target-v0418/ticket/migrations/009_ticket_delivery_boundary.sql' "$work/migrations/009_ticket_delivery_boundary.sql"
+          test "$(git hash-object 'qa/event-management-v0423/010_event_management_boundary.sql')" = '6ef648ada8541277dbfd1c744ead3376aac82e30'
+          cp 'qa/event-management-v0423/010_event_management_boundary.sql' "$work/migrations/010_event_management_boundary.sql"
+          test "$(git hash-object 'qa/event-media-v0424/011_event_media_boundary.sql')" = 'ee9964e83b3ea836b393099f71b2340d0eaee355'
+          cp 'qa/event-media-v0424/011_event_media_boundary.sql' "$work/migrations/011_event_media_boundary.sql"
+          test "$(git hash-object 'qa/event-report-v0425/012_event_report_boundary.sql')" = 'b097c40fc2a1cd88c1466e884008eba08d5018c8'
+          cp 'qa/event-report-v0425/012_event_report_boundary.sql' "$work/migrations/012_event_report_boundary.sql"
+          test "$(git hash-object 'qa/reservation-adjustment-v0426/013_reservation_adjustment_boundary.sql')" = '1905e8398b99babe363d4bbc3974656c9a563904'
+          cp 'qa/reservation-adjustment-v0426/013_reservation_adjustment_boundary.sql' "$work/migrations/013_reservation_adjustment_boundary.sql"
+          test "$(git hash-object 'qa/event-cancellation-v0428/014_event_cancellation_boundary.sql')" = 'e0094e83074f831e85d6c007acc6da256341c31b'
+          cp 'qa/event-cancellation-v0428/014_event_cancellation_boundary.sql' "$work/migrations/014_event_cancellation_boundary.sql"
+          test "$(git hash-object 'qa/guest-v0430/015_complimentary_registration.sql')" = '6e72d548bfa11e3438a95fe1aaa92f85b73090a1'
+          cp 'qa/guest-v0430/015_complimentary_registration.sql' "$work/migrations/015_complimentary_registration.sql"
+          test "$(git hash-object 'qa/manual-discount-v0431/016_manual_discount.sql')" = '1322f6d013893f1b4b372f567c40a40879dfeb29'
+          cp 'qa/manual-discount-v0431/016_manual_discount.sql' "$work/migrations/016_manual_discount.sql"
+          test "$(git hash-object 'qa/automatic-offers-v0432/017_automatic_offers.sql')" = '0fbf01b82c9ca414483521249b16be78a6af6aac'
+          cp 'qa/automatic-offers-v0432/017_automatic_offers.sql' "$work/migrations/017_automatic_offers.sql"
+          test "$(git hash-object 'qa/discount-codes-v0433/018_discount_codes.sql')" = '994bee49c2a40b2104d659de4effefbcae98bea8'
+          cp 'qa/discount-codes-v0433/018_discount_codes.sql' "$work/migrations/018_discount_codes.sql"
+          test "$(git hash-object 'qa/sms-report-v0439/019_ticket_sms_history.sql')" = 'ecb7b3c0676b171f2a3cf3d34bb0f6a5d47dae4c'
+          cp 'qa/sms-report-v0439/019_ticket_sms_history.sql' "$work/migrations/019_ticket_sms_history.sql"
+          cd "$work"
+          cat > seed.php <<'PHP'
+          <?php
+          declare(strict_types=1);
+          $dsn=getenv('SOKNA_PDO_DSN');
+          if(getenv('SOKNA_DISPOSABLE_DB')!=='YES'||!preg_match('/^pgsql:host=127\.0\.0\.1;port=[0-9]+;dbname=sokna_events_qa_ci$/D',$dsn))throw new RuntimeException('disposable only');
+          $p=new PDO($dsn,'qa','disposable-test-only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+          $p->exec("CREATE ROLE events_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; CREATE ROLE events_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'disposable-runtime-only'; CREATE SCHEMA events_core AUTHORIZATION events_owner");
+          $p->exec('SET ROLE events_owner; SET search_path=events_core,pg_catalog');
+          foreach(glob(__DIR__.'/migrations/*.sql') as $f)$p->exec(file_get_contents($f));
+          function q($p,$sql,$args=[]){$s=$p->prepare($sql);$s->execute($args);}
+          $a='11111111-1111-4111-8111-111111111111';$r='44444444-4444-4444-8444-444444444444';$b='55555555-5555-4555-8555-555555555555';
+          $p->exec("INSERT INTO organizations(id,name,timezone) VALUES('installation','QA','Asia/Tehran')");
+          q($p,"INSERT INTO users VALUES(?,'installation','qa-staff',?,1,now())",[$a,password_hash('disposable-staff-only',PASSWORD_ARGON2ID)]);
+          q($p,"INSERT INTO roles VALUES(?,'qa-role')",[$r]);
+          foreach(['reservations.write','reservations.confirm','payments.manual','admission.confirm:event','events.manage','tickets.distribute'] as $perm)q($p,'INSERT INTO role_permissions VALUES(?,?)',[$r,$perm]);
+          q($p,'INSERT INTO user_roles VALUES(?,?)',[$a,$r]);
+          q($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',1,'QA','QA','{}',now())",[$b]);
+          q($p,"UPDATE organizations SET active_brand_profile_id=? WHERE id='installation'",[$b]);
+          PHP
+          php seed.php
+          cat > journey.py <<'PY'
+          import base64, datetime as dt, json, os, pathlib, socket, subprocess, tempfile, time, urllib.request, urllib.error, http.cookiejar, uuid
+          from zoneinfo import ZoneInfo
+          root=pathlib.Path.cwd()
+          out=pathlib.Path(os.environ['RUNNER_TEMP'])/'staff-journey-results.json'
+          checks=[]
+          def check(name,passed):
+              checks.append(dict(name=name,passed=bool(passed)))
+              out.write_text(json.dumps(dict(scope='0.4.49 exact HTTP/PDO, synthetic, no browser/PNG',checks=checks),indent=2))
+              print(name,bool(passed),flush=True)
+              assert passed,name
+          with tempfile.TemporaryDirectory() as td:
+              d=pathlib.Path(td); sessions=d/'sessions'; sessions.mkdir(mode=0o700)
+              with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
+              origin=f'http://127.0.0.1:{port}';cfg=d/'config.json'
+              cfg.write_text(json.dumps(dict(mode='disposable-http-pdo',origin=origin,dsn=os.environ['SOKNA_PDO_DSN'],db_user='events_runtime',db_password='disposable-runtime-only',ticket_key=base64.b64encode(os.urandom(32)).decode(),key_version='journey-v1',dummy_hash=subprocess.check_output(['php','-r','echo password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID);'],text=True),session_dir=str(sessions))));cfg.chmod(0o600)
+              env=dict(os.environ,SOKNA_HTTP_PDO_CONFIG=str(cfg),SOKNA_HTTP_PDO_QA='YES')
+              server=subprocess.Popen(['php','-S',f'127.0.0.1:{port}','-t',str(root/'public'),str(root/'public/index.php')],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              try:
+                  op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()));csrf=''
+                  def req(path,b=None):
+                      data=None if b is None else json.dumps(b).encode()
+                      headers={} if data is None else {'Content-Type':'application/json','Origin':origin,'X-CSRF-Token':csrf}
+                      try:r=op.open(urllib.request.Request(origin+path,data=data,headers=headers),timeout=10)
+                      except urllib.error.HTTPError as ex:r=ex
+                      with r:return r.status,json.loads(r.read())
+                  for _ in range(60):
+                      try:status,s=req('/api/session');break
+                      except OSError:time.sleep(.1)
+                  check('anonymous real bootstrap',status==200 and s['authenticated'] is False);csrf=s['csrf']
+                  check('anonymous management denied',req('/api/manage/list',{})[0]==401)
+                  status,s=req('/api/login',dict(username='qa-staff',password='disposable-staff-only'));check('staff login',status==200 and s['authenticated']);csrf=s['csrf']
+                  event=str(uuid.uuid4());start=(dt.datetime.now(ZoneInfo('Asia/Tehran'))+dt.timedelta(minutes=2)).replace(second=0,microsecond=0);end=start+dt.timedelta(hours=1)
+                  draft=dict(id=event,version=0,title='Synthetic QA journey',venue='QA venue',starts_at=start.strftime('%Y-%m-%dT%H:%M'),ends_at=end.strftime('%Y-%m-%dT%H:%M'),capacity=3,price_irr='100000',slug='qa-journey',summary='Synthetic only')
+                  check('create event with capacity and tariff',req('/api/manage/save',draft)==(200,dict(id=event,version=1)))
+                  for v,a in [(1,'schedule'),(2,'publish'),(3,'open')]:check(a,req('/api/manage/action',dict(id=event,version=v,action=a))==(200,dict(id=event,version=v+1)))
+                  status,pub=req('/api/public/events');check('public listing',status==200 and any(x['slug']=='qa-journey' for x in pub['events']))
+                  status,cat=req('/api/registration/catalog',dict(event=event));check('server tariff',status==200 and cat['types'][0]['price_irr']=='100000');typ=cat['types'][0]['id']
+                  hold=dict(event=event,type=typ,first='Synthetic',last='Guest',phone=None,source='in_person',quantity=2,key='journey-hold')
+                  status,h=req('/api/hold',hold);check('reserve two seats',status==200 and h['status']=='held' and h['amount_irr']=='200000')
+                  check('capacity enforced',req('/api/hold',dict(hold,key='journey-excess'))[0]==409)
+                  confirm=dict(event=event,reservation=h['reservation_id'],amount_irr='200000',method='cash',reference=None,key='journey-confirm')
+                  check('wrong amount rejected',req('/api/confirm',dict(confirm,amount_irr='100000',key='wrong-amount'))[0]==409)
+                  status,t=req('/api/confirm',confirm);check('manual test payment and issue',status==200 and t['status']=='confirmed')
+                  check('repeat returns same ticket',req('/api/confirm',confirm)==(200,t))
+                  status,m=req('/api/ticket/retrieve',dict(event=event,reservation=h['reservation_id']));check('retrieve issued material',status==200 and len(m['token'])==64 and m['display']['quantity']==2)
+                  token=m['token'];scan=dict(event=event,token=token)
+                  check('admission closed before start',req('/api/qr/preview',scan)[1]['status']=='closed')
+                  time.sleep(max(0,(start-dt.datetime.now(ZoneInfo('Asia/Tehran'))).total_seconds()+1))
+                  check('valid admission preview',req('/api/qr/preview',scan)[1]['status']=='valid')
+                  status,a=req('/api/qr/admit',dict(scan,quantity=1,key=uuid.uuid4().hex));check('partial admission',status==200 and a['remaining']==1)
+                  check('partial preview',req('/api/qr/preview',scan)[1]['status']=='partial')
+                  status,a=req('/api/qr/admit',dict(scan,quantity=1,key=uuid.uuid4().hex));check('complete admission',status==200 and a['remaining']==0)
+                  check('used ticket',req('/api/qr/preview',scan)[1]['status']=='used')
+                  out.write_text(json.dumps(dict(scope='0.4.49 exact HTTP/PDO, synthetic, no browser/PNG',checks=checks,all_pass=True),indent=2))
+              finally:server.terminate();server.wait(timeout=5)
+          PY
+          python3 journey.py
+      - name: Upload safe outcomes only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: staff-journey-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/staff-journey-results.json
+          if-no-files-found: warn
+          retention-days: 7

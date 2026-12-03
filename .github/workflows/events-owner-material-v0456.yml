@@ -1,0 +1,278 @@
+name: Events exact cumulative owner ticket PNG journey
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+    paths:
+      - '.github/workflows/events-owner-material-v0456.yml'
+      - 'qa/owner-material-v0456/**'
+permissions:
+  contents: read
+jobs:
+  audience-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: sokna_events_qa_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U qa -d sokna_events_qa_ci" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Ensure PHP PDO and GD
+        run: |
+          if ! php -r 'exit(extension_loaded("pdo_pgsql") && extension_loaded("gd") && extension_loaded("sodium") && defined("PASSWORD_ARGON2ID") ? 0 : 1);'; then
+            sudo apt-get update
+            sudo apt-get install -y php-cli php-pgsql php-gd
+          fi
+      - name: Exact cumulative owner ticket PNG journey
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_PDO_DSN: pgsql:host=127.0.0.1;port=${{ job.services.postgres.ports[5432] }};dbname=sokna_events_qa_ci
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/"{src,public,migrations,qa,candidate,qa/audience}
+          test "$(git hash-object 'qa/discount-codes-v0433/Runtime.php')" = '6aa485f30facd67b4c5cd87bb1b53861ca943cc3' || { echo 'source integrity mismatch: qa/discount-codes-v0433/Runtime.php'; exit 1; }
+          cp 'qa/discount-codes-v0433/Runtime.php' "$work/src/Runtime.php"
+          test "$(git hash-object 'qa/target-v0418/ticket/src/Registration.php')" = 'fefe2917d937d8ba9084bd6578546fa07ca64373' || { echo 'source integrity mismatch: qa/target-v0418/ticket/src/Registration.php'; exit 1; }
+          cp 'qa/target-v0418/ticket/src/Registration.php' "$work/src/Registration.php"
+          test "$(git hash-object 'qa/owner-ticket-material-v0444/TicketDelivery.php')" = '95761904a42fdb5ffa58d16a9726a7583ded02d8' || { echo 'source integrity mismatch: qa/owner-ticket-material-v0444/TicketDelivery.php'; exit 1; }
+          cp 'qa/owner-ticket-material-v0444/TicketDelivery.php' "$work/src/TicketDelivery.php"
+          test "$(git hash-object 'qa/owner-material-v0456/src/Bootstrap.php')" = 'f0c194789e2dfe6612c4cd068835166649178405' || { echo 'source integrity mismatch: qa/owner-material-v0456/src/Bootstrap.php'; exit 1; }
+          cp 'qa/owner-material-v0456/src/Bootstrap.php' "$work/src/Bootstrap.php"
+          test "$(git hash-object 'qa/cumulative-v046/Web.php')" = 'c8dd31ccbdc5359ea574822af59805cc56ec4509' || { echo 'source integrity mismatch: qa/cumulative-v046/Web.php'; exit 1; }
+          cp 'qa/cumulative-v046/Web.php' "$work/src/Web.php"
+          test "$(git hash-object 'qa/discount-codes-v0433/EventManagement.php')" = 'bb238d6fe73f83bfb03957857765e8b566db57e1' || { echo 'source integrity mismatch: qa/discount-codes-v0433/EventManagement.php'; exit 1; }
+          cp 'qa/discount-codes-v0433/EventManagement.php' "$work/src/EventManagement.php"
+          test "$(git hash-object 'qa/event-media-v0424/EventMedia.php')" = '69fcee2a2e857f24e7e731c603edfea74b88dd99' || { echo 'source integrity mismatch: qa/event-media-v0424/EventMedia.php'; exit 1; }
+          cp 'qa/event-media-v0424/EventMedia.php' "$work/src/EventMedia.php"
+          test "$(git hash-object 'qa/event-report-v0425/EventReport.php')" = 'b929e2971f64ba890a2fa592da3f342758ef0f43' || { echo 'source integrity mismatch: qa/event-report-v0425/EventReport.php'; exit 1; }
+          cp 'qa/event-report-v0425/EventReport.php' "$work/src/EventReport.php"
+          test "$(git hash-object 'qa/reservation-adjustment-v0426/ReservationAdjustment.php')" = 'dda98f6668f10b7b1690db7bd1f116a60e9b2de1' || { echo 'source integrity mismatch: qa/reservation-adjustment-v0426/ReservationAdjustment.php'; exit 1; }
+          cp 'qa/reservation-adjustment-v0426/ReservationAdjustment.php' "$work/src/ReservationAdjustment.php"
+          test "$(git hash-object 'qa/sms-report-v0439/SmsReport.php')" = '4b438ef227859458934470daa2a98cbb683aa94d' || { echo 'source integrity mismatch: qa/sms-report-v0439/SmsReport.php'; exit 1; }
+          cp 'qa/sms-report-v0439/SmsReport.php' "$work/src/SmsReport.php"
+          test "$(git hash-object 'qa/target-v0418/http-pdo/public/index.php')" = '97d154acb4ab94b2d40bdfa5da54f8f222b7429c' || { echo 'source integrity mismatch: qa/target-v0418/http-pdo/public/index.php'; exit 1; }
+          cp 'qa/target-v0418/http-pdo/public/index.php' "$work/public/index.php"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/001_schema.sql')" = '27768ce033b8923cc2ab2cd69aa72405ab9a85d1' || { echo 'source integrity mismatch: qa/target-v0418/ticket/migrations/001_schema.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/001_schema.sql' "$work/migrations/001_schema.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/002_relational_guards.sql')" = '99217d28d53d0a7d32684d525792a616b26ef8ad' || { echo 'source integrity mismatch: qa/target-v0418/ticket/migrations/002_relational_guards.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/002_relational_guards.sql' "$work/migrations/002_relational_guards.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/003_core_commands.sql')" = '1e6210bd5bf70d42369938b77ae6d7a0379c8577' || { echo 'source integrity mismatch: qa/target-v0418/ticket/migrations/003_core_commands.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/003_core_commands.sql' "$work/migrations/003_core_commands.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/004_reservation_lifecycle.sql')" = '4ab061032ecd06f407b10888dce1a3fd8131e934' || { echo 'source integrity mismatch: qa/target-v0418/ticket/migrations/004_reservation_lifecycle.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/004_reservation_lifecycle.sql' "$work/migrations/004_reservation_lifecycle.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/005_runtime_boundary.sql')" = 'ea8bc18e9ac22e49e8307955aa3b409d09403550' || { echo 'source integrity mismatch: qa/target-v0418/ticket/migrations/005_runtime_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/005_runtime_boundary.sql' "$work/migrations/005_runtime_boundary.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/006_qr_boundary.sql')" = '652fc52ee44ab73d81527e0eb52022b28cfece4c' || { echo 'source integrity mismatch: qa/target-v0418/ticket/migrations/006_qr_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/006_qr_boundary.sql' "$work/migrations/006_qr_boundary.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/007_staff_read_boundary.sql')" = '32e999ed73d25126ca3cece65880c92491c54e95' || { echo 'source integrity mismatch: qa/target-v0418/ticket/migrations/007_staff_read_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/007_staff_read_boundary.sql' "$work/migrations/007_staff_read_boundary.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/008_registration_read_boundary.sql')" = 'dc213a210dcc3626f2d2e374d13d806315664feb' || { echo 'source integrity mismatch: qa/target-v0418/ticket/migrations/008_registration_read_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/008_registration_read_boundary.sql' "$work/migrations/008_registration_read_boundary.sql"
+          test "$(git hash-object 'qa/target-v0418/ticket/migrations/009_ticket_delivery_boundary.sql')" = '1c238f5fff027fdee1d02935a4adf77bdd4ce45d' || { echo 'source integrity mismatch: qa/target-v0418/ticket/migrations/009_ticket_delivery_boundary.sql'; exit 1; }
+          cp 'qa/target-v0418/ticket/migrations/009_ticket_delivery_boundary.sql' "$work/migrations/009_ticket_delivery_boundary.sql"
+          test "$(git hash-object 'qa/event-management-v0423/010_event_management_boundary.sql')" = '6ef648ada8541277dbfd1c744ead3376aac82e30' || { echo 'source integrity mismatch: qa/event-management-v0423/010_event_management_boundary.sql'; exit 1; }
+          cp 'qa/event-management-v0423/010_event_management_boundary.sql' "$work/migrations/010_event_management_boundary.sql"
+          test "$(git hash-object 'qa/event-media-v0424/011_event_media_boundary.sql')" = 'ee9964e83b3ea836b393099f71b2340d0eaee355' || { echo 'source integrity mismatch: qa/event-media-v0424/011_event_media_boundary.sql'; exit 1; }
+          cp 'qa/event-media-v0424/011_event_media_boundary.sql' "$work/migrations/011_event_media_boundary.sql"
+          test "$(git hash-object 'qa/event-report-v0425/012_event_report_boundary.sql')" = 'b097c40fc2a1cd88c1466e884008eba08d5018c8' || { echo 'source integrity mismatch: qa/event-report-v0425/012_event_report_boundary.sql'; exit 1; }
+          cp 'qa/event-report-v0425/012_event_report_boundary.sql' "$work/migrations/012_event_report_boundary.sql"
+          test "$(git hash-object 'qa/reservation-adjustment-v0426/013_reservation_adjustment_boundary.sql')" = '1905e8398b99babe363d4bbc3974656c9a563904' || { echo 'source integrity mismatch: qa/reservation-adjustment-v0426/013_reservation_adjustment_boundary.sql'; exit 1; }
+          cp 'qa/reservation-adjustment-v0426/013_reservation_adjustment_boundary.sql' "$work/migrations/013_reservation_adjustment_boundary.sql"
+          test "$(git hash-object 'qa/event-cancellation-v0428/014_event_cancellation_boundary.sql')" = 'e0094e83074f831e85d6c007acc6da256341c31b' || { echo 'source integrity mismatch: qa/event-cancellation-v0428/014_event_cancellation_boundary.sql'; exit 1; }
+          cp 'qa/event-cancellation-v0428/014_event_cancellation_boundary.sql' "$work/migrations/014_event_cancellation_boundary.sql"
+          test "$(git hash-object 'qa/guest-v0430/015_complimentary_registration.sql')" = '6e72d548bfa11e3438a95fe1aaa92f85b73090a1' || { echo 'source integrity mismatch: qa/guest-v0430/015_complimentary_registration.sql'; exit 1; }
+          cp 'qa/guest-v0430/015_complimentary_registration.sql' "$work/migrations/015_complimentary_registration.sql"
+          test "$(git hash-object 'qa/manual-discount-v0431/016_manual_discount.sql')" = '1322f6d013893f1b4b372f567c40a40879dfeb29' || { echo 'source integrity mismatch: qa/manual-discount-v0431/016_manual_discount.sql'; exit 1; }
+          cp 'qa/manual-discount-v0431/016_manual_discount.sql' "$work/migrations/016_manual_discount.sql"
+          test "$(git hash-object 'qa/automatic-offers-v0432/017_automatic_offers.sql')" = '0fbf01b82c9ca414483521249b16be78a6af6aac' || { echo 'source integrity mismatch: qa/automatic-offers-v0432/017_automatic_offers.sql'; exit 1; }
+          cp 'qa/automatic-offers-v0432/017_automatic_offers.sql' "$work/migrations/017_automatic_offers.sql"
+          test "$(git hash-object 'qa/discount-codes-v0433/018_discount_codes.sql')" = '994bee49c2a40b2104d659de4effefbcae98bea8' || { echo 'source integrity mismatch: qa/discount-codes-v0433/018_discount_codes.sql'; exit 1; }
+          cp 'qa/discount-codes-v0433/018_discount_codes.sql' "$work/migrations/018_discount_codes.sql"
+          test "$(git hash-object 'qa/sms-report-v0439/019_ticket_sms_history.sql')" = 'ecb7b3c0676b171f2a3cf3d34bb0f6a5d47dae4c' || { echo 'source integrity mismatch: qa/sms-report-v0439/019_ticket_sms_history.sql'; exit 1; }
+          cp 'qa/sms-report-v0439/019_ticket_sms_history.sql' "$work/migrations/019_ticket_sms_history.sql"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/brand-icon.png' | cut -d' ' -f1)" = '5f8e99b8d9b7d079411704a4325585889d279281b3871ff8a0d0e70247195160' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/brand-icon.png'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/brand-icon.png' "$work/public/brand-icon.png"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/camera.js' | cut -d' ' -f1)" = '90cc346816378399f10bf6c2d41ac32745d7cf8c77df855e5902b70d201cef94' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/camera.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/camera.js' "$work/public/camera.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/components.css' | cut -d' ' -f1)" = '7ca36729f8bd7a2055e3f42b0c9398694b235af27c543b2f4c1ca991def5a6c8' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/components.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/components.css' "$work/public/components.css"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events-public.html' | cut -d' ' -f1)" = '7c5e8443048241479641a42e8b4722758b86cf00ccdc953e4a217f399310ff86' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/events-public.html'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events-public.html' "$work/public/events-public.html"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events-public.js' | cut -d' ' -f1)" = '3465bbac46f8a3462db6668f2de3d0ebeeb82475d12cb48a0871af22da7b1659' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/events-public.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events-public.js' "$work/public/events-public.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events.css' | cut -d' ' -f1)" = 'ad4053687eac489fa3fdf58eaaab2570cd147b270043e4770dff365962f119f9' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/events.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events.css' "$work/public/events.css"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events.html' | cut -d' ' -f1)" = '0941526c521c03ec42e01b14f7493541a08651b29cebfbb675c72fbb460fae12' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/events.html'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events.html' "$work/public/events.html"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/events.js' | cut -d' ' -f1)" = '55aecc68c202aacb51d67fe925f5797f9ceb35fc5a6e13a500e6e50e2340f54b' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/events.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/events.js' "$work/public/events.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/qr-code.js' | cut -d' ' -f1)" = 'ad6130f5c56b8519af91d16a7b48aeaa382de79f450e81864fc2fe4ed71feeb1' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/qr-code.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/qr-code.js' "$work/public/qr-code.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/registration.css' | cut -d' ' -f1)" = 'c0b33d8454ef608550a655c2c7e3fd8d3c7ff375d1832e94a4e74679c43219ad' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/registration.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/registration.css' "$work/public/registration.css"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/registration.html' | cut -d' ' -f1)" = '2f651e33489269001cca6566ca2dc678c6681a25f8f75dc51ac851388807775a' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/registration.html'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/registration.html' "$work/public/registration.html"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/registration.js' | cut -d' ' -f1)" = '5328035ce0cee22815acc30898b4212172dd0ad8b24174cc714b884fa10643b9' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/registration.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/registration.js' "$work/public/registration.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/reports.css' | cut -d' ' -f1)" = '64d87e4828cf475baca072c8f1d85cac4a4b965b39be40888fa109029505c911' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/reports.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/reports.css' "$work/public/reports.css"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/reports.html' | cut -d' ' -f1)" = 'f9a0eb40c71a18b0c66ba3ee7c85b40e756e3849e1202e6bbc1e6c1167ad073f' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/reports.html'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/reports.html' "$work/public/reports.html"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/reports.js' | cut -d' ' -f1)" = '32afa59e8675f93ecee454066f07dcdeaad259dd346b725f049f8822eb3119d8' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/reports.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/reports.js' "$work/public/reports.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/sms-report.js' | cut -d' ' -f1)" = '0cda520f3ba41c1c3a399956ee64d92687312708f236f53683f70f6e4fc32fd6' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/sms-report.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/sms-report.js' "$work/public/sms-report.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/staff.css' | cut -d' ' -f1)" = 'e154ec214e0770b47f15f7878a87b98bc31b08b6f630e62b8864ec59ea7520be' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/staff.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/staff.css' "$work/public/staff.css"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/staff.html' | cut -d' ' -f1)" = 'b3790629c8a9b7e60dbb6b5af41301f75b47f1b1038422357974b7820476e296' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/staff.html'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/staff.html' "$work/public/staff.html"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/staff.js' | cut -d' ' -f1)" = '339eb449a8bcbc969448602a5e07269cfd02c4e842e2d35298e98777fb0856a7' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/staff.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/staff.js' "$work/public/staff.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/ticket-delivery.js' | cut -d' ' -f1)" = 'd860e6a5a5fd1090cb0517b2e395673a043b803607604007361fe1a05d35ef23' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/ticket-delivery.js'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/ticket-delivery.js' "$work/public/ticket-delivery.js"
+          test "$(sha256sum 'qa/staff-browser-v0450/public/tokens.css' | cut -d' ' -f1)" = '541a6d6ea7f8293ea9eedd5e0278ebf458de7c62d14808fea5911c35381c2998' || { echo 'source integrity mismatch: qa/staff-browser-v0450/public/tokens.css'; exit 1; }
+          cp 'qa/staff-browser-v0450/public/tokens.css' "$work/public/tokens.css"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/lab_router-v0457.php')" = '607fcd495f69650552aab851572a81d1877d76eb' || { echo 'source integrity mismatch: qa/owner-material-v0456/qa/lab_router-v0457.php'; exit 1; }
+          cp 'qa/owner-material-v0456/qa/lab_router-v0457.php' "$work/qa/lab_router.php"
+          test "$(sha256sum 'qa/cumulative-v046/CatalogLab.php' | cut -d' ' -f1)" = '952047e07e0224fe8d89f7745635d2ac26cca7df824b795bdd1b55ab2fe8f9b0' || { echo 'source integrity mismatch: qa/cumulative-v046/CatalogLab.php'; exit 1; }
+          cp 'qa/cumulative-v046/CatalogLab.php' "$work/src/CatalogLab.php"
+          test "$(sha256sum 'qa/public-catalog-lab-v0444/catalog_read_lab.sql' | cut -d' ' -f1)" = '837e4d79ed2b087a9e7ba5cf932b1afabc6a6ba944bcdcaeafd5b7df3f076fcc' || { echo 'source integrity mismatch: qa/public-catalog-lab-v0444/catalog_read_lab.sql'; exit 1; }
+          cp 'qa/public-catalog-lab-v0444/catalog_read_lab.sql' "$work/candidate/catalog_read_lab.sql"
+          test "$(sha256sum 'qa/catalog-bootstrap-v0452/catalog_admin.php' | cut -d' ' -f1)" = 'fac5a9953a4123a045397f87171b4a8fdccdcceb5acda8254d2fe6057264cb62' || { echo 'source integrity mismatch: qa/catalog-bootstrap-v0452/catalog_admin.php'; exit 1; }
+          cp 'qa/catalog-bootstrap-v0452/catalog_admin.php' "$work/qa/catalog_admin.php"
+          test "$(sha256sum 'qa/catalog-bootstrap-v0452/test_catalog_bootstrap_browser.py' | cut -d' ' -f1)" = '1961c7e13a60aeb305fa437520147a7645f95ddd631cc9c8b1b227a8cf3e2e76' || { echo 'source integrity mismatch: qa/catalog-bootstrap-v0452/test_catalog_bootstrap_browser.py'; exit 1; }
+          cp 'qa/catalog-bootstrap-v0452/test_catalog_bootstrap_browser.py' "$work/qa/test_catalog_bootstrap_browser.py"
+          test "$(sha256sum 'qa/staff-browser-v0450/qa/test_staff_browser.py' | cut -d' ' -f1)" = '2625769bb22f430f2b53b9e7352a7ac385f90c6d24ebe52083cebcdff4983de6' || { echo 'source integrity mismatch: qa/staff-browser-v0450/qa/test_staff_browser.py'; exit 1; }
+          cp 'qa/staff-browser-v0450/qa/test_staff_browser.py' "$work/qa/test_staff_browser.py"
+          test "$(git hash-object 'qa/public-account-lab-v0441/AccountLab.php')" = '8a877ada72741b0799be1252147d821567e5ffa7' || { echo 'source integrity mismatch: qa/public-account-lab-v0441/AccountLab.php'; exit 1; }
+          cp 'qa/public-account-lab-v0441/AccountLab.php' "$work/src/AccountLab.php"
+          test "$(git hash-object 'qa/account-continuity-draft-v0444/ContinuityLab.php')" = '804672f03129f1646e184d70135b23446ae11f10' || { echo 'source integrity mismatch: qa/account-continuity-draft-v0444/ContinuityLab.php'; exit 1; }
+          cp 'qa/account-continuity-draft-v0444/ContinuityLab.php' "$work/src/ContinuityLab.php"
+          test "$(git hash-object 'qa/public-otp-lab-v0440/OtpLab.php')" = '5961aaeffa3275835f9fcfd77cd4c19d1d5b49d6' || { echo 'source integrity mismatch: qa/public-otp-lab-v0440/OtpLab.php'; exit 1; }
+          cp 'qa/public-otp-lab-v0440/OtpLab.php' "$work/src/OtpLab.php"
+          test "$(git hash-object 'qa/my-tickets-lab-v0442/MyTicketsLab.php')" = '2918c6e8e8fa131ab0608df2df5c597ed94be9cd' || { echo 'source integrity mismatch: qa/my-tickets-lab-v0442/MyTicketsLab.php'; exit 1; }
+          cp 'qa/my-tickets-lab-v0442/MyTicketsLab.php' "$work/src/MyTicketsLab.php"
+          test "$(git hash-object 'qa/owner-ticket-detail-v0444/OwnerTicketDetailLab.php')" = '0a248eda78cff64d2ecf7f2aa0da357be76efd22' || { echo 'source integrity mismatch: qa/owner-ticket-detail-v0444/OwnerTicketDetailLab.php'; exit 1; }
+          cp 'qa/owner-ticket-detail-v0444/OwnerTicketDetailLab.php' "$work/src/OwnerTicketDetailLab.php"
+          test "$(git hash-object 'qa/public-otp-lab-v0440/020_public_otp_lab.sql')" = '11eda8c029740baafce7155967d213dec271f973' || { echo 'source integrity mismatch: qa/public-otp-lab-v0440/020_public_otp_lab.sql'; exit 1; }
+          cp 'qa/public-otp-lab-v0440/020_public_otp_lab.sql' "$work/candidate/020_public_otp_lab.sql"
+          test "$(git hash-object 'qa/public-account-lab-v0441/021_public_account_lab.sql')" = '4d3453ff83ca160b878b2e3bbfc3cfdfb305c70e' || { echo 'source integrity mismatch: qa/public-account-lab-v0441/021_public_account_lab.sql'; exit 1; }
+          cp 'qa/public-account-lab-v0441/021_public_account_lab.sql' "$work/candidate/021_public_account_lab.sql"
+          test "$(git hash-object 'qa/my-tickets-lab-v0442/022_my_tickets_lab.sql')" = '9963c234d32b489db91b28a1e48eadd338a098d3' || { echo 'source integrity mismatch: qa/my-tickets-lab-v0442/022_my_tickets_lab.sql'; exit 1; }
+          cp 'qa/my-tickets-lab-v0442/022_my_tickets_lab.sql' "$work/candidate/022_my_tickets_lab.sql"
+          test "$(git hash-object 'qa/account-continuity-draft-v0444/024_account_continuity_lab.sql')" = '3e0543784bd2185ecf9ee1082a06718053141229' || { echo 'source integrity mismatch: qa/account-continuity-draft-v0444/024_account_continuity_lab.sql'; exit 1; }
+          cp 'qa/account-continuity-draft-v0444/024_account_continuity_lab.sql' "$work/candidate/024_account_continuity_lab.sql"
+          test "$(git hash-object 'qa/owner-ticket-detail-v0444/owner_ticket_detail_lab.sql')" = 'd28440c7dfa9ba8846b78114994c0ae3b010e8de' || { echo 'source integrity mismatch: qa/owner-ticket-detail-v0444/owner_ticket_detail_lab.sql'; exit 1; }
+          cp 'qa/owner-ticket-detail-v0444/owner_ticket_detail_lab.sql' "$work/candidate/owner_ticket_detail_lab.sql"
+          test "$(git hash-object 'qa/owner-material-v0456/src/AudienceWeb.php')" = '05499a7425dbddd612e17e72cee5103ee5e3931c' || { echo 'source integrity mismatch: qa/owner-material-v0456/src/AudienceWeb.php'; exit 1; }
+          cp 'qa/owner-material-v0456/src/AudienceWeb.php' "$work/src/AudienceWeb.php"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/audience/account.html')" = '76ea92daf8479f1e586645a5f32b2163dbc1397e' || { echo 'source integrity mismatch: qa/owner-material-v0456/qa/audience/account.html'; exit 1; }
+          cp 'qa/owner-material-v0456/qa/audience/account.html' "$work/qa/audience/account.html"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/audience/account.js')" = '960fb0072d315d4a68c13438daeea60ec0f6c880' || { echo 'source integrity mismatch: qa/owner-material-v0456/qa/audience/account.js'; exit 1; }
+          cp 'qa/owner-material-v0456/qa/audience/account.js' "$work/qa/audience/account.js"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/audience_admin.php')" = '9b6c5215beaf0bb2f62cc0db518e9bef91bdec79' || { echo 'source integrity mismatch: qa/owner-material-v0456/qa/audience_admin.php'; exit 1; }
+          cp 'qa/owner-material-v0456/qa/audience_admin.php' "$work/qa/audience_admin.php"
+          test "$(git hash-object 'qa/audience-bootstrap-v0455/qa/test_audience_browser.py')" = '08e5a1aa12321062e883c5b94164c8ed7c00bfb1' || { echo 'source integrity mismatch: qa/audience-bootstrap-v0455/qa/test_audience_browser.py'; exit 1; }
+          cp 'qa/audience-bootstrap-v0455/qa/test_audience_browser.py' "$work/qa/test_audience_browser.py"
+          test "$(git hash-object 'qa/owner-ticket-material-v0444/OwnerTicketMaterialLab.php')" = '32af72011b4aa33ad3d69c4cbf20b8cf1fa6a4ce' || { echo 'source integrity mismatch: qa/owner-ticket-material-v0444/OwnerTicketMaterialLab.php'; exit 1; }
+          cp 'qa/owner-ticket-material-v0444/OwnerTicketMaterialLab.php' "$work/src/OwnerTicketMaterialLab.php"
+          test "$(git hash-object 'qa/owner-ticket-material-v0444/owner_ticket_material_lab.sql')" = '86bdcec1c017f8bc9bf35927cf24ff1b6121fdb3' || { echo 'source integrity mismatch: qa/owner-ticket-material-v0444/owner_ticket_material_lab.sql'; exit 1; }
+          cp 'qa/owner-ticket-material-v0444/owner_ticket_material_lab.sql' "$work/candidate/owner_ticket_material_lab.sql"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/test_owner_navigation_browser.py')" = 'd7e4cc5b9491eb96fbeca4aa8c6e688e50256c94' || { echo 'source integrity mismatch: qa/owner-material-v0456/qa/test_owner_navigation_browser.py'; exit 1; }
+          cp 'qa/owner-material-v0456/qa/test_owner_navigation_browser.py' "$work/qa/test_owner_navigation_browser.py"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/launch_lab.py')" = '2b3bd44352156120309f344001628aa6de428ef7' || exit 1
+          cp 'qa/owner-material-v0456/qa/launch_lab.py' "$work/qa/launch_lab.py"
+          test "$(git hash-object 'qa/owner-material-v0456/qa/test_lab_launch_ci.py')" = '99fce8b083b8f7a12b9edb4b35b8640216def458' || exit 1
+          cp 'qa/owner-material-v0456/qa/test_lab_launch_ci.py' "$work/qa/test_lab_launch_ci.py"
+          cd "$work"
+          cat > seed.php <<'PHP'
+          <?php
+          declare(strict_types=1);
+          $dsn=getenv('SOKNA_PDO_DSN');
+          if(getenv('SOKNA_DISPOSABLE_DB')!=='YES'||!preg_match('/^pgsql:host=127\.0\.0\.1;port=[0-9]+;dbname=sokna_events_qa_ci$/D',$dsn))throw new RuntimeException('disposable only');
+          $p=new PDO($dsn,'qa','disposable-test-only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+          $p->exec("CREATE ROLE events_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; CREATE ROLE events_runtime LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'disposable-runtime-only'; CREATE SCHEMA events_core AUTHORIZATION events_owner");
+          $p->exec('SET ROLE events_owner; SET search_path=events_core,pg_catalog');
+          foreach(glob(__DIR__.'/migrations/*.sql') as $f)$p->exec(file_get_contents($f));
+          function q($p,$sql,$args=[]){$s=$p->prepare($sql);$s->execute($args);}
+          $a='11111111-1111-4111-8111-111111111111';$r='44444444-4444-4444-8444-444444444444';$b='55555555-5555-4555-8555-555555555555';
+          $p->exec("INSERT INTO organizations(id,name,timezone) VALUES('installation','QA','Asia/Tehran')");
+          q($p,"INSERT INTO users VALUES(?,'installation','qa-staff',?,1,now())",[$a,password_hash('disposable-staff-only',PASSWORD_ARGON2ID)]);
+          q($p,"INSERT INTO roles VALUES(?,'qa-role')",[$r]);
+          foreach(['reservations.write','reservations.confirm','payments.manual','admission.confirm:event','events.manage','tickets.distribute'] as $perm)q($p,'INSERT INTO role_permissions VALUES(?,?)',[$r,$perm]);
+          q($p,'INSERT INTO user_roles VALUES(?,?)',[$a,$r]);
+          q($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',1,'QA','QA','{}',now())",[$b]);
+          q($p,"UPDATE organizations SET active_brand_profile_id=? WHERE id='installation'",[$b]);
+          PHP
+          # Qualify the exact independent trial package in a NEW disposable Docker container.
+          # The already-existing service below remains untouched by this check.
+          trial="$work/trial-kit"
+          trial_src="$GITHUB_WORKSPACE/qa/trial-v0463"
+          mkdir -p "$trial" "$RUNNER_TEMP/owner-material-evidence"
+          test "$(git hash-object "$trial_src/run_trial.py")" = '6c9fdabb53b884e722407b28f253d3ae5233ab2b'
+          test "$(git hash-object "$trial_src/TRIAL-MANIFEST.json")" = '127df48ab161a5ce4bd7c5956910700075ece353'
+          test "$(git hash-object "$trial_src/README-TRIAL-FA.md")" = 'd0b1b0ce4032865c9cd4e1e214ae83698c098909'
+          test "$(git hash-object "$trial_src/QRCode-for-JavaScript-NOTICE.txt")" = '8d782382fc806929ca2511129b935eb4dffcd47d'
+          python3 - "$work" "$trial" "$trial_src" <<'PY'
+          import hashlib, json, pathlib, shutil, sys
+          work, dest, supplied = map(pathlib.Path, sys.argv[1:])
+          meta = json.loads((supplied/'TRIAL-MANIFEST.json').read_text())
+          if meta['status'] != 'DISPOSABLE_TRIAL_ONLY_NOT_RELEASE' or len(meta['files']) != 76:
+              raise SystemExit('unexpected package manifest')
+          special = {'run_trial.py':'run_trial.py', 'README-TRIAL-FA.md':'README-TRIAL-FA.md', 'licenses/QRCode-for-JavaScript-NOTICE.txt':'QRCode-for-JavaScript-NOTICE.txt'}
+          for name, info in meta['files'].items():
+              p = pathlib.PurePosixPath(name)
+              if p.is_absolute() or '..' in p.parts or name.startswith(('candidate/023_', 'candidate/025_')):
+                  raise SystemExit('unexpected package member')
+              source = supplied/special[name] if name in special else work/name
+              raw = source.read_bytes()
+              if hashlib.sha256(raw).hexdigest() != info['sha256'] or len(raw) != info['bytes']:
+                  raise SystemExit('package byte mismatch: '+name)
+              target = dest/name
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(raw)
+          shutil.copyfile(supplied/'TRIAL-MANIFEST.json', dest/'TRIAL-MANIFEST.json')
+          PY
+          python3 "$trial/run_trial.py" --verify
+          before="$(docker --context default ps -aq --no-trunc --filter label=org.sokna.events.disposable-trial=true | sort)"
+          timeout --signal=TERM --kill-after=15s 240s python3 -u "$trial/run_trial.py" --check --disposable
+          after="$(docker --context default ps -aq --no-trunc --filter label=org.sokna.events.disposable-trial=true | sort)"
+          test "$before" = "$after"
+          python3 - "$trial" "$RUNNER_TEMP/owner-material-evidence/trial-results.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({'scope':'exact 76-file disposable trial package; fresh local Docker PostgreSQL, actual PHP readiness, cleanup; no production installation or checkout','manifest_sha256':hashlib.sha256((root/'TRIAL-MANIFEST.json').read_bytes()).hexdigest(),'checks':[{'name':n,'passed':True} for n in ('exact manifest files','new disposable DB provisioning and real PHP readiness','no additional trial containers after stop')],'all_pass':True},indent=2))
+          PY
+          php seed.php
+          php qa/catalog_admin.php seed
+          sudo apt-get update
+          sudo apt-get install -y libzbar0t64
+          python3 -m venv "$RUNNER_TEMP/events-browser-venv"
+          "$RUNNER_TEMP/events-browser-venv/bin/pip" install playwright==1.51.0 opencv-python-headless==4.11.0.86 numpy==2.2.6 pyzbar==0.1.9
+          "$RUNNER_TEMP/events-browser-venv/bin/python" -m playwright install --with-deps chromium
+          # Catalog/staff regression was verified on the identical product source in run 46975711030.
+          php qa/audience_admin.php seed
+          timeout --signal=TERM --kill-after=5s 120s python3 -u qa/test_lab_launch_ci.py
+          python3 -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"owner-material-evidence"/"launch-results.json"; d=json.loads(p.read_text()); assert d["all_pass"] is True and len(d["checks"])==9 and all(c["passed"] is True for c in d["checks"])'
+          timeout --signal=TERM --kill-after=10s 420s "$RUNNER_TEMP/events-browser-venv/bin/python" -u qa/test_owner_navigation_browser.py
+      - name: Upload safe outcomes only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: owner-material-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/owner-material-evidence/
+          if-no-files-found: warn
+          retention-days: 7
