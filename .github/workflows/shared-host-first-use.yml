@@ -134,14 +134,24 @@ jobs:
 
       - name: Shared runtime lock blocks requests during maintenance
         run: |
-          sudo -u www-data flock -x /var/lib/sokna-first-root/runtime.lock -c 'sleep 8' &
-          lockpid=$!
-          sleep 1
-          test "$(curl -ks -o /dev/null -w '%{http_code}' https://localhost:8443/api/public/events)" = 503
-          test "$(curl -ks -o /dev/null -w '%{http_code}' https://localhost:8443/events-test/api/public/events)" = 200
-          wait "$lockpid"
-          test "$(curl -ks -o /dev/null -w '%{http_code}' https://localhost:8443/api/public/events)" = 200
-          echo "PASS maintenance lock blocks root only and normal traffic resumes"
+          sudo python - <<'PY'
+          import fcntl,ssl,urllib.request,urllib.error
+          ctx=ssl._create_unverified_context()
+          def status(path):
+           try:
+            with urllib.request.urlopen("https://localhost:8443"+path,context=ctx,timeout=10) as r:return r.status
+           except urllib.error.HTTPError as e:return e.code
+          with open("/var/lib/sokna-first-root/runtime.lock","r+b") as lock:
+           fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+           root=status("/api/public/events");sub=status("/events-test/api/public/events")
+           print("Locked root status:",root,"Independent subdirectory status:",sub)
+           assert root==503 and sub==200
+           fcntl.flock(lock,fcntl.LOCK_UN)
+          resumed=status("/api/public/events")
+          print("Root after unlock status:",resumed)
+          assert resumed==200
+          print("PASS maintenance lock blocks root only and normal traffic resumes")
+          PY
       - name: Actual DDL failure and known-checkpoint recovery
         env:
           SOKNA_DISPOSABLE_DB: 'YES'
