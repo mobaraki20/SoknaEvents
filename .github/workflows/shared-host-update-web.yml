@@ -76,7 +76,7 @@ jobs:
             sudo chown -R www-data:www-data "/var/lib/sokna-first-$tag"
             sudo chmod 700 "/var/lib/sokna-first-$tag"
             sudo chmod 700 "/var/lib/sokna-first-$tag/core" "/var/lib/sokna-first-$tag/control" "/var/lib/sokna-first-$tag/releases"
-            sudo chmod 600 "/var/lib/sokna-first-$tag/"*.json "/var/lib/sokna-first-$tag/release-trust.pub"
+            for file in install-token.json update-recovery.json baseline-core.json release-state.json release-trust.pub; do sudo chmod 600 "/var/lib/sokna-first-$tag/$file"; done
           done
           printf "<?php return '/var/lib/sokna-first-root';\n" | sudo tee /var/www/sokna-first-use/private-location.php >/dev/null
           printf "<?php return '/var/lib/sokna-first-sub';\n" | sudo tee /var/www/sokna-first-use/events-test/private-location.php >/dev/null
