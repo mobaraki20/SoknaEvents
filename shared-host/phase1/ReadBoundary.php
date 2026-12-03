@@ -65,7 +65,8 @@ trait ReadBoundary {
   $keys=[hash_hmac('sha256','account:'.strtolower($username),$secret)=>5,hash_hmac('sha256','ip:'.$remote,$secret)=>30];ksort($keys);
   return $this->atomic(function()use($keys){
    $now=$this->moment();$cut=(new DateTimeImmutable($now,new DateTimeZone('UTC')))->modify('-5 minutes')->format('Y-m-d H:i:s.u');
-   // Opportunistic bounded cleanup; no background process or global privileges.
+   // Bound stale counter retention without touching current-window attempts.
+   if(random_int(1,32)===1)$this->q('DELETE FROM login_windows WHERE opened_at<? ORDER BY opened_at LIMIT 100',[(new DateTimeImmutable($now,new DateTimeZone('UTC')))->modify('-1 day')->format('Y-m-d H:i:s.u')]);
    $allowed=true;
    foreach($keys as $key=>$limit){
     $this->q('INSERT INTO login_windows(rate_key,opened_at,attempts) VALUES(?,?,0) ON DUPLICATE KEY UPDATE rate_key=rate_key',[$key,$now]);

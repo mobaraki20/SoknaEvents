@@ -20,7 +20,7 @@ for name,source in sources.items():
  data=source.read_text()
  if source.suffix==".js":
   data=data.replace("'/api/","'api/").replace('"/api/','"api/').replace("'/brand-icon.png'","'brand-icon.png'").replace('"/brand-icon.png"','"brand-icon.png"')
-  data=re.sub(r"(['\"])(registration-pending-v1|registration-confirm-pending-v1|[A-Za-z0-9_-]*admission[A-Za-z0-9_-]*pending[A-Za-z0-9_-]*|[A-Za-z0-9_-]*pending[A-Za-z0-9_-]*qr[A-Za-z0-9_-]*)(\1)",r"(location.pathname.replace(/[^/]+$/, '')+\1\2\3)",data)
+  data=re.sub(r"(['\"])(registration-pending-v1|confirmation-pending-v1|events-staff-unresolved|[A-Za-z0-9_-]*admission[A-Za-z0-9_-]*pending[A-Za-z0-9_-]*|[A-Za-z0-9_-]*pending[A-Za-z0-9_-]*qr[A-Za-z0-9_-]*)(\1)",r"(location.pathname.replace(/[^/]+$/, '')+\1\2\3)",data)
  if name.endswith(".html"):
   data=data.replace("</head>",'<script defer src="brand-display.js"></script></head>')
   if name=="registration.html": data=data.replace('<script defer src="ticket-delivery.js">','<script defer src="visual-snapshot.js"></script><script defer src="ticket-delivery.js">')
