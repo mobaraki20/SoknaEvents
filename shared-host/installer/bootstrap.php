@@ -19,7 +19,13 @@ function sokna_route():array{
  return ['https://'.$host,$prefix];
 }
 function sokna_load(string $root):\SoknaEvents\Install\Installer{
- require_once $root.'/core/TransactionCore.php';
- require_once $root.'/core/Installer.php';
+ $core=sokna_core($root);
+ require_once $core.'/TransactionCore.php';
+ require_once $core.'/Installer.php';
  return new \SoknaEvents\Install\Installer($root);
+}
+
+function sokna_core(string $root):string{
+ if(!is_dir($root.'/control'))return $root.'/core'; // legacy QA package without updater
+ require_once $root.'/control/Slots.php';return (new \SoknaEvents\Update\Slots($root))->activeCore();
 }

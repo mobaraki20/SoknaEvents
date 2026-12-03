@@ -45,6 +45,12 @@ final class Slots {
    if(is_link($path)||(!$replace&&file_exists($path))||!rename($tmp,$path))self::fail('publish');
   }finally{if(is_file($tmp))unlink($tmp);}
  }
+ public static function runtimeLock(string $root,bool $exclusive){
+  self::privateDir($root);$p=$root.'/runtime.lock';if(is_link($p))self::fail('maintenance_busy');
+  $old=umask(0077);try{$h=@fopen($p,'c+b');}finally{umask($old);}
+  if(!$h||!flock($h,($exclusive?LOCK_EX:LOCK_SH)|LOCK_NB)){if($h)fclose($h);self::fail('maintenance_busy');}
+  if((fileperms($p)&0077)!==0){fclose($h);self::fail('maintenance_busy');}return $h;
+ }
  private function writeState(array $s):void{self::put($this->root.'/release-state.json',json_encode($s,JSON_THROW_ON_ERROR),true);}
  private function publicKey():string{
   $raw=trim(self::read($this->root.'/release-trust.pub',256));$pk=base64_decode($raw,true);

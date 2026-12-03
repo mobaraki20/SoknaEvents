@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build a private first-use QA archive. Never upload the generated token or archive to a public artifact."""
-import hashlib,json,os,secrets,shutil,subprocess,sys,zipfile
+import base64,hashlib,json,os,secrets,shutil,subprocess,sys,zipfile
 from pathlib import Path
 out=Path(sys.argv[1]).resolve();out.mkdir(mode=0o700,parents=True,exist_ok=False)
 root=out/"payload";web=root/"web";private=root/"private";core=private/"core"
@@ -28,10 +28,27 @@ Header always set Cache-Control "no-store"
  Header always set Referrer-Policy "same-origin"
 </FilesMatch>
 """)
+# Explicitly opt into the updater QA package using the factory's public key.
+# No private signing key is accepted by or copied into this package.
+trust=os.environ.get("SOKNA_UPDATE_PUBLIC_KEY")
+if trust:
+ assert len(base64.b64decode(trust,validate=True))==32
+ control=private/"control";control.mkdir(mode=0o700);(private/"releases").mkdir(mode=0o700)
+ for name in ["Slots.php","Control.php"]:shutil.copyfile(Path("shared-host/update")/name,control/name)
+ shutil.copyfile(ins/"update.php",web/"update.php")
+ p=web/".htaccess";p.write_text(p.read_text().replace("install|restore","install|restore|update"))
+ (private/"release-trust.pub").write_text(trust)
+ recovery=secrets.token_hex(32);(private/"update-recovery.json").write_text(json.dumps({"sha256":hashlib.sha256(recovery.encode()).hexdigest()}))
+ (out/"update-recovery-key.txt").write_text(recovery);(out/"update-recovery-key.txt").chmod(0o600)
+ schema=hashlib.sha256((core/"schema.sql").read_bytes()).hexdigest()
+ base={"schema":schema,"files":{p.name:{"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted(core.iterdir())}}
+ (private/"baseline-core.json").write_text(json.dumps(base))
+ (private/"release-state.json").write_text(json.dumps({"format":1,"current":"baseline","previous":None,"sequence":0,"high_water":0,"schema":schema,"phase":"ready","candidate":None,"recovery":None}))
+ for name in ["release-trust.pub","update-recovery.json","baseline-core.json","release-state.json"]:(private/name).chmod(0o600)
 token=secrets.token_hex(32)
 (private/"install-token.json").write_text(json.dumps({"sha256":hashlib.sha256(token.encode()).hexdigest()}))
 (private/"install-token.json").chmod(0o600)
-manifest={"release":"shared-host-first-use-qa1","status":"PRIVATE_FIRST_USE_QA_NOT_PRODUCTION","files":{}}
+manifest={"release":"shared-host-first-use-qa1","status":"PRIVATE_FIRST_USE_QA_NOT_PRODUCTION","files":{},"directories":["private/releases"] if trust else []}
 for f in sorted(root.rglob("*")):
  if f.is_file():manifest["files"][f.relative_to(root).as_posix()]={"bytes":f.stat().st_size,"sha256":hashlib.sha256(f.read_bytes()).hexdigest()}
 (root/"MANIFEST.json").write_text(json.dumps(manifest,indent=2))
@@ -39,11 +56,12 @@ zip_path=out/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
 with zipfile.ZipFile(zip_path,"w",compression=zipfile.ZIP_DEFLATED) as z:
  for f in sorted(root.rglob("*")):
   if f.is_file():z.write(f,f.relative_to(root).as_posix())
+ for name in manifest["directories"]:z.write(root/name,name+"/")
 zip_path.chmod(0o600)
 (out/"install-token.txt").write_text(token);(out/"install-token.txt").chmod(0o600)
 with zipfile.ZipFile(zip_path) as z:
  assert z.testzip() is None
- assert set(z.namelist())==set(manifest["files"])|{"MANIFEST.json"}
+ assert set(z.namelist())==set(manifest["files"])|{"MANIFEST.json"}|{n+"/" for n in manifest["directories"]}
  for name,m in manifest["files"].items():
   data=z.read(name);assert len(data)==m["bytes"] and hashlib.sha256(data).hexdigest()==m["sha256"]
 print("PASS exact QA ZIP manifest",len(manifest["files"]),"payload files")
