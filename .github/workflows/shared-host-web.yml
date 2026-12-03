@@ -1,0 +1,86 @@
+name: Shared hosting integrated web QA
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/phase1/**', '.github/workflows/shared-host-web.yml']
+permissions:
+  contents: read
+jobs:
+  web:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: MySQL 8.0
+            image: mysql:8.0
+          - engine: MariaDB 10.6
+            image: mariadb:10.6
+    name: ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root-only
+          MYSQL_DATABASE: sokna_shared_qa
+          MYSQL_USER: events_qa
+          MYSQL_PASSWORD: disposable-ci-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: PHP, Apache, and browser
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends apache2 libapache2-mod-php8.3 php8.3-cli php8.3-mysql php8.3-gd
+          python -m pip install playwright
+          python -m playwright install chromium
+      - name: Assemble isolated root and subdirectory fixtures
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: |
+          sudo install -d -m 0700 -o "$USER" /var/lib/sokna-shared-qa
+          php8.3 shared-host/phase1/qa-seed.php /var/lib/sokna-shared-qa
+          sudo mkdir /var/lib/sokna-shared-qa/core
+          sudo cp shared-host/phase1/*.php /var/lib/sokna-shared-qa/core/
+          sudo cp /var/lib/sokna-shared-qa/browser.json "$RUNNER_TEMP/browser.json"
+          sudo chown "$USER" "$RUNNER_TEMP/browser.json"
+          sudo chown -R www-data:www-data /var/lib/sokna-shared-qa
+          python shared-host/phase1/qa-ui-build.py "$RUNNER_TEMP/site"
+          python shared-host/phase1/qa-ui-build.py "$RUNNER_TEMP/site/events-test"
+          sudo mkdir -p /var/www/sokna-qa
+          sudo cp -a "$RUNNER_TEMP/site/." /var/www/sokna-qa/
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -keyout /etc/ssl/private/sokna-qa.key -out /etc/ssl/certs/sokna-qa.crt >/dev/null 2>&1
+          sudo a2enmod ssl rewrite headers
+          sudo a2dissite 000-default
+          printf 'Listen 127.0.0.1:8443\n' | sudo tee /etc/apache2/ports.conf
+          sudo tee /etc/apache2/sites-available/sokna-qa.conf >/dev/null <<'CONF'
+          <VirtualHost 127.0.0.1:8443>
+            ServerName localhost
+            DocumentRoot /var/www/sokna-qa
+            SSLEngine on
+            SSLCertificateFile /etc/ssl/certs/sokna-qa.crt
+            SSLCertificateKeyFile /etc/ssl/private/sokna-qa.key
+            <Directory /var/www/sokna-qa>
+              AllowOverride All
+              Require local
+            </Directory>
+          </VirtualHost>
+          CONF
+          sudo a2ensite sokna-qa
+          sudo apache2ctl configtest
+          sudo systemctl restart apache2
+          curl --fail --silent --insecure https://localhost:8443/events-test/api/public/events
+      - name: HTTP and real browser contracts
+        env:
+          QA_BROWSER_CONFIG: ${{ runner.temp }}/browser.json
+        run: python shared-host/phase1/qa-browser.py
