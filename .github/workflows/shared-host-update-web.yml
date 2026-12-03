@@ -1,8 +1,8 @@
-name: Shared hosting signed update browser QA
+name: Shared hosting exact-ZIP release factory QA
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/update/**','shared-host/installer/**','shared-host/recovery/**','.github/workflows/shared-host-update-web.yml']
+    paths: ['shared-host/update/**','shared-host/installer/**','shared-host/recovery/**','shared-host/factory/**','shared-host/phase1/**','.github/workflows/shared-host-update-web.yml']
 permissions:
   contents: read
 jobs:
@@ -12,8 +12,10 @@ jobs:
       matrix:
         include:
           - engine: MySQL 8.0
+            receipt: mysql-8.0
             image: mysql:8.0
           - engine: MariaDB 10.6
+            receipt: mariadb-10.6
             image: mariadb:10.6
     name: ${{ matrix.engine }}
     runs-on: ubuntu-24.04
@@ -51,13 +53,23 @@ jobs:
         run: |
           # Infrastructure setup only, as a hosting control panel would do.
           docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_sub_qa; CREATE DATABASE sokna_emergency_qa; CREATE DATABASE sokna_migration_ref; CREATE DATABASE sokna_web_restore_qa; CREATE DATABASE sokna_nonempty_qa; CREATE DATABASE sokna_fault_qa; CREATE DATABASE sokna_resume_qa; CREATE TABLE sokna_nonempty_qa.keep_me(id INT PRIMARY KEY); INSERT INTO sokna_nonempty_qa.keep_me VALUES(7); GRANT ALL ON sokna_web_restore_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_migration_ref.* TO 'events_qa'@'%'; GRANT ALL ON sokna_emergency_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_sub_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_nonempty_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_fault_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_resume_qa.* TO 'events_qa'@'%';"
-          # Fresh QA signer; never uploaded or included in installation ZIP.
-          php8.3 -r '$k=sodium_crypto_sign_keypair();umask(0077);file_put_contents($argv[1],sodium_crypto_sign_secretkey($k));echo base64_encode(sodium_crypto_sign_publickey($k));' "$RUNNER_TEMP/qa-signing.key" > "$RUNNER_TEMP/qa-public.txt"
+          # Disposable, publicly derivable fixture credentials only. Never deploy this ZIP.
+          # Reproduce identical frozen QA bytes on both engines without transferring a ZIP.
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          php8.3 -r '$k=sodium_crypto_sign_seed_keypair(hash("sha256","sokna-events-disposable-ci-v1:signer:".$argv[2],true));umask(0077);file_put_contents($argv[1],sodium_crypto_sign_secretkey($k));echo base64_encode(sodium_crypto_sign_publickey($k));' "$RUNNER_TEMP/qa-signing.key" "$GITHUB_SHA" > "$RUNNER_TEMP/qa-public.txt"
           export SOKNA_UPDATE_PUBLIC_KEY="$(cat "$RUNNER_TEMP/qa-public.txt")"
+          export SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA"
+          python -B -m unittest discover -s shared-host/factory -v
           python shared-host/installer/build.py "$RUNNER_TEMP/root-package"
-          python shared-host/installer/build.py "$RUNNER_TEMP/sub-package"
-          python shared-host/installer/build.py "$RUNNER_TEMP/restore-package"
-          python shared-host/installer/build.py "$RUNNER_TEMP/emergency-package"
+          clean="$RUNNER_TEMP/root-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+          python shared-host/factory/receipt.py inspect "$clean" "$GITHUB_SHA"
+          sha256sum "$clean" > "$RUNNER_TEMP/factory-sha256s"
+          # Each installation is an isolated extraction of the SAME frozen archive.
+          for tag in sub restore emergency; do
+            cp -a "$RUNNER_TEMP/root-package" "$RUNNER_TEMP/$tag-package"
+            cmp "$clean" "$RUNNER_TEMP/$tag-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+          done
           python - <<'PY'
           import json,os,secrets,zipfile
           from pathlib import Path
@@ -251,7 +263,9 @@ jobs:
           p=parts/"ui/events.js";p.write_text(p.read_text()+"\n// QA-JS-TWO\n")
           p=parts/"engine/Control.php";s=p.read_text();p.write_text(s.replace("return ['migration_phase'=>","return ['qa_engine_marker'=>'QA-ENGINE-TWO','migration_phase'=>"))
           PY
-          SOKNA_COMPONENT_ROOT="$RUNNER_TEMP/candidate-components" php8.3 shared-host/update/build-code.php "$RUNNER_TEMP/candidate-core" baseline qa-core-two 1 "$RUNNER_TEMP/qa-signing.key" "$RUNNER_TEMP/signed-update.zip"
+          SOKNA_COMPONENT_ROOT="$RUNNER_TEMP/candidate-components" php8.3 shared-host/update/build-code.php "$RUNNER_TEMP/candidate-core" baseline qa-core-two 1 "$RUNNER_TEMP/qa-signing.key" "$RUNNER_TEMP/unfrozen-update.zip"
+          python shared-host/factory/receipt.py freeze-update "$RUNNER_TEMP/unfrozen-update.zip" "$RUNNER_TEMP/signed-update.zip"
+          sha256sum "$RUNNER_TEMP/signed-update.zip" >> "$RUNNER_TEMP/factory-sha256s"
           python shared-host/update/test-update-web.py
           sudo python - <<'PY'
           import hashlib,json
@@ -269,7 +283,9 @@ jobs:
         run: |
           cp -a "$RUNNER_TEMP/root-extract/private/core" "$RUNNER_TEMP/migration-core"
           php8.3 shared-host/update/prepare-migration-qa.php "$RUNNER_TEMP/root-extract/private/core" "$RUNNER_TEMP/migration-core" "$RUNNER_TEMP/migration-plan.json"
-          SOKNA_COMPONENT_ROOT="$RUNNER_TEMP/root-extract/private" php8.3 shared-host/update/build-code.php "$RUNNER_TEMP/migration-core" baseline qa-migration-three 2 "$RUNNER_TEMP/qa-signing.key" "$RUNNER_TEMP/signed-migration.zip" "$RUNNER_TEMP/migration-plan.json"
+          SOKNA_COMPONENT_ROOT="$RUNNER_TEMP/root-extract/private" php8.3 shared-host/update/build-code.php "$RUNNER_TEMP/migration-core" baseline qa-migration-three 2 "$RUNNER_TEMP/qa-signing.key" "$RUNNER_TEMP/unfrozen-migration.zip" "$RUNNER_TEMP/migration-plan.json"
+          python shared-host/factory/receipt.py freeze-update "$RUNNER_TEMP/unfrozen-migration.zip" "$RUNNER_TEMP/signed-migration.zip"
+          sha256sum "$RUNNER_TEMP/signed-migration.zip" >> "$RUNNER_TEMP/factory-sha256s"
           rm "$RUNNER_TEMP/qa-signing.key"
           python shared-host/update/test-migration-web.py
           sudo php8.3 -r '
@@ -316,6 +332,26 @@ jobs:
           DB_PORT: ${{ job.services.db.ports[3306] }}
         run: php8.3 shared-host/installer/test-recovery.php
 
+      - name: Record exact ZIP evidence only after every browser and recovery step passes
+        env:
+          FACTORY_ENGINE: ${{ matrix.receipt }}
+        run: |
+          sha256sum -c "$RUNNER_TEMP/factory-sha256s"
+          python - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          t=Path(os.environ["RUNNER_TEMP"])
+          clean=t/"root-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+          packages={"clean":clean,"code_update":t/"signed-update.zip","migration":t/"signed-migration.zip"}
+          report={"format":1,"source_commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"engine":os.environ["FACTORY_ENGINE"],"checks":dict.fromkeys(("first_use","signed_update","migration","independent_recovery"),"PASS"),"packages":{k:hashlib.sha256(p.read_bytes()).hexdigest() for k,p in packages.items()},"production_authorized":False}
+          (t/"factory-receipt.json").write_text(json.dumps(report,sort_keys=True))
+          print(json.dumps(report,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: events-factory-receipt-${{ matrix.receipt }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/factory-receipt.json
+          if-no-files-found: error
       - name: Safe installation diagnostic
         if: failure()
         run: |
@@ -328,3 +364,23 @@ jobs:
             s=json.loads(p.read_text());print(tag,"phase",s.get("phase"),"checkpoint",s.get("next"),"tables",len(s.get("inventory",{})))
            else: print(tag,"no installation state")
           PY
+  exact-zip-decision:
+    needs: install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: events-factory-receipt-*-${{ github.run_attempt }}
+          path: evidence
+      - name: Compare original hashes and require both engines from the same run
+        run: |
+          python shared-host/factory/receipt.py aggregate "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" evidence/*/factory-receipt.json | tee factory-decision.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: events-factory-decision-${{ github.run_attempt }}
+          path: factory-decision.json
+          if-no-files-found: error
