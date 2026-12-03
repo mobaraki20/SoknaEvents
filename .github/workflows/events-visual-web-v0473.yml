@@ -223,7 +223,7 @@ jobs:
           test "$(sha256sum 'qa/combined-first-use-v0470/candidate/029_brand_text.sql' | cut -d' ' -f1)" = 'd76093620f28cc83cae04a15c2e4e4e58e26f2af4450cacaf31ac74e009d39ad'
           cp 'qa/combined-first-use-v0470/candidate/029_brand_text.sql' "$work/candidate/029_brand_text.sql"
           mkdir -p "$work/candidate/visual-snapshots/public"
-          test "$(sha256sum 'qa/visual-web-v0473/qa/staging/seed_visual_module.php' | cut -d' ' -f1)" = '66293baecd7788e85d34253227e224a273585646e2b368f40b48a37dc3990702'
+          test "$(sha256sum 'qa/visual-web-v0473/qa/staging/seed_visual_module.php' | cut -d' ' -f1)" = '0e5bcf01917ce4b792cfbd736257701721a1cddb13cdcac194cc47fed39dbe47'
           cp 'qa/visual-web-v0473/qa/staging/seed_visual_module.php' "$work/qa/staging/seed_visual_module.php"
           test "$(sha256sum 'qa/visual-web-v0473/qa/staging/qualify_stage_visual.sh' | cut -d' ' -f1)" = '190d5babd21ef15ed3cee5f8edb65909f1cda98b753fc3b4bbafd370391813a4'
           cp 'qa/visual-web-v0473/qa/staging/qualify_stage_visual.sh' "$work/qa/staging/qualify_stage_visual.sh"
