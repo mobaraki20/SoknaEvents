@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-require __DIR__.'/../phase1/TransactionCore.php';require __DIR__.'/PaymentDecision.php';require __DIR__.'/PaymentCoordinator.php';
+require __DIR__.'/../phase1/TransactionCore.php';require __DIR__.'/PaymentDecision.php';require __DIR__.'/PaymentCoordinator.php';require __DIR__.'/../recovery/BusinessSnapshot.php';
 use SoknaEvents\SharedHost\TransactionCore as C;
 use SoknaEvents\TicketKeyring;
 if(getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||!preg_match('/^[1-9][0-9]{0,4}$/D',(string)getenv('DB_PORT')))throw new RuntimeException('CI only');
@@ -10,10 +10,10 @@ function id(int $n):string{return sprintf('00000000-0000-4000-8000-%012d',$n);}
 function check(string $n,bool $v):void{if(!$v)throw new RuntimeException($n);echo "PASS $n\n";}
 function reject(callable $f,string $reason,string $label):void{try{$f();}catch(RuntimeException $e){if($e->getMessage()!==$reason)throw $e;check($label,true);return;}throw new RuntimeException($label);}
 $p=db();$g=new C($p,true);$phone='+989120000000';$provider='qa-provider';
-$ring=new TicketKeyring([['version'=>'initial','key'=>base64_encode(random_bytes(32))]],'initial');
+$keys=[['version'=>'initial','key'=>base64_encode(random_bytes(32))]];$ring=new TicketKeyring($keys,'initial');
 if(($argv[1]??'')==='race'){
  $deadline=microtime(true)+10;while(!is_file($argv[2])){if(microtime(true)>$deadline)exit(5);usleep(1000);}
- $proof=json_decode(file_get_contents($argv[3]),true,16,JSON_THROW_ON_ERROR);$r=$g->reconcilePayment($proof['intent'],$proof,$ring->activeCrypto());echo $r['state'];exit;
+ $job=json_decode(file_get_contents($argv[3]),true,16,JSON_THROW_ON_ERROR);$proof=$job['proof'];$ring=new TicketKeyring($job['keys'],'initial');$r=$g->reconcilePayment($proof['intent'],$proof,$ring->activeCrypto());echo $r['state'];exit;
 }
 check('fresh isolated candidate database',q($p,'SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&(int)$p->query('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchColumn()===0);
 $schema=file_get_contents(__DIR__.'/../phase1/schema.sql');$schema=str_replace("CHECK(method IN('cash','card_to_card','pos'))","CHECK(method IN('cash','card_to_card','pos','online'))",$schema,$count);if($count!==1)throw new RuntimeException('schema contract');
@@ -24,7 +24,7 @@ $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");
 $hash=password_hash('disposable-payment-only',PASSWORD_ARGON2ID);
 q($p,"INSERT INTO users VALUES(?,'installation',?,?,1,1,UTC_TIMESTAMP(6))",[id(1),'qa-payment-staff',$hash]);
 q($p,"INSERT INTO users VALUES(?,'installation',?,?,0,1,UTC_TIMESTAMP(6))",[C::PUBLIC_AUDIT_ACTOR,C::PUBLIC_AUDIT_NAME,$hash]);
-q($p,"INSERT INTO roles VALUES(?,'qa-payment-role')",[id(2)]);
+q($p,"INSERT INTO roles VALUES(?,'installation-manager')",[id(2)]);
 foreach(['reservations.write','reservations.confirm','payments.manual','tickets.distribute'] as $perm)q($p,'INSERT INTO role_permissions VALUES(?,?)',[id(2),$perm]);q($p,'INSERT INTO user_roles VALUES(?,?)',[id(1),id(2)]);
 q($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',1,'QA historical','Events','{}',UTC_TIMESTAMP(6))",[id(31)]);
 q($p,"INSERT INTO active_brands VALUES('installation',?)",[id(31)]);
@@ -74,7 +74,7 @@ check('definite failure no credit',reconcile($i5,$f)['state']==='failed'&&counts
 check('late success after definite failure goes to review',reconcile($i5,proof($i5,'auth-14','late-14'))['state']==='review'&&counts($r5)===[0,0]);
 [$free,$fk]=hold(19);reject(fn()=>$g->preparePayment($phone,$free,$fk,$provider),'payment unavailable','free booking excluded from gateway');
 [$r6,$k6,$i6]=prep(15);bind($i6,'auth-15');
-$barrier=sys_get_temp_dir().'/qa-pay-'.bin2hex(random_bytes(16));$file=$barrier.'.json';file_put_contents($file,json_encode(proof($i6,'auth-15','receipt-15')));$workers=[];
+$barrier=sys_get_temp_dir().'/qa-pay-'.bin2hex(random_bytes(16));$file=$barrier.'.json';$mask=umask(0077);try{file_put_contents($file,json_encode(['proof'=>proof($i6,'auth-15','receipt-15'),'keys'=>$keys],JSON_THROW_ON_ERROR));}finally{umask($mask);}$workers=[];
 foreach([1,2] as $n){$proc=proc_open([PHP_BINARY,__FILE__,'race',$barrier,$file],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);if(!is_resource($proc))throw new RuntimeException('worker');fclose($pipes[0]);$workers[]=[$proc,$pipes];}
 touch($barrier);$out=[];try{foreach($workers as [$proc,$pipes]){$out[]=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);if(proc_close($proc)!==0)throw new RuntimeException($err);}}finally{unlink($barrier);unlink($file);}
 check('parallel verification produces one ledger and ticket',$out===['credited','credited']&&counts($r6)===[1,1]);
@@ -95,4 +95,42 @@ check('coordinator verified retry remains exactly one credit',$coordinator->refr
 $p->exec("ALTER TABLE tickets ADD CONSTRAINT qa_payment_fault CHECK(reservation_id<>'".$r7."')");
 try{reconcile($i7,proof($i7,'auth-16','receipt-16'));throw new RuntimeException('failure not triggered');}catch(PDOException){}
 check('actual ticket write failure rolls back ledger intent and observation',counts($r7)===[0,0]&&q($p,'SELECT state FROM payment_intents WHERE id=?',[$i7])->fetchColumn()==='pending'&&q($p,'SELECT COUNT(*) FROM payment_observations WHERE intent_id=?',[$i7])->fetchColumn()==0&&q($p,'SELECT status FROM reservations WHERE id=?',[$r7])->fetchColumn()==='held');
-echo "PAYMENT_DB_QA_PASS; synthetic verification only\n";
+// Remove QA-only failure constraint before archiving the trusted candidate schema.
+// MySQL and MariaDB use different DROP CHECK/CONSTRAINT syntax.
+$p->exec(str_contains(strtolower((string)$p->query('SELECT VERSION()')->fetchColumn()),'mariadb')?'ALTER TABLE tickets DROP CONSTRAINT qa_payment_fault':'ALTER TABLE tickets DROP CHECK qa_payment_fault');
+check('concurrent writer used the same durable ticket key',strlen($g->retrievePublicTicket($phone,$r6,$k6,$ring)['token'])===64);
+[$r9,$k9,$i9]=prep(18);check('ambiguous initiation fixture',$g->claimPaymentDispatch($i9));
+$wrong=proof($i7,'auth-16','receipt-16');$wrong['intent']=str_repeat('f',32);
+check('mismatched proof identifier retained for review',reconcile($i7,$wrong)['state']==='review');
+$root=sys_get_temp_dir().'/payment-backup-'.bin2hex(random_bytes(16));mkdir($root,0700);foreach(['media','work','target','bad'] as $d)mkdir($root.'/'.$d,0700);
+$pw='Synthetic payment recovery only 1405!';
+$release='payment-candidate-qa';
+$B=\SoknaEvents\Recovery\BusinessSnapshot::class;
+$archive=$B::capture($p,$root.'/media',$keys,$schema,$release,$root.'/work',$pw);
+$plain=$root.'/work/read.zip';\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($archive['path'],$plain,$pw);
+$m=$B::inspect($plain,$schema,$release);
+check('version 2 archive contains both payment tables and exact manifest',$m['format']===$B::PAYMENT_FORMAT&&count($m['tables'])===27&&$m['tables']['payment_intents']['rows']===9&&$m['tables']['payment_observations']['rows']>0);
+reject(fn()=>$B::inspect($plain,file_get_contents(__DIR__.'/../phase1/schema.sql'),$release),'incompatible backup','legacy schema cannot silently omit payment evidence');
+function target(string $name,string $schema):PDO{
+ $p=new PDO('mysql:host=127.0.0.1;port='.getenv('DB_PORT').';dbname='.$name,'events_qa','disposable-ci-only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
+ new C($p,true);foreach(explode(';',preg_replace('/^--.*$/m','',$schema)) as $sql)if(trim($sql)!=='')$p->exec(trim($sql));return $p;
+}
+$p2=target('sokna_payment_restore',$schema);
+$restored=$B::restoreEmpty($p2,$root.'/target',$plain,$schema,$release);$g2=new C($p2,true);$ring2=new TicketKeyring($restored,'initial');
+check('restore preserves ticket keyring and rotates only human identity',$restored===$keys&&$g2->valid(id(1),'2')&&!$g2->valid(id(1),'1')&&!$g2->valid(C::PUBLIC_AUDIT_ACTOR,'1')&&q($p2,'SELECT auth_epoch FROM users WHERE id=?',[C::PUBLIC_AUDIT_ACTOR])->fetchColumn()==1);
+foreach(['payment_intents'=>'id','payment_observations'=>'intent_id,proof_sha256','payment_entries'=>'id','tickets'=>'id'] as $table=>$order){
+ check('restored '.$table.' matches all original rows',$p->query("SELECT * FROM $table ORDER BY $order")->fetchAll(PDO::FETCH_ASSOC)===$p2->query("SELECT * FROM $table ORDER BY $order")->fetchAll(PDO::FETCH_ASSOC));
+}
+check('restored credited owner QR equals original',$g2->retrievePublicTicket($phone,$r,$k,$ring2)===$g->retrievePublicTicket($phone,$r,$k,$ring));
+check('restored ambiguous dispatch never resends',$g2->preparePayment($phone,$r9,$k9,$provider)['state']==='dispatching'&&!$g2->claimPaymentDispatch($i9));
+check('restored verified replay cannot create second credit',$g2->reconcilePayment($i,$pr,$ring2->activeCrypto())['state']==='credited'&&(int)q($p2,'SELECT COUNT(*) FROM payment_entries WHERE reservation_id=?',[$r])->fetchColumn()===1);
+check('restored late and contradictory evidence stay under review',$g2->preparePayment($phone,$r3,$k3,$provider)['state']==='review'&&$g2->preparePayment($phone,$r,$k,$provider)['review']===true);
+reject(fn()=>new C($p2),'payment disabled','legacy runtime refuses payment schema');
+// Rewrite an internally consistent manifest but corrupt one observation. Structural
+// checks pass; semantic restore must refuse and roll back every inserted row.
+$bad=$root.'/work/bad.zip';copy($plain,$bad);$z=new ZipArchive();$z->open($bad);$name='db/payment_observations.rows';$rows=explode("\n",trim($z->getFromName($name)));$row=json_decode($rows[0],true);$idx=array_search('proof_intent',$m['tables']['payment_observations']['columns'],true);$row[$idx]=base64_encode(str_repeat('0',32));$rows[0]=json_encode($row,JSON_THROW_ON_ERROR);$data=implode("\n",$rows)."\n";$z->addFromString($name,$data);$z->setCompressionName($name,ZipArchive::CM_STORE);$m['files'][$name]=['bytes'=>strlen($data),'sha256'=>hash('sha256',$data)];$z->addFromString('manifest.json',json_encode($m,JSON_THROW_ON_ERROR));$z->setCompressionName('manifest.json',ZipArchive::CM_STORE);$z->close();
+$p3=target('sokna_payment_bad',$schema);
+reject(fn()=>$B::restoreEmpty($p3,$root.'/bad',$bad,$schema,$release),'payment evidence mismatch','semantic payment evidence tamper rejected after structural validation');
+check('failed semantic restore leaves empty database and media',(int)$p3->query('SELECT COUNT(*) FROM users')->fetchColumn()===0&&(int)$p3->query('SELECT COUNT(*) FROM payment_entries')->fetchColumn()===0&&count(scandir($root.'/bad'))===2);
+echo "PAYMENT_DB_QA_PASS; synthetic verification and independent recovery only\n";
+

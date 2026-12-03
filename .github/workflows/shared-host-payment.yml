@@ -40,12 +40,14 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-gd
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-gd php8.3-zip php8.3-mbstring
           find shared-host/phase1 -maxdepth 1 -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
       - name: Actual synthetic payment transaction
         env:
+          DB_CONTAINER: ${{ job.services.db.id }}
           SOKNA_DISPOSABLE_DB: 'YES'
           DB_PORT: ${{ job.services.db.ports[3306] }}
         run: |
           php8.3 -l shared-host/payment/test-payment-db.php
-          php8.3 shared-host/payment/test-payment-db.php
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_payment_restore; CREATE DATABASE sokna_payment_bad; GRANT ALL ON sokna_payment_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_payment_bad.* TO 'events_qa'@'%';"
+          php8.3 -d memory_limit=128M shared-host/payment/test-payment-db.php
