@@ -1,0 +1,25 @@
+<?php
+declare(strict_types=1);
+// Candidate bootstrap. Private directory is prepared using hosting File Manager.
+ini_set('display_errors','0');
+function sokna_root():string{
+ $doc=realpath($_SERVER['DOCUMENT_ROOT']??'');$web=realpath(__DIR__);
+ if(!$doc||!$web)throw new RuntimeException('document_root');
+ $root=dirname($doc).'/sokna-events-private';
+ // Optional path override: edit this PHP file in hosting File Manager, never expose credentials here.
+ $override=__DIR__.'/private-location.php';if(is_file($override))$root=require $override;
+ if(!is_string($root)||realpath($root)!==$root||$root===$doc||str_starts_with($root,$doc.'/')||$root===$web||str_starts_with($root,$web.'/')||str_starts_with($doc,$root.'/')||(fileperms($root)&0077)!==0)throw new RuntimeException('private_root');
+ return $root;
+}
+function sokna_route():array{
+ if(($_SERVER['HTTPS']??'')!=='on')throw new RuntimeException('https_required');
+ $host=$_SERVER['HTTP_HOST']??'';if(!preg_match('/^[a-z0-9.-]+(?::[0-9]{1,5})?$/D',$host))throw new RuntimeException('host');
+ $script=$_SERVER['SCRIPT_NAME']??'';$prefix=dirname($script);if($prefix==='/')$prefix='';
+ if(!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix))throw new RuntimeException('prefix');
+ return ['https://'.$host,$prefix];
+}
+function sokna_load(string $root):\SoknaEvents\Install\Installer{
+ require_once $root.'/core/TransactionCore.php';
+ require_once $root.'/core/Installer.php';
+ return new \SoknaEvents\Install\Installer($root);
+}
