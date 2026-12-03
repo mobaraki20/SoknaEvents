@@ -384,7 +384,7 @@ final class TransactionCore {
    }
    if($decision==='review')$this->q("UPDATE payment_intents SET review_required=1,state=CASE WHEN state='credited' THEN state ELSE 'review' END,updated_at=? WHERE id=?",[$m,$id]);
    elseif(in_array($decision,['unknown','failed'],true))$this->q('UPDATE payment_intents SET state=?,updated_at=? WHERE id=?',[$decision,$m,$id]);
-   $this->q('INSERT INTO payment_observations(intent_id,proof_sha256,provider,authority,outcome,amount_irr,receipt,decision,observed_at) VALUES(?,?,?,?,?,?,?,?,?)',[$id,$digest,$proof['provider'],$proof['authority'],$proof['outcome'],$proof['amount_irr'],$proof['receipt'],$decision,$m]);
+   $this->q('INSERT INTO payment_observations(intent_id,proof_sha256,proof_intent,provider,authority,outcome,amount_irr,receipt,decision,observed_at) VALUES(?,?,?,?,?,?,?,?,?,?)',[$id,$digest,$proof['intent'],$proof['provider'],$proof['authority'],$proof['outcome'],$proof['amount_irr'],$proof['receipt'],$decision,$m]);
    $this->audit($ev,$actor,'payment.reconciled','reservation',$res,$id,$m,['decision'=>$decision]);return $this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
   });
  }

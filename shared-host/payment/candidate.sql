@@ -16,6 +16,7 @@ CREATE TABLE payment_intents (
 CREATE TABLE payment_observations (
  intent_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  proof_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ proof_intent CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  provider VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  authority VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  outcome VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,

@@ -8,6 +8,15 @@ require_once __DIR__.'/SecureEnvelope.php';
 final class BusinessSnapshot {
  public const FORMAT='sokna-events-business-v1';
  public const TABLES=['organizations','users','roles','role_permissions','user_roles','events','event_access','ticket_types','event_discount_codes','reservations','reservation_items','idempotency_records','audit_events','media_assets','brand_profiles','active_brands','payment_entries','tickets','admissions','refunds','iam_mutex','event_public_content','event_media','iam_reauth_window','login_windows'];
+ public const PAYMENT_FORMAT='sokna-events-business-v2';
+ /** Only two explicitly reviewed catalogs. The schema must be the trusted local contract,
+  * never the schema supplied by the uploaded archive. */
+ private static function catalog(string $schema):array{
+  $a=preg_match('/^CREATE TABLE payment_intents \(/m',$schema)===1;
+  $b=preg_match('/^CREATE TABLE payment_observations \(/m',$schema)===1;
+  if($a!==$b)self::fail('schema mismatch');
+  return $a?[self::PAYMENT_FORMAT,[...self::TABLES,'payment_intents','payment_observations']]:[self::FORMAT,self::TABLES];
+ }
  private const VOLATILE=['iam_reauth_window','login_windows'];
  private const LIMIT=1073741824;
  private const ROW=4194304;
@@ -20,9 +29,9 @@ final class BusinessSnapshot {
   foreach($q->fetchAll(PDO::FETCH_ASSOC) as $r){if(str_contains(strtoupper($r['EXTRA']),'GENERATED'))continue;if(!preg_match('/^[a-z_][a-z0-9_]*$/D',$r['COLUMN_NAME']))self::fail('invalid column');$out[]=$r['COLUMN_NAME'];}
   if(!$out)self::fail('schema mismatch');return $out;
  }
- private static function inventory(PDO $p):void{
+ private static function inventory(PDO $p,array $catalog):void{
   $actual=[];foreach($p->query('SELECT TABLE_NAME,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()') as $r){if($r['ENGINE']!=='InnoDB')self::fail('schema mismatch');$actual[]=$r['TABLE_NAME'];}
-  $expected=self::TABLES;sort($actual);sort($expected);if($actual!==$expected)self::fail('schema mismatch');
+  $expected=$catalog;sort($actual);sort($expected);if($actual!==$expected)self::fail('schema mismatch');
  }
  private static function mediaName(string $k):bool{return preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.jpg$/D',$k)===1;}
  private static function openNew(string $p){$old=umask(0077);try{$f=@fopen($p,'xb');}finally{umask($old);}if(!$f)self::fail('workspace collision');return $f;}
@@ -39,14 +48,15 @@ final class BusinessSnapshot {
   if(!$z->addFile($path,$name)||!$z->setCompressionName($name,ZipArchive::CM_STORE))self::fail('archive write');
  }
  public static function capture(PDO $p,string $media,array $keys,string $schema,string $release,string $work,string $password):array{
-  self::root($work);self::root($media);self::inventory($p);new TicketKeyring($keys,'initial');
+  self::root($work);self::root($media);[$format,$catalog]=self::catalog($schema);self::inventory($p,$catalog);new TicketKeyring($keys,'initial');
   if(count(scandir($work))!==2)self::fail('workspace not empty');
   $zip=$work.'/payload.zip';$sealed=$work.'/backup.skb';$z=new ZipArchive();$mask=umask(0077);try{$opened=$z->open($zip,ZipArchive::CREATE|ZipArchive::EXCL);}finally{umask($mask);}
   if($opened!==true)self::fail('archive write');
   $files=[];$tables=[];$total=0;$temps=[];$closed=false;
   try{
    $p->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');$p->beginTransaction();
-   foreach(self::TABLES as $t){
+   self::validateBusiness($p,$format);
+   foreach($catalog as $t){
     $cols=self::columns($p,$t);$path=$work.'/'.$t.'.rows';$f=self::openNew($path);$temps[]=$path;$count=0;$bytes=0;
     try{
      if(!in_array($t,self::VOLATILE,true)){
@@ -68,7 +78,7 @@ final class BusinessSnapshot {
    $p->commit();
    $keyPath=$work.'/keys.json';$f=self::openNew($keyPath);$temps[]=$keyPath;try{maintenance_secure_backup_write_all($f,self::json($keys));self::sync($f);}finally{fclose($f);}
    self::add($z,$files,'identity/ticket-keys.json',$keyPath,$total);
-   $manifest=['format'=>self::FORMAT,'release'=>$release,'schema'=>hash('sha256',$schema),'created_at'=>gmdate('c'),'tables'=>$tables,'files'=>$files];
+   $manifest=['format'=>$format,'release'=>$release,'schema'=>hash('sha256',$schema),'created_at'=>gmdate('c'),'tables'=>$tables,'files'=>$files];
    if(!$z->addFromString('manifest.json',self::json($manifest))||!$z->setCompressionName('manifest.json',ZipArchive::CM_STORE)||!$z->close())self::fail('archive write');$closed=true;
    chmod($zip,0600);
    maintenance_secure_backup_encrypt_file($zip,$sealed,$password);
@@ -84,12 +94,12 @@ final class BusinessSnapshot {
   $z=new ZipArchive();if($z->open($path,ZipArchive::RDONLY)!==true)self::fail('archive invalid');return $z;
  }
  public static function inspect(string $path,string $schema,string $release):array{
-  $z=self::archive($path);
+  [$format,$catalog]=self::catalog($schema);$z=self::archive($path);
   try{
    $m=$z->getFromName('manifest.json',4194305);if(!is_string($m)||strlen($m)>4194304)self::fail('manifest invalid');$d=self::decode($m);
-   if(($d['format']??null)!==self::FORMAT||($d['release']??null)!==$release||($d['schema']??null)!==hash('sha256',$schema)||!is_array($d['files']??null)||!is_array($d['tables']??null)||array_keys($d['tables'])!==self::TABLES)self::fail('incompatible backup');
+   if(($d['format']??null)!==$format||($d['release']??null)!==$release||($d['schema']??null)!==hash('sha256',$schema)||!is_array($d['files']??null)||!is_array($d['tables']??null)||array_keys($d['tables'])!==$catalog)self::fail('incompatible backup');
    $files=$d['files'];if(count($files)>10000||$z->numFiles!==count($files)+1)self::fail('entry set mismatch');
-   $expected=['identity/ticket-keys.json'];foreach(self::TABLES as $t)$expected[]='db/'.$t.'.rows';
+   $expected=['identity/ticket-keys.json'];foreach($catalog as $t)$expected[]='db/'.$t.'.rows';
    foreach($expected as $name)if(!isset($files[$name]))self::fail('entry set mismatch');
    $seen=[];$total=0;
    for($i=0;$i<$z->numFiles;$i++){
@@ -101,7 +111,7 @@ final class BusinessSnapshot {
     $h=hash_init('sha256');$stream=$z->getStream($name);if(!$stream)self::fail('entry read');
     try{$n=hash_update_stream($h,$stream);}finally{fclose($stream);}if($n!==$s['size']||!hash_equals($f['sha256'],hash_final($h)))self::fail('entry digest');
    }
-   foreach(self::TABLES as $t){
+   foreach($catalog as $t){
     $meta=$d['tables'][$t];if(!is_array($meta['columns']??null)||!array_is_list($meta['columns'])||!is_int($meta['rows']??null)||$meta['rows']<0)self::fail('table metadata');
     $stream=$z->getStream('db/'.$t.'.rows');$n=0;try{while(($row=self::row($stream))!==null){
      if(count($row)!==count($meta['columns']))self::fail('row width');
@@ -113,16 +123,38 @@ final class BusinessSnapshot {
    return $d;
   }finally{$z->close();}
  }
+ /** Fail closed on incompatible payment evidence. No external verification or network
+  * call is made during capture/restore. Ambiguous states must remain ambiguous. */
+ private static function validateBusiness(PDO $p,string $format):void{
+  $actor='00000000-0000-4000-8000-ffffffffffff';
+  $u=$p->query("SELECT id,username,enabled,auth_epoch FROM users WHERE id='$actor' OR username='__sokna_public_audit__'")->fetchAll(PDO::FETCH_ASSOC);
+  if(count($u)>1||($u&&($u[0]['id']!==$actor||$u[0]['username']!=='__sokna_public_audit__'||(int)$u[0]['enabled']!==0||(string)$u[0]['auth_epoch']!=='1'||(int)$p->query("SELECT COUNT(*) FROM user_roles WHERE user_id='$actor'")->fetchColumn()!==0||(int)$p->query("SELECT COUNT(*) FROM event_access WHERE user_id='$actor'")->fetchColumn()!==0)))self::fail('public audit principal mismatch');
+  if($format!==self::PAYMENT_FORMAT)return;
+  if(!$u)self::fail('public audit principal missing');
+  // A credited intent must retain exactly its online receipt, amount and ticket history.
+  $bad=$p->query("SELECT COUNT(*) FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE r.source<>'web' OR r.created_by IS NOT NULL OR r.category<>'paid' OR i.amount_irr<>(SELECT COALESCE(SUM(x.line_total_irr),0) FROM reservation_items x WHERE x.reservation_id=r.id) OR (i.state='credited' AND (r.status NOT IN('confirmed','cancelled') OR (SELECT COUNT(*) FROM payment_entries p WHERE p.reservation_id=r.id AND p.kind='receipt' AND p.method='online' AND p.amount_irr=i.amount_irr AND BINARY p.external_ref=BINARY i.receipt AND p.source_key=CONCAT('online:',i.id))<>1 OR NOT EXISTS(SELECT 1 FROM tickets t WHERE t.reservation_id=r.id) OR NOT EXISTS(SELECT 1 FROM payment_observations o WHERE o.intent_id=i.id AND o.provider=i.provider AND o.authority=i.authority AND o.receipt=i.receipt AND o.amount_irr=i.amount_irr AND o.outcome='verified' AND o.decision='eligible_to_commit'))) OR (i.state<>'credited' AND EXISTS(SELECT 1 FROM payment_entries p WHERE p.reservation_id=r.id AND p.kind='receipt' AND p.method='online'))")->fetchColumn();
+  if((int)$bad!==0)self::fail('payment intent mismatch');
+  if((int)$p->query("SELECT COUNT(*) FROM payment_entries p WHERE p.method='online' AND (p.kind<>'receipt' OR NOT EXISTS(SELECT 1 FROM payment_intents i WHERE i.reservation_id=p.reservation_id AND i.state='credited' AND i.amount_irr=p.amount_irr AND BINARY i.receipt=BINARY p.external_ref AND p.source_key=CONCAT('online:',i.id)))")->fetchColumn()!==0)self::fail('online receipt mismatch');
+  if((int)$p->query("SELECT COUNT(*) FROM payment_intents WHERE (state IN('prepared','dispatching') AND authority IS NOT NULL) OR (state IN('pending','unknown','credited','review','failed') AND authority IS NULL) OR (state='review' AND review_required<>1)")->fetchColumn()!==0)self::fail('payment state mismatch');
+  // Authenticate normalized observation content against the digest generated by the writer.
+  foreach($p->query('SELECT * FROM payment_observations') as $o){
+   $args=[$o['intent_id'],$o['provider'],$o['authority'],$o['outcome'],$o['amount_irr']===null?null:(string)$o['amount_irr'],$o['receipt']];
+   // A mismatched intent identifier is intentionally recorded as review; v2 needs
+   // the original claimed identifier to reproduce that digest (see candidate schema).
+   $args[0]=$o['proof_intent'];
+   if(!hash_equals($o['proof_sha256'],hash('sha256',json_encode($args,JSON_THROW_ON_ERROR))))self::fail('payment evidence mismatch');
+  }
+ }
  /** Applies only to a newly provisioned empty schema and empty media directory.
   * Publication and config creation are a separate operation. */
  public static function restoreEmpty(PDO $p,string $media,string $path,string $schema,string $release):array{
   self::root($media);if(count(scandir($media))!==2)self::fail('destination not empty');
-  $d=self::inspect($path,$schema,$release);self::inventory($p);
-  foreach(self::TABLES as $t){if($d['tables'][$t]['columns']!==self::columns($p,$t))self::fail('schema mismatch');if((int)$p->query('SELECT COUNT(*) FROM '.$t)->fetchColumn()!==0)self::fail('destination not empty');}
+  [$format,$catalog]=self::catalog($schema);$d=self::inspect($path,$schema,$release);self::inventory($p,$catalog);
+  foreach($catalog as $t){if($d['tables'][$t]['columns']!==self::columns($p,$t))self::fail('schema mismatch');if((int)$p->query('SELECT COUNT(*) FROM '.$t)->fetchColumn()!==0)self::fail('destination not empty');}
   $z=self::archive($path);$created=[];$p->beginTransaction();
   try{
    $keys=self::decode($z->getFromName('identity/ticket-keys.json'));$ring=new TicketKeyring($keys,'initial');
-   foreach(self::TABLES as $t){
+   foreach($catalog as $t){
     $cols=$d['tables'][$t]['columns'];$q=$p->prepare('INSERT INTO '.$t.' ('.implode(',',$cols).') VALUES('.implode(',',array_fill(0,count($cols),'?')).')');
     $s=$z->getStream('db/'.$t.'.rows');try{while(($row=self::row($s))!==null)$q->execute(array_map(fn($v)=>$v===null?null:base64_decode($v,true),$row));}finally{fclose($s);}
    }
@@ -139,7 +171,10 @@ final class BusinessSnapshot {
    if((int)$p->query("SELECT COUNT(*) FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.name='installation-manager' AND u.enabled=1")->fetchColumn()!==1)self::fail('manager missing');
    if((int)$p->query("SELECT COUNT(*) FROM reservations r WHERE r.admitted_count<>(SELECT COALESCE(SUM(a.delta),0) FROM admissions a WHERE a.reservation_id=r.id)")->fetchColumn()!==0)self::fail('admission mismatch');
    if((int)$p->query("SELECT COUNT(*) FROM payment_entries p WHERE p.kind='refund' AND NOT EXISTS(SELECT 1 FROM refunds f WHERE f.refund_entry_id=p.id AND f.amount_irr=p.amount_irr)")->fetchColumn()!==0)self::fail('refund mismatch');
-   $p->exec('UPDATE users SET auth_epoch=auth_epoch+1');
+   self::validateBusiness($p,$format);
+   // Reserved disabled audit principal is not a login/session identity.
+   // Preserve only that exact verified principal; rotate all human accounts.
+   $p->exec("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id<>'00000000-0000-4000-8000-ffffffffffff'");
    $p->commit();return $keys;
   }catch(Throwable $e){if($p->inTransaction()){$p->rollBack();foreach($created as $f)unlink($f);}throw $e;}
   finally{$z->close();}
