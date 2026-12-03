@@ -34,8 +34,9 @@ trust=os.environ.get("SOKNA_UPDATE_PUBLIC_KEY")
 if trust:
  assert len(base64.b64decode(trust,validate=True))==32
  control=private/"control";control.mkdir(mode=0o700);(private/"releases").mkdir(mode=0o700)
- for name in ["Slots.php","Control.php"]:shutil.copyfile(Path("shared-host/update")/name,control/name)
+ for name in ["Slots.php","Control.php","worker.php"]:shutil.copyfile(Path("shared-host/update")/name,control/name)
  shutil.copyfile(ins/"update.php",web/"update.php")
+ p=web/"maintenance.html";p.write_text(p.read_text().replace('<a href="events.html">بازگشت</a>','<a href="update.php">به‌روزرسانی و بازیابی مستقل</a> · <a href="events.html">بازگشت</a>'))
  p=web/".htaccess";p.write_text(p.read_text().replace("install|restore","install|restore|update"))
  (private/"release-trust.pub").write_text(trust)
  recovery=secrets.token_hex(32);(private/"update-recovery.json").write_text(json.dumps({"sha256":hashlib.sha256(recovery.encode()).hexdigest()}))

@@ -18,8 +18,8 @@ function sokna_route():array{
  if(!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix))throw new RuntimeException('prefix');
  return ['https://'.$host,$prefix];
 }
-function sokna_load(string $root):\SoknaEvents\Install\Installer{
- $core=sokna_core($root);
+function sokna_load(string $root,?string $core=null):\SoknaEvents\Install\Installer{
+ $core??=sokna_core($root);
  require_once $core.'/TransactionCore.php';
  require_once $core.'/Installer.php';
  return new \SoknaEvents\Install\Installer($root);

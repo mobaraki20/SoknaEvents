@@ -1,0 +1,46 @@
+import json,os,subprocess
+from pathlib import Path
+from playwright.sync_api import sync_playwright,expect
+temp=Path(os.environ["RUNNER_TEMP"]);cfg=json.loads((temp/"install-browser.json").read_text())
+origin="https://localhost:8443";root="/var/lib/sokna-first-root";key=(temp/"root-package/update-recovery-key.txt").read_text()
+pkg=temp/"signed-update.zip";b=cfg[""]["form"]
+def check(label,ok):
+ if not ok:raise AssertionError(label)
+ print("PASS",label,flush=True)
+with sync_playwright() as p:
+ browser=p.chromium.launch(headless=True);ctx=browser.new_context(ignore_https_errors=True)
+ page=ctx.new_page()
+ def control(action,token=key,file=None,status=200,foreign=False):
+  fields={"action":action,"recovery_key":token}
+  if file:fields["archive"]={"name":"update.zip","mimeType":"application/zip","buffer":file.read_bytes()}
+  r=ctx.request.post(origin+"/update.php",multipart=fields,headers={"Origin":"https://other.invalid" if foreign else origin})
+  assert r.status==status,(r.status,r.text()[:300])
+  return r
+ def act(action,file=None):
+  page.goto(origin+"/update.php");page.locator("[name='recovery_key']").fill(key);page.locator("[name='action']").select_option(action)
+  if file:page.locator("[name='archive']").set_input_files(file)
+  page.locator("form button").click();page.wait_for_load_state("domcontentloaded")
+  if page.locator("#error").count():raise AssertionError("control: "+page.locator("#error").inner_text())
+  expect(page.locator("#result")).to_be_visible(timeout=60000)
+  return json.loads(page.locator("#result").inner_text())
+ control("status","0"*64,status=403);control("status",foreign=True,status=400)
+ check("independent maintenance rejects wrong key and foreign Origin",True)
+ check("status available with no ordinary session",act("status")["current"]=="baseline")
+ check("signed update staged via actual browser",act("stage",pkg)["phase"]=="staged")
+ check("normal installed API remains available while staged",ctx.request.get(origin+"/api/session").status==200)
+ check("pre-update encrypted recovery recorded and runtime closed",act("prepare")["recovery_recorded"] and ctx.request.get(origin+"/api/session").status==503)
+ check("unrelated installation remains available",ctx.request.get(origin+"/events-test/api/public/events").status==200)
+ s=act("probe");check("browser health probe switches current and previous",s["current"]=="qa-core-two" and s["previous"]=="baseline" and s["phase"]=="ready")
+ check("fixed runtime actually serves newly selected core",ctx.request.get(origin+"/api/session").json()["qa_update_marker"]=="qa-core-two")
+ ses=ctx.request.get(origin+"/api/session").json()
+ login=ctx.request.post(origin+"/api/login",headers={"Origin":origin,"X-CSRF-Token":ses["csrf"],"Content-Type":"application/json"},data={"username":b["admin_user"],"password":b["admin_password"]})
+ check("administrator login preserved after core switch",login.ok)
+ # simulate damaged current core in the isolated QA installation only
+ subprocess.run(["sudo","-u","www-data","python","-c","from pathlib import Path; Path('/var/lib/sokna-first-root/releases/qa-core-two/core/PortableWeb.php').write_text('<?php // damaged QA slot')"],check=True)
+ check("corrupted active core blocks application before require",ctx.request.get(origin+"/api/session").status==503)
+ check("independent status detects corrupted current",not act("status")["current_files_verified"])
+ check("independent browser rollback succeeds without loading broken core",act("rollback")["current"]=="baseline")
+ check("normal API resumes exact original core",ctx.request.get(origin+"/api/session").status==200 and "qa_update_marker" not in ctx.request.get(origin+"/api/session").json())
+ control("stage",file=pkg,status=400)
+ check("replayed signed ZIP rejected after rollback",True)
+ browser.close()

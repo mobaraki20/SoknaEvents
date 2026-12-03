@@ -1,0 +1,274 @@
+name: Shared hosting signed update browser QA
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/update/**','shared-host/installer/**','shared-host/recovery/**','.github/workflows/shared-host-update-web.yml']
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: MySQL 8.0
+            image: mysql:8.0
+          - engine: MariaDB 10.6
+            image: mariadb:10.6
+    name: ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root-only
+          MYSQL_DATABASE: sokna_shared_qa
+          MYSQL_USER: events_qa
+          MYSQL_PASSWORD: disposable-ci-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: PHP Apache browser
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends apache2 libapache2-mod-php8.3 php8.3-cli php8.3-mysql php8.3-gd php8.3-mbstring php8.3-zip
+          python -m pip install playwright
+          python -m playwright install chromium
+          find shared-host/installer -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
+      - name: Create empty dedicated databases and build exact ZIP fixtures
+        env:
+          DB_CONTAINER: ${{ job.services.db.id }}
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: |
+          # Infrastructure setup only, as a hosting control panel would do.
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_sub_qa; CREATE DATABASE sokna_web_restore_qa; CREATE DATABASE sokna_nonempty_qa; CREATE DATABASE sokna_fault_qa; CREATE DATABASE sokna_resume_qa; CREATE TABLE sokna_nonempty_qa.keep_me(id INT PRIMARY KEY); INSERT INTO sokna_nonempty_qa.keep_me VALUES(7); GRANT ALL ON sokna_web_restore_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_sub_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_nonempty_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_fault_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_resume_qa.* TO 'events_qa'@'%';"
+          # Fresh QA signer; never uploaded or included in installation ZIP.
+          php8.3 -r '$k=sodium_crypto_sign_keypair();umask(0077);file_put_contents($argv[1],sodium_crypto_sign_secretkey($k));echo base64_encode(sodium_crypto_sign_publickey($k));' "$RUNNER_TEMP/qa-signing.key" > "$RUNNER_TEMP/qa-public.txt"
+          export SOKNA_UPDATE_PUBLIC_KEY="$(cat "$RUNNER_TEMP/qa-public.txt")"
+          python shared-host/installer/build.py "$RUNNER_TEMP/root-package"
+          python shared-host/installer/build.py "$RUNNER_TEMP/sub-package"
+          python shared-host/installer/build.py "$RUNNER_TEMP/restore-package"
+          python - <<'PY'
+          import json,os,secrets,zipfile
+          from pathlib import Path
+          temp=Path(os.environ["RUNNER_TEMP"]);cfg={}
+          for tag,prefix,db in [("root","","sokna_shared_qa"),("sub","/events-test","sokna_sub_qa"),("restore","/restore-test","sokna_web_restore_qa")]:
+           package=temp/(tag+"-package");dest=temp/(tag+"-extract")
+           with zipfile.ZipFile(package/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip") as z:z.extractall(dest)
+           cfg[prefix]={"form":{"token":(package/"install-token.txt").read_text(),"db_host":"127.0.0.1","db_port":os.environ["DB_PORT"],"db_name":db,"db_user":"events_qa","db_password":"disposable-ci-only","admin_user":"manager-"+tag,"admin_password":secrets.token_hex(20),"brand":"QA "+tag}}
+          (temp/"install-browser.json").write_text(json.dumps(cfg));(temp/"install-browser.json").chmod(0o600)
+          PY
+          sudo install -d /var/www/sokna-first-use/events-test /var/www/sokna-first-use/restore-test
+          sudo cp -a "$RUNNER_TEMP/root-extract/web/." /var/www/sokna-first-use/
+          sudo cp -a "$RUNNER_TEMP/sub-extract/web/." /var/www/sokna-first-use/events-test/
+          sudo cp -a "$RUNNER_TEMP/restore-extract/web/." /var/www/sokna-first-use/restore-test/
+          for tag in root sub restore; do
+            sudo cp -a "$RUNNER_TEMP/$tag-extract/private" "/var/lib/sokna-first-$tag"
+            sudo chown -R www-data:www-data "/var/lib/sokna-first-$tag"
+            sudo chmod 700 "/var/lib/sokna-first-$tag"
+            sudo chmod 700 "/var/lib/sokna-first-$tag/core" "/var/lib/sokna-first-$tag/control" "/var/lib/sokna-first-$tag/releases"
+            sudo chmod 600 "/var/lib/sokna-first-$tag/"*.json "/var/lib/sokna-first-$tag/release-trust.pub"
+          done
+          printf "<?php return '/var/lib/sokna-first-root';\n" | sudo tee /var/www/sokna-first-use/private-location.php >/dev/null
+          printf "<?php return '/var/lib/sokna-first-sub';\n" | sudo tee /var/www/sokna-first-use/events-test/private-location.php >/dev/null
+          printf "<?php return '/var/lib/sokna-first-restore';\n" | sudo tee /var/www/sokna-first-use/restore-test/private-location.php >/dev/null
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -keyout /etc/ssl/private/sokna-qa.key -out /etc/ssl/certs/sokna-qa.crt >/dev/null 2>&1
+          sudo a2enmod ssl rewrite headers
+          sudo a2dissite 000-default
+          printf 'Listen 127.0.0.1:8443\n' | sudo tee /etc/apache2/ports.conf
+          sudo tee /etc/apache2/sites-available/sokna-first.conf >/dev/null <<'CONF'
+          <VirtualHost 127.0.0.1:8443>
+            ServerName localhost
+            DocumentRoot /var/www/sokna-first-use
+            SSLEngine on
+            SSLCertificateFile /etc/ssl/certs/sokna-qa.crt
+            SSLCertificateKeyFile /etc/ssl/private/sokna-qa.key
+            <Directory /var/www/sokna-first-use>
+              AllowOverride All
+              Require local
+            </Directory>
+          </VirtualHost>
+          CONF
+          sudo a2ensite sokna-first
+          sudo apache2ctl configtest
+          sudo systemctl restart apache2
+      - name: First-use through browser only
+        env:
+          INSTALL_QA_CONFIG: ${{ runner.temp }}/install-browser.json
+        run: python shared-host/installer/test-browser.py
+      - name: Check durable install state and independent secrets
+        env:
+          DB_CONTAINER: ${{ job.services.db.id }}
+        run: |
+          sudo python - <<'PY'
+          import json,stat
+          from pathlib import Path
+          cfg=[]
+          for tag in ["root","sub"]:
+           root=Path("/var/lib/sokna-first-"+tag);f=root/"config.json"
+           assert stat.S_IMODE(f.stat().st_mode)==0o600
+           assert not (root/"install-token.json").exists()
+           assert json.loads((root/"install-state.json").read_text())["phase"]=="seeded"
+           c=json.loads(f.read_text());cfg.append(c)
+           assert c["db"]["db_name"] in ["sokna_shared_qa","sokna_sub_qa"]
+          assert cfg[0]["keys"]!=cfg[1]["keys"] and cfg[0]["rate"]!=cfg[1]["rate"]
+          print("PASS private configuration and unique installation keys")
+          from hashlib import sha256
+          root=Path("/var/lib/sokna-first-root");archives=list((root/"backups").glob("*.skb"));assert len(archives)==1
+          a=archives[0];receipt=json.loads(Path(str(a)+".json").read_text())
+          assert receipt["verified"] is True and receipt["offsite_confirmed"] is False and receipt["sha256"]==sha256(a.read_bytes()).hexdigest() and stat.S_IMODE(a.stat().st_mode)==0o600
+          assert not list((root/"backups").glob("work-*"))
+          print("PASS durable private backup receipt and plaintext workspace removed")
+          target=Path("/var/lib/sokna-first-restore");r=json.loads((target/"config.json").read_text())
+          assert r["keys"]==cfg[0]["keys"] and r["rate"]!=cfg[0]["rate"] and r["db"]["db_name"]=="sokna_web_restore_qa" and r["prefix"]=="/restore-test"
+          assert not (target/"install-token.json").exists() and json.loads((target/"install-state.json").read_text())["phase"]=="restored" and not list(target.glob("work-*"))
+          print("PASS restored configuration keeps destination and fresh session secrets")
+          PY
+          test "$(docker exec "$DB_CONTAINER" mysql -N -uevents_qa -pdisposable-ci-only -e 'SELECT id FROM sokna_nonempty_qa.keep_me')" = 7
+          echo "PASS nonempty database left untouched"
+
+      - name: Shared runtime lock blocks requests during maintenance
+        run: |
+          sudo python - <<'PY'
+          import fcntl,ssl,urllib.request,urllib.error
+          ctx=ssl._create_unverified_context()
+          def status(path):
+           try:
+            with urllib.request.urlopen("https://localhost:8443"+path,context=ctx,timeout=10) as r:return r.status
+           except urllib.error.HTTPError as e:return e.code
+          with open("/var/lib/sokna-first-root/runtime.lock","r+b") as lock:
+           fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+           root=status("/api/public/events");sub=status("/events-test/api/public/events")
+           print("Locked root status:",root,"Independent subdirectory status:",sub)
+           assert root==503 and sub==200
+           fcntl.flock(lock,fcntl.LOCK_UN)
+          resumed=status("/api/public/events")
+          print("Root after unlock status:",resumed)
+          assert resumed==200
+          print("PASS maintenance lock blocks root only and normal traffic resumes")
+          PY
+      - name: Automatic backup worker and repeat scheduling
+        run: |
+          root=/var/lib/sokna-first-root
+          test "$(sudo -u www-data php8.3 "$root/control/worker.php")" = completed
+          test "$(sudo -u www-data php8.3 "$root/control/worker.php")" = not_due
+          echo "PASS automatic backup created once and skipped before six-hour interval"
+          sudo python - <<'PY'
+          import json,stat,hashlib
+          from pathlib import Path
+          root=Path("/var/lib/sokna-first-root")
+          vault=root/"backup-vault.json";assert stat.S_IMODE(vault.stat().st_mode)==0o600
+          v=json.loads(vault.read_text());assert len(v["password"])==64 and v["id"]==hashlib.sha256(v["password"].encode()).hexdigest()
+          receipts=[json.loads(f.read_text()) for f in (root/"backups").glob("*.skb.json")]
+          assert len(receipts)==2
+          auto=next(r for r in receipts if r["kind"]=="automatic")
+          f=root/"backups"/auto["name"];assert auto["vault_id"]==v["id"] and auto["sha256"]==hashlib.sha256(f.read_bytes()).hexdigest()
+          assert json.loads((root/"backup-worker.json").read_text())["status"]=="not_due"
+          print("PASS private vault and actual automatic archive receipt")
+          PY
+      - name: Secure portable export of automatic backup
+        env:
+          INSTALL_QA_CONFIG: ${{ runner.temp }}/install-browser.json
+        run: |
+          python shared-host/installer/test-worker-web.py
+          sudo php8.3 -r '
+          $root="/var/lib/sokna-first-root";
+          require $root."/core/TransactionCore.php";require $root."/core/BackupWorker.php";
+          $vault=json_decode(file_get_contents($root."/backup-vault.json"),true);
+          $cfg=json_decode(file_get_contents($root."/config.json"),true);
+          $schema=file_get_contents($root."/core/schema.sql");
+          $work=\SoknaEvents\Recovery\Maintenance::workspace($root);
+          try{
+           $auto=null;foreach(glob($root."/backups/*.skb.json") as $f){$r=json_decode(file_get_contents($f),true);if($r["kind"]==="automatic")$auto=$r["name"];}
+           \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($root."/backups/".$auto,$work."/auto.zip",$vault["password"]);
+           \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($argv[1],$work."/export.zip","Independent portable QA archive phrase!");
+           \SoknaEvents\Recovery\BusinessSnapshot::inspect($work."/export.zip",$schema,$cfg["release"]);
+           if(hash_file("sha256",$work."/auto.zip")!==hash_file("sha256",$work."/export.zip"))throw new RuntimeException("payload mismatch");
+           echo "PASS exported automatic snapshot has identical authenticated payload\n";
+          }finally{\SoknaEvents\Recovery\Maintenance::clean($work);}
+          ' "$RUNNER_TEMP/automatic-export.skb"
+          rm "$RUNNER_TEMP/automatic-export.skb"
+      - name: Lost vault protection and retention under actual worker
+        run: |
+          root=/var/lib/sokna-first-root
+          sudo mv "$root/backup-vault.json" "$root/backup-vault.keep"
+          if sudo -u www-data php8.3 "$root/control/worker.php"; then exit 1; fi
+          sudo test ! -f "$root/backup-vault.json"
+          sudo mv "$root/backup-vault.keep" "$root/backup-vault.json"
+          echo "PASS lost vault is not silently replaced"
+          sudo -u www-data python - <<'PY'
+          import json,os,time,shutil,secrets
+          from pathlib import Path
+          store=Path("/var/lib/sokna-first-root/backups");now=int(time.time())
+          auto=next(f for f in store.glob("*.skb.json") if json.loads(f.read_text())["kind"]=="automatic")
+          r=json.loads(auto.read_text());r["created_at"]=now-22000;auto.write_text(json.dumps(r))
+          for i in range(32):
+           n="sokna-backup-"+secrets.token_hex(16)+".skb";path=store/n
+           shutil.copyfile(store/r["name"],path);path.chmod(0o600)
+           meta=store/(n+".json");meta.write_text(json.dumps(r|{"name":n,"created_at":now-23000-i,"modified_at":int(path.stat().st_mtime)}));meta.chmod(0o600)
+          # An unrecognized encrypted file is deliberately not eligible for deletion.
+          orphan=store/("sokna-backup-"+secrets.token_hex(16)+".skb");shutil.copyfile(store/r["name"],orphan);orphan.chmod(0o600)
+          (store/"qa-orphan-name").write_text(orphan.name)
+          PY
+          test "$(sudo -u www-data php8.3 "$root/control/worker.php")" = completed
+          sudo python - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          store=Path("/var/lib/sokna-first-root/backups")
+          rows=[json.loads(f.read_text()) for f in store.glob("*.skb.json")]
+          assert len(rows)==28 and any(r["kind"]=="manual" for r in rows) and any(r["kind"]=="automatic" for r in rows)
+          assert all(hashlib.sha256((store/r["name"]).read_bytes()).hexdigest()==r["sha256"] for r in rows)
+          orphan=store/(store/"qa-orphan-name").read_text();assert orphan.exists()
+          assert not list(store.glob("work-*")) and not list(store.glob("*.prune-*"))
+          print("PASS actual retention keeps 28 verified receipt points and preserves orphan and portable manual point")
+          PY
+      - name: Signed code update from actual ZIP through independent web control
+        run: |
+          cp -a "$RUNNER_TEMP/root-extract/private/core" "$RUNNER_TEMP/candidate-core"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"candidate-core/PortableWeb.php"
+          s=p.read_text();old="'maintenance'=>$this->backup!==null&&$auth&&$c->canMaintain($a,$e)"
+          assert old in s
+          p.write_text(s.replace(old,old+",'qa_update_marker'=>'qa-core-two'"))
+          PY
+          php8.3 shared-host/update/build-code.php "$RUNNER_TEMP/candidate-core" baseline qa-core-two 1 "$RUNNER_TEMP/qa-signing.key" "$RUNNER_TEMP/signed-update.zip"
+          rm "$RUNNER_TEMP/qa-signing.key"
+          python shared-host/update/test-update-web.py
+          sudo python - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          root=Path("/var/lib/sokna-first-root")
+          s=json.loads((root/"release-state.json").read_text());r=s["recovery"]
+          assert s["current"]=="baseline" and s["high_water"]==1 and s["phase"]=="ready"
+          p=root/"backups"/r["name"];assert p.exists() and hashlib.sha256(p.read_bytes()).hexdigest()==r["sha256"]
+          print("PASS real recovery point remains intact after independent browser rollback")
+          PY
+      - name: Actual DDL failure and known-checkpoint recovery
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: php8.3 shared-host/installer/test-recovery.php
+
+      - name: Safe installation diagnostic
+        if: failure()
+        run: |
+          sudo python - <<'PY'
+          import json
+          from pathlib import Path
+          for tag in ["root","sub"]:
+           p=Path("/var/lib/sokna-first-"+tag)/"install-state.json"
+           if p.exists():
+            s=json.loads(p.read_text());print(tag,"phase",s.get("phase"),"checkpoint",s.get("next"),"tables",len(s.get("inventory",{})))
+           else: print(tag,"no installation state")
+          PY

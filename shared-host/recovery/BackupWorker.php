@@ -67,13 +67,13 @@ final class BackupWorker {
   }
  }
  /** Run from private CLI only. No shell, database root, external credentials or network. */
- public static function run(string $root):string{
+ public static function run(string $root,$ownedRuntimeLock=null):string{
   Maintenance::privateDir($root);$file=$root.'/backup-worker.lock';if(is_link($file))throw new RuntimeException('worker lock');
   $old=umask(0077);try{$worker=fopen($file,'c+b');}finally{umask($old);}
   if(!$worker||!flock($worker,LOCK_EX|LOCK_NB)){if($worker)fclose($worker);return 'busy';}
   $lock=null;
   try{
-   try{$lock=Maintenance::lock($root,true);}catch(RuntimeException){self::heartbeat($root,'busy');return 'busy';}
+   try{$lock=$ownedRuntimeLock??Maintenance::lock($root,true);}catch(RuntimeException){self::heartbeat($root,'busy');return 'busy';}
    $i=new Installer($root);if(!$i->installed())throw new RuntimeException('not installed');$cfg=$i->readPrivate('config.json');
    if($cfg['release']!==Installer::RELEASE)throw new RuntimeException('release mismatch');
    $vault=self::vault($root,true);$latest=self::lastAutomatic($root,$vault,self::inventory($root));
@@ -81,7 +81,7 @@ final class BackupWorker {
    $p=Installer::connect($cfg['db']);Maintenance::capture($p,$root,$cfg,$vault['password'],'automatic',$vault['id']);
    self::prune($root,$vault);self::heartbeat($root,'completed');return 'completed';
   }catch(Throwable $e){self::heartbeat($root,'failed');throw $e;}
-  finally{if(is_resource($lock)){flock($lock,LOCK_UN);fclose($lock);}flock($worker,LOCK_UN);fclose($worker);}
+  finally{if($ownedRuntimeLock===null&&is_resource($lock)){flock($lock,LOCK_UN);fclose($lock);}flock($worker,LOCK_UN);fclose($worker);}
  }
  /** Rewrap the last actual good automatic snapshot without changing its timestamp or data.
   * Caller owns exclusive runtime lock and must reauthenticate manager. */
