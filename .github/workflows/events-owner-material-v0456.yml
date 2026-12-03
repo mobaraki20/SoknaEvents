@@ -216,6 +216,45 @@ jobs:
           q($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',1,'QA','QA','{}',now())",[$b]);
           q($p,"UPDATE organizations SET active_brand_profile_id=? WHERE id='installation'",[$b]);
           PHP
+          # Qualify the exact independent trial package in a NEW disposable Docker container.
+          # The already-existing service below remains untouched by this check.
+          trial="$work/trial-kit"
+          trial_src="$GITHUB_WORKSPACE/qa/trial-v0463"
+          mkdir -p "$trial" "$RUNNER_TEMP/owner-material-evidence"
+          test "$(git hash-object "$trial_src/run_trial.py")" = '6c9fdabb53b884e722407b28f253d3ae5233ab2b'
+          test "$(git hash-object "$trial_src/TRIAL-MANIFEST.json")" = '127df48ab161a5ce4bd7c5956910700075ece353'
+          test "$(git hash-object "$trial_src/README-TRIAL-FA.md")" = 'd0b1b0ce4032865c9cd4e1e214ae83698c098909'
+          test "$(git hash-object "$trial_src/QRCode-for-JavaScript-NOTICE.txt")" = '8d782382fc806929ca2511129b935eb4dffcd47d'
+          python3 - "$work" "$trial" "$trial_src" <<'PY'
+          import hashlib, json, pathlib, shutil, sys
+          work, dest, supplied = map(pathlib.Path, sys.argv[1:])
+          meta = json.loads((supplied/'TRIAL-MANIFEST.json').read_text())
+          if meta['status'] != 'DISPOSABLE_TRIAL_ONLY_NOT_RELEASE' or len(meta['files']) != 76:
+              raise SystemExit('unexpected package manifest')
+          special = {'run_trial.py':'run_trial.py', 'README-TRIAL-FA.md':'README-TRIAL-FA.md', 'licenses/QRCode-for-JavaScript-NOTICE.txt':'QRCode-for-JavaScript-NOTICE.txt'}
+          for name, info in meta['files'].items():
+              p = pathlib.PurePosixPath(name)
+              if p.is_absolute() or '..' in p.parts or name.startswith(('candidate/023_', 'candidate/025_')):
+                  raise SystemExit('unexpected package member')
+              source = supplied/special[name] if name in special else work/name
+              raw = source.read_bytes()
+              if hashlib.sha256(raw).hexdigest() != info['sha256'] or len(raw) != info['bytes']:
+                  raise SystemExit('package byte mismatch: '+name)
+              target = dest/name
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(raw)
+          shutil.copyfile(supplied/'TRIAL-MANIFEST.json', dest/'TRIAL-MANIFEST.json')
+          PY
+          python3 "$trial/run_trial.py" --verify
+          before="$(docker --context default ps -aq --no-trunc --filter label=org.sokna.events.disposable-trial=true | sort)"
+          timeout --signal=TERM --kill-after=15s 240s python3 -u "$trial/run_trial.py" --check --disposable
+          after="$(docker --context default ps -aq --no-trunc --filter label=org.sokna.events.disposable-trial=true | sort)"
+          test "$before" = "$after"
+          python3 - "$trial" "$RUNNER_TEMP/owner-material-evidence/trial-results.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          pathlib.Path(sys.argv[2]).write_text(json.dumps({'scope':'exact 76-file disposable trial package; fresh local Docker PostgreSQL, actual PHP readiness, cleanup; no production installation or checkout','manifest_sha256':hashlib.sha256((root/'TRIAL-MANIFEST.json').read_bytes()).hexdigest(),'checks':[{'name':n,'passed':True} for n in ('exact manifest files','new disposable DB provisioning and real PHP readiness','no additional trial containers after stop')],'all_pass':True},indent=2))
+          PY
           php seed.php
           php qa/catalog_admin.php seed
           sudo apt-get update

@@ -1,0 +1,313 @@
+{
+  "status": "DISPOSABLE_TRIAL_ONLY_NOT_RELEASE",
+  "source_version": "0.4.63",
+  "qualified_workflow": "qa/ci-reference/events-lab-launch-v0460.yml",
+  "qualified_run": 47000417859,
+  "runtime_acceptance": "separate CI evidence required",
+  "files": {
+    "README-TRIAL-FA.md": {
+      "bytes": 2786,
+      "sha256": "f6771d62396d6f91d4f6e125f8bb3df9ca71f7a5f72d8aafbd4376a17dd661e8"
+    },
+    "candidate/020_public_otp_lab.sql": {
+      "bytes": 4129,
+      "sha256": "83c26431784691c0186359ca64f0a11cad48876e7649c084673166a5facefbba"
+    },
+    "candidate/021_public_account_lab.sql": {
+      "bytes": 2945,
+      "sha256": "c2910fb07610fccb5d2c4eccbf9f447ae42bae7bfa66015fcc3c682d27a2fe5c"
+    },
+    "candidate/022_my_tickets_lab.sql": {
+      "bytes": 2282,
+      "sha256": "ece2a0655e8f4464d7ceb4535e451a87eab729dd284cf482243efa3f8ae907cd"
+    },
+    "candidate/024_account_continuity_lab.sql": {
+      "bytes": 1844,
+      "sha256": "930fc33745152cb3334121509008631a128860cb95f35bc9b7e871cf4ceda966"
+    },
+    "candidate/catalog_read_lab.sql": {
+      "bytes": 1819,
+      "sha256": "837e4d79ed2b087a9e7ba5cf932b1afabc6a6ba944bcdcaeafd5b7df3f076fcc"
+    },
+    "candidate/owner_ticket_detail_lab.sql": {
+      "bytes": 1587,
+      "sha256": "4d4d3439165d86ff884c8e6fad8f7755a98da34ddb937a22e26f7a8692645405"
+    },
+    "candidate/owner_ticket_material_lab.sql": {
+      "bytes": 2845,
+      "sha256": "ca47ae351fc738989a2873cbe631a7d59b435ee541ce01b77a85fd559a0741cd"
+    },
+    "licenses/QRCode-for-JavaScript-NOTICE.txt": {
+      "bytes": 1442,
+      "sha256": "b10cb4d53a238d9651abd3ecf73fe27692a39424d3f8e22a4924b55fec6ac641"
+    },
+    "migrations/001_schema.sql": {
+      "bytes": 17789,
+      "sha256": "38369aa687cb4fa78d07a9d43faa2be21ebd9de15993c8010ae452a90b110d68"
+    },
+    "migrations/002_relational_guards.sql": {
+      "bytes": 3348,
+      "sha256": "546a40333d194ca431f8bfa6172410926895343ecfca3718e59151c7d1a6faab"
+    },
+    "migrations/003_core_commands.sql": {
+      "bytes": 7424,
+      "sha256": "374d1928244488aed3b765aea0504785d98b75cf0169e4bb550f175dea157d2b"
+    },
+    "migrations/004_reservation_lifecycle.sql": {
+      "bytes": 6987,
+      "sha256": "f3a18bf0e3ef7cddf3274c098f1c30105cd32db429564034941fcf9e7950deb5"
+    },
+    "migrations/005_runtime_boundary.sql": {
+      "bytes": 3573,
+      "sha256": "6fcd1356a37e08e438486b7fca89d430a0a9ae78a00376d412291cab9bd9ccb9"
+    },
+    "migrations/006_qr_boundary.sql": {
+      "bytes": 2914,
+      "sha256": "455745a452511feb51a0f7b962bfc90b4591a06d983d6812aa7f0d1b941ae544"
+    },
+    "migrations/007_staff_read_boundary.sql": {
+      "bytes": 1901,
+      "sha256": "0275ce54ab92b92cff036f030528b1c6ec56642a51365452d65f9ba0d61954f3"
+    },
+    "migrations/008_registration_read_boundary.sql": {
+      "bytes": 2934,
+      "sha256": "934dd28eca6adedb6150b43eba75add8270aae4f5e9bae088bc437a6688f335a"
+    },
+    "migrations/009_ticket_delivery_boundary.sql": {
+      "bytes": 2290,
+      "sha256": "3fe1b5daaf48754c9f4949de26af0323d7975bc7a8bac6ba77ab4f7cde74ee21"
+    },
+    "migrations/010_event_management_boundary.sql": {
+      "bytes": 9139,
+      "sha256": "69909cd06b6c56823002dd02ef7405802135d1093e533e2ea589dd0b68e8c6e8"
+    },
+    "migrations/011_event_media_boundary.sql": {
+      "bytes": 6222,
+      "sha256": "c556bfd9ddcca37c3dbb44ef57a18f6f937ed8bd71398af79b34d15bcbc7da56"
+    },
+    "migrations/012_event_report_boundary.sql": {
+      "bytes": 4054,
+      "sha256": "7e6a2576e3192d20dcc29c7a0b2706270f0c2d254c72cdf1428cd8e2af20976e"
+    },
+    "migrations/013_reservation_adjustment_boundary.sql": {
+      "bytes": 8151,
+      "sha256": "486092a4031ae3b719224679fa205671156fbd7ec0edd2243d2c9c8903afcf61"
+    },
+    "migrations/014_event_cancellation_boundary.sql": {
+      "bytes": 4827,
+      "sha256": "4f13d5153119b22226a373e5a3dee47bebde3f1fb4e7dae062f59150a68ddaeb"
+    },
+    "migrations/015_complimentary_registration.sql": {
+      "bytes": 6097,
+      "sha256": "4529941fe356d53cf48523277ee75dc11d73c1395958aa275ce6af3620ded9ce"
+    },
+    "migrations/016_manual_discount.sql": {
+      "bytes": 6494,
+      "sha256": "191f544747803a3fd628977b4c744cff3e1700ed117a431647b981e540e7c603"
+    },
+    "migrations/017_automatic_offers.sql": {
+      "bytes": 14724,
+      "sha256": "54b1e94b31977a2d60f498e8ddec11879476f643be4af1a803679be4a673818d"
+    },
+    "migrations/018_discount_codes.sql": {
+      "bytes": 13685,
+      "sha256": "49621138ed43d60f916f098436177b7afa4760f66d9258eb6d56c1e6f2809290"
+    },
+    "migrations/019_ticket_sms_history.sql": {
+      "bytes": 10275,
+      "sha256": "8f8138602e2734484dd47d62e2049059e38872b24a450f20ea794aec111f5813"
+    },
+    "public/brand-icon.png": {
+      "bytes": 52626,
+      "sha256": "5f8e99b8d9b7d079411704a4325585889d279281b3871ff8a0d0e70247195160"
+    },
+    "public/camera.js": {
+      "bytes": 1548,
+      "sha256": "90cc346816378399f10bf6c2d41ac32745d7cf8c77df855e5902b70d201cef94"
+    },
+    "public/components.css": {
+      "bytes": 13516,
+      "sha256": "7ca36729f8bd7a2055e3f42b0c9398694b235af27c543b2f4c1ca991def5a6c8"
+    },
+    "public/events-public.html": {
+      "bytes": 1291,
+      "sha256": "7c5e8443048241479641a42e8b4722758b86cf00ccdc953e4a217f399310ff86"
+    },
+    "public/events-public.js": {
+      "bytes": 6719,
+      "sha256": "3465bbac46f8a3462db6668f2de3d0ebeeb82475d12cb48a0871af22da7b1659"
+    },
+    "public/events.css": {
+      "bytes": 2675,
+      "sha256": "ad4053687eac489fa3fdf58eaaab2570cd147b270043e4770dff365962f119f9"
+    },
+    "public/events.html": {
+      "bytes": 8814,
+      "sha256": "0941526c521c03ec42e01b14f7493541a08651b29cebfbb675c72fbb460fae12"
+    },
+    "public/events.js": {
+      "bytes": 20607,
+      "sha256": "55aecc68c202aacb51d67fe925f5797f9ceb35fc5a6e13a500e6e50e2340f54b"
+    },
+    "public/index.php": {
+      "bytes": 532,
+      "sha256": "da32254a0da208c943ab50e51780c5be664974dd43594bcf97999bc3a6d7cd09"
+    },
+    "public/qr-code.js": {
+      "bytes": 32086,
+      "sha256": "ad6130f5c56b8519af91d16a7b48aeaa382de79f450e81864fc2fe4ed71feeb1"
+    },
+    "public/registration.css": {
+      "bytes": 2748,
+      "sha256": "c0b33d8454ef608550a655c2c7e3fd8d3c7ff375d1832e94a4e74679c43219ad"
+    },
+    "public/registration.html": {
+      "bytes": 10984,
+      "sha256": "2f651e33489269001cca6566ca2dc678c6681a25f8f75dc51ac851388807775a"
+    },
+    "public/registration.js": {
+      "bytes": 27161,
+      "sha256": "5328035ce0cee22815acc30898b4212172dd0ad8b24174cc714b884fa10643b9"
+    },
+    "public/reports.css": {
+      "bytes": 669,
+      "sha256": "64d87e4828cf475baca072c8f1d85cac4a4b965b39be40888fa109029505c911"
+    },
+    "public/reports.html": {
+      "bytes": 3550,
+      "sha256": "f9a0eb40c71a18b0c66ba3ee7c85b40e756e3849e1202e6bbc1e6c1167ad073f"
+    },
+    "public/reports.js": {
+      "bytes": 5960,
+      "sha256": "32afa59e8675f93ecee454066f07dcdeaad259dd346b725f049f8822eb3119d8"
+    },
+    "public/sms-report.js": {
+      "bytes": 5716,
+      "sha256": "0cda520f3ba41c1c3a399956ee64d92687312708f236f53683f70f6e4fc32fd6"
+    },
+    "public/staff.css": {
+      "bytes": 1306,
+      "sha256": "e154ec214e0770b47f15f7878a87b98bc31b08b6f630e62b8864ec59ea7520be"
+    },
+    "public/staff.html": {
+      "bytes": 3984,
+      "sha256": "b3790629c8a9b7e60dbb6b5af41301f75b47f1b1038422357974b7820476e296"
+    },
+    "public/staff.js": {
+      "bytes": 10790,
+      "sha256": "339eb449a8bcbc969448602a5e07269cfd02c4e842e2d35298e98777fb0856a7"
+    },
+    "public/ticket-delivery.js": {
+      "bytes": 9881,
+      "sha256": "d860e6a5a5fd1090cb0517b2e395673a043b803607604007361fe1a05d35ef23"
+    },
+    "public/tokens.css": {
+      "bytes": 4992,
+      "sha256": "541a6d6ea7f8293ea9eedd5e0278ebf458de7c62d14808fea5911c35381c2998"
+    },
+    "qa/audience/account.html": {
+      "bytes": 4871,
+      "sha256": "d9f4f2c58e6841a2801be5aee3731881b6f0d0a59f3c2bf22cfc75e821b14a6f"
+    },
+    "qa/audience/account.js": {
+      "bytes": 10114,
+      "sha256": "12fd4d4fd574cc7c7cc27f4b77b53200f8554c98ab19c6d8913f2f989f53fa85"
+    },
+    "qa/audience_admin.php": {
+      "bytes": 4538,
+      "sha256": "984324f819b58a13f90c8e20ddd849c7a21528b63b1d2d58aea22ed74537e076"
+    },
+    "qa/catalog_admin.php": {
+      "bytes": 1954,
+      "sha256": "fac5a9953a4123a045397f87171b4a8fdccdcceb5acda8254d2fe6057264cb62"
+    },
+    "qa/lab_router.php": {
+      "bytes": 3568,
+      "sha256": "7cc7f265370f71b740a733328e726f44b201216d429e8f612a5196ccb5a92bc5"
+    },
+    "qa/launch_lab.py": {
+      "bytes": 6069,
+      "sha256": "c50b371e16bfc182aae607efcb198ef44e39ecc5a31873fb92210f6368bc42a8"
+    },
+    "run_trial.py": {
+      "bytes": 10038,
+      "sha256": "5fcb897eee108885909fb8231e5ca7e9f4e76d4a23854ff678f424568a6f9052"
+    },
+    "seed.php": {
+      "bytes": 1785,
+      "sha256": "19ad05d8f9fb92bf1f0690e9d38568e6db06a438d18be3c851b6baf604d44194"
+    },
+    "src/AccountLab.php": {
+      "bytes": 3002,
+      "sha256": "01ad910be9cde0d8a262a1928c46bbdd3e59b3dcc9c048d0e376ba481a5f9b92"
+    },
+    "src/AudienceWeb.php": {
+      "bytes": 12736,
+      "sha256": "4321d5d919add6f7c4a7c8895b6eab57054b108ac152bb3860eb06a840114940"
+    },
+    "src/Bootstrap.php": {
+      "bytes": 13770,
+      "sha256": "a52a9d969bf2d1d49bc09653f718f4843b5afab7b469b86a7afaa198b33e8f18"
+    },
+    "src/CatalogLab.php": {
+      "bytes": 1011,
+      "sha256": "952047e07e0224fe8d89f7745635d2ac26cca7df824b795bdd1b55ab2fe8f9b0"
+    },
+    "src/ContinuityLab.php": {
+      "bytes": 2342,
+      "sha256": "3af66a899a3cd2e58894042fed6ba1475b2443cf49fa86cf962e9ba0f532cf2a"
+    },
+    "src/EventManagement.php": {
+      "bytes": 6162,
+      "sha256": "c5c84c18a1af1d1e22ecf7cd54e9671e9eb28a488987a25184675b0bb6bf46e3"
+    },
+    "src/EventMedia.php": {
+      "bytes": 5324,
+      "sha256": "a448a70f9c613637ec66bbf62d8aa54868abc019de4f17aa624249b75d36a930"
+    },
+    "src/EventReport.php": {
+      "bytes": 1590,
+      "sha256": "4296b8db5afe4d126190f18f6d8a159e9c2f0baa4dfd27a6d6e08d45127ce9f3"
+    },
+    "src/MyTicketsLab.php": {
+      "bytes": 1003,
+      "sha256": "5668978dd725eb9c962ca661e230abfc3ebcd5e624b31d14bdb1675ca0d3b38c"
+    },
+    "src/OtpLab.php": {
+      "bytes": 4175,
+      "sha256": "c0ffb8be1871e223171828d123e10ed5aa841b8448d8304875d56501a1f4db53"
+    },
+    "src/OwnerTicketDetailLab.php": {
+      "bytes": 1293,
+      "sha256": "0de7174a91bfc4c3d157f8c6c69462de88f9ebdef0107d3cdf0b5e2debb5ad4a"
+    },
+    "src/OwnerTicketMaterialLab.php": {
+      "bytes": 1320,
+      "sha256": "a0629fca5d9ed7825f82b9bc9aab407f785dc99ba4f632241baac73924bb8e73"
+    },
+    "src/Registration.php": {
+      "bytes": 1098,
+      "sha256": "7dd0dded5cee0ac542e7cf5f0eb4a80dd6428c1a9bb65d1b0801a5ef7da6218f"
+    },
+    "src/ReservationAdjustment.php": {
+      "bytes": 2937,
+      "sha256": "aa7156ce2c2d3c528e75dded6751d2def384a05b039207bc81e89e142a2d19ea"
+    },
+    "src/Runtime.php": {
+      "bytes": 9857,
+      "sha256": "a91a4752cd8bfca06e283d66d90acca43e9881a8f3bc65faf4df37b581327279"
+    },
+    "src/SmsReport.php": {
+      "bytes": 1874,
+      "sha256": "6bdfac38a9b9e0a121d395b1bff15f666b7685a989efbd3baf664e96f0879a9d"
+    },
+    "src/TicketDelivery.php": {
+      "bytes": 4325,
+      "sha256": "c6982833af523648b36af1b5110a326e5d7e75a3b7e5d56a584cb03d7a9abbf6"
+    },
+    "src/Web.php": {
+      "bytes": 13845,
+      "sha256": "380f984a7721eb6ca8d00bab6c151e87ba13da71a73bfc1cce144b6b1efa8918"
+    }
+  }
+}
