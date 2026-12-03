@@ -2,7 +2,7 @@ name: Shared hosting payment transaction candidate
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/payment/**', 'shared-host/phase1/**', '.github/workflows/shared-host-payment.yml']
+    paths: ['shared-host/payment/**', 'shared-host/phase1/**', 'shared-host/update/MigrationJournal.php', 'shared-host/recovery/BusinessSnapshot.php', '.github/workflows/shared-host-payment.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -51,3 +51,5 @@ jobs:
           php8.3 -l shared-host/payment/test-payment-db.php
           docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_payment_restore; CREATE DATABASE sokna_payment_bad; GRANT ALL ON sokna_payment_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_payment_bad.* TO 'events_qa'@'%';"
           php8.3 -d memory_limit=128M shared-host/payment/test-payment-db.php
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_pay_migration; CREATE DATABASE sokna_pay_mig_ref; CREATE DATABASE sokna_pay_mig_fresh; CREATE DATABASE sokna_pay_mig_restore; GRANT ALL ON sokna_pay_migration.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_mig_ref.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_mig_fresh.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_mig_restore.* TO 'events_qa'@'%';"
+          php8.3 -d memory_limit=128M shared-host/payment/test-payment-migration.php

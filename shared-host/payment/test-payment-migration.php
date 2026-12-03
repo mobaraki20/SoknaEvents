@@ -1,0 +1,53 @@
+<?php
+declare(strict_types=1);
+if(PHP_SAPI!=='cli'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||getenv('GITHUB_ACTIONS')!=='true')throw new RuntimeException('CI only');
+require __DIR__.'/../phase1/TransactionCore.php';require __DIR__.'/../installer/Installer.php';require __DIR__.'/../recovery/BusinessSnapshot.php';require __DIR__.'/../update/MigrationJournal.php';
+use SoknaEvents\Install\Installer;use SoknaEvents\SharedHost\TransactionCore as C;use SoknaEvents\Recovery\BusinessSnapshot as B;use SoknaEvents\Update\MigrationJournal as M;use SoknaEvents\TicketKeyring;
+function check(string $n,bool $v):void{if(!$v)throw new RuntimeException($n);echo "PASS $n\n";}
+function reject(callable $f,string $reason,string $n):void{try{$f();}catch(RuntimeException $e){if($e->getMessage()!==$reason)throw $e;check($n,true);return;}throw new RuntimeException($n);}
+function root():string{$r=sys_get_temp_dir().'/payment-migration-'.bin2hex(random_bytes(16));mkdir($r,0700);return $r;}
+function writePrivate(string $p,string $v):void{file_put_contents($p,$v);chmod($p,0600);}
+function dbFields(string $name):array{return ['db_host'=>'127.0.0.1','db_port'=>getenv('DB_PORT'),'db_name'=>$name,'db_user'=>'events_qa','db_password'=>'disposable-ci-only'];}
+function provision(PDO $p,string $schema):void{foreach(explode(';',preg_replace('/^--.*$/m','',$schema)) as $sql)if(trim($sql)!=='')$p->exec(trim($sql));}
+$source=file_get_contents(__DIR__.'/../phase1/schema.sql');$extension=file_get_contents(__DIR__.'/candidate.sql');
+$target=str_replace("CHECK(method IN('cash','card_to_card','pos'))","CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))",$source,$count);if($count!==1)throw new RuntimeException('schema contract');$target.="\n".$extension;
+$r=root();$token=bin2hex(random_bytes(32));writePrivate($r.'/install-token.json',json_encode(['sha256'=>hash('sha256',$token)]));
+$b=dbFields('sokna_pay_migration')+['admin_user'=>'qa-manager','admin_password'=>bin2hex(random_bytes(20)),'brand'=>'QA payment migration'];
+$i=new Installer($r);$i->run($b,$token,'https://source.invalid','',$source);$cfg=$i->readPrivate('config.json');$p=Installer::connect($b);$g=new C($p);$actor=$p->query('SELECT id FROM users WHERE enabled=1')->fetchColumn();
+$event='00000000-0000-4000-8000-000000000031';$start=(new DateTimeImmutable('now',new DateTimeZone('Asia/Tehran')))->modify('+1 day')->format('Y-m-d\TH:i');$end=(new DateTimeImmutable($start,new DateTimeZone('Asia/Tehran')))->modify('+2 hours')->format('Y-m-d\TH:i');
+$g->saveEvent($actor,'1',['id'=>$event,'version'=>0,'title'=>'QA migration','venue'=>'QA','starts_at'=>$start,'ends_at'=>$end,'capacity'=>12,'slug'=>'qa-migration','summary'=>'Synthetic','price_irr'=>'125000']);$g->eventAction($actor,'1',$event,1,'schedule');$g->eventAction($actor,'1',$event,2,'open');
+$type=$g->tariffList($actor,'1',$event)['tariffs'][0]['id'];$ring=new TicketKeyring($cfg['keys'],'initial');
+$h=$g->holdStandard($actor,'1',['event'=>$event,'type'=>$type,'first'=>'QA','last'=>'Historic','phone'=>null,'source'=>'in_person','quantity'=>1,'key'=>'migration-hold']);
+$g->confirmManual($actor,'1',['event'=>$event,'reservation'=>$h['reservation_id'],'amount_irr'=>'125000','method'=>'cash','reference'=>null,'key'=>'migration-confirm'],$ring->activeCrypto());
+$ticket=$g->retrieveTicket($actor,'1',$event,$h['reservation_id'],$ring,null,$r.'/media');
+$ledger=$p->query('SELECT * FROM payment_entries')->fetchAll(PDO::FETCH_ASSOC);
+$from=hash('sha256',$source);$to=hash('sha256',$target);
+$ref=Installer::connect(dbFields('sokna_pay_mig_ref'));provision($ref,$source);
+$steps=[];$statements=M::paymentStatements($ref);
+$expected=array_values(array_filter(array_map('trim',explode(';',preg_replace('/^--.*$/m','',$extension)))));
+check('factory uses exact candidate table statements',array_slice($statements,1)===$expected);
+foreach($statements as $sql){$old=M::fingerprint($ref);$ref->exec($sql);$steps[]=['before'=>$old,'after'=>M::fingerprint($ref),'sql'=>$sql];}
+$fresh=Installer::connect(dbFields('sokna_pay_mig_fresh'));provision($fresh,$target);
+check('fresh target and migrated target have identical schema fingerprint',M::fingerprint($fresh)===M::fingerprint($ref));
+$key=sodium_crypto_sign_keypair();$sk=sodium_crypto_sign_secretkey($key);writePrivate($r.'/release-trust.pub',base64_encode(sodium_crypto_sign_publickey($key)));
+$plan=['format'=>M::PAYMENT_FORMAT,'product'=>'sokna-events','from'=>$from,'to'=>$to,'steps'=>$steps];$raw=json_encode($plan,JSON_THROW_ON_ERROR);$sig=sodium_crypto_sign_detached($raw,$sk);$j=new M($r);
+$wrong=$plan;$wrong['steps'][1]['sql']='CREATE TABLE arbitrary(id INT) ENGINE=InnoDB';$w=json_encode($wrong);
+reject(fn()=>$j->validatePlan($w,sodium_crypto_sign_detached($w,$sk),$from,$to),'unsupported DDL','signed arbitrary CREATE still rejected');
+$pw='Synthetic pre-payment migration 1405!';$work=root();$a=B::capture($p,$r.'/media',$cfg['keys'],$source,Installer::RELEASE,$work,$pw);$n='sokna-recovery-'.bin2hex(random_bytes(16)).'.skb';rename($a['path'],$r.'/backups/'.$n);
+$receipt=['name'=>$n,'sha256'=>$a['sha256'],'verified'=>true];writePrivate($r.'/backups/'.$n.'.json',json_encode($receipt));
+reject(fn()=>$j->start($p,$raw,str_repeat('x',64),$from,$to,$receipt),'migration signature','invalid signature rejected');
+reject(fn()=>$j->start($p,$raw,$sig,$from,$to,[]),'recovery point','verified recovery point mandatory');
+$state=$j->start($p,$raw,$sig,$from,$to,$receipt);$state=$j->step($p,$raw,$sig);
+check('real method CHECK migration recorded at checkpoint',$state['phase']==='checkpoint'&&$state['next']===1&&M::fingerprint($p)===$steps[0]['after']);
+$j=new M($r);$state=$j->step($p,$raw,$sig);check('reopened journal completes first new payment table',$state['next']===2&&$state['phase']==='checkpoint');
+$state=$j->step($p,$raw,$sig);check('exact signed payment migration completes 27 tables',$state['phase']==='schema_complete'&&M::fingerprint($p)===M::fingerprint($fresh)&&(int)$p->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")->fetchColumn()===27);
+reject(fn()=>$j->step($p,$raw,$sig),'migration requires reconciliation','completed DDL cannot replay');
+reject(fn()=>new C($p),'payment disabled','legacy core refuses migrated schema');
+check('historical manual ledger unchanged',$p->query('SELECT * FROM payment_entries')->fetchAll(PDO::FETCH_ASSOC)===$ledger);
+$g2=new C($p,true);check('historical ticket unchanged after schema migration',$g2->retrieveTicket($actor,'1',$event,$h['reservation_id'],$ring,null,$r.'/media')===$ticket);
+check('new intent and evidence tables initially empty',(int)$p->query('SELECT COUNT(*) FROM payment_intents')->fetchColumn()===0&&(int)$p->query('SELECT COUNT(*) FROM payment_observations')->fetchColumn()===0);
+$plain=$work.'/read.zip';\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($r.'/backups/'.$n,$plain,$pw);
+$dest=Installer::connect(dbFields('sokna_pay_mig_restore'));provision($dest,$source);$media=root();$keys=B::restoreEmpty($dest,$media,$plain,$source,Installer::RELEASE);
+$restored=new C($dest);check('real pre-payment recovery point restores historical receipt and QR',$dest->query('SELECT * FROM payment_entries')->fetchAll(PDO::FETCH_ASSOC)===$ledger&&$restored->retrieveTicket($actor,'2',$event,$h['reservation_id'],new TicketKeyring($keys,'initial'),null,$media)===$ticket);
+check('source recovery archive hash unchanged and journal remains publication gate',hash_file('sha256',$r.'/backups/'.$n)===$receipt['sha256']&&$j->state()['phase']==='schema_complete');
+sodium_memzero($sk);echo "PAYMENT_MIGRATION_QA_PASS; publication intentionally disabled\n";
