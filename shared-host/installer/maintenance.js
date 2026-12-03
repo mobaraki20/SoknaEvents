@@ -18,7 +18,7 @@ document.querySelector('#refresh-health').addEventListener('click',async()=>{try
 off.addEventListener('submit',async ev=>{
  ev.preventDefault();if(!portable||!off.elements.confirmed.checked)return;
  const button=off.querySelector('button');button.disabled=true;
- try{const r=await post('api/maintenance/offsite',{username:off.elements.username.value,password:off.elements.password.value,sha256:portable.sha256,confirmed:true});if(!r.ok)throw Error();await refresh();result.textContent='اظهار نگهداری این نسخه ثبت شد؛ این تأیید جایگزین آزمون بازیابی نیست.';}
+ try{const r=await post('api/maintenance/offsite',{username:off.elements.offsite_username.value,password:off.elements.offsite_password.value,sha256:portable.sha256,confirmed:true});if(!r.ok)throw Error();await refresh();result.textContent='اظهار نگهداری این نسخه ثبت شد؛ این تأیید جایگزین آزمون بازیابی نیست.';}
  catch{result.textContent='تأیید ثبت نشد. رمز مدیر یا وضعیت آخرین فایل را بررسی کنید.';}
- finally{off.elements.password.value='';button.disabled=false;}
+ finally{off.elements.offsite_password.value='';button.disabled=false;}
 });

@@ -38,8 +38,8 @@ with sync_playwright() as p:
  print("PASS offsite confirmation requires explicit consent, CSRF, matching receipt and manager reauthentication",flush=True)
  # Use the actual Persian management form.
  page.locator("#refresh-health").click();expect(page.locator("#portable-info")).to_contain_text(sha)
- page.locator("#offsite-form [name='username']").fill(cfg["admin_user"])
- page.locator("#offsite-form [name='password']").fill(cfg["admin_password"])
+ page.locator("#offsite-form [name='offsite_username']").fill(cfg["admin_user"])
+ page.locator("#offsite-form [name='offsite_password']").fill(cfg["admin_password"])
  page.locator("#offsite-form [name='confirmed']").check()
  page.locator("#offsite-form button").click();expect(page.locator("#offsite-result")).to_contain_text("اظهار نگهداری این نسخه ثبت شد")
  h=post("status",{}).json();assert not h["offsite_due"] and h["offsite_confirmation"]["sha256"]==sha and h["offsite_confirmation"]["created_at"]==h["last_portable"]["created_at"]
