@@ -54,7 +54,7 @@ try:
   p.goto(ORIGIN+'/reports.html',wait_until='domcontentloaded');expect(p.locator('#event option[value="'+event+'"]')).to_be_attached(timeout=20000);p.select_option('#event',event);expect(p.locator('#report-brand img')).to_be_visible(timeout=20000);p.wait_for_function('!busy');check('real report has active snapshot logo and revision','هویت تازه آزمایشی' in p.locator('#report-brand').inner_text() and '۴' in p.locator('#report-brand').inner_text() and p.locator('#report-brand img').evaluate('el=>el.naturalWidth>0'))
   with p.expect_download(timeout=20000) as dl:p.click('#report-csv')
   csvrows={row[0]:row[1:] for row in csv.reader(io.StringIO(dl.value.path().read_bytes().decode('utf-8-sig')))};dl.value.delete();check('real authorized CSV records exact brand revision and money',csvrows['مجموعه'][0]==latest['display_name'] and csvrows['نسخه هویت'][0]=='4' and csvrows['فروش قطعی پولی'][0]==current['finance']['sales_irr'])
-  p.evaluate('window.print=()=>window.qaPrinted=true');p.click('#report-print');p.wait_for_function('window.qaPrinted===true&&!busy');p.emulate_media(media='print');check('real report print snapshot and screen fit',p.locator('#report-brand').is_visible() and p.locator('.topbar').is_hidden());p.emulate_media(media='screen');check('no uncaught browser errors and responsive layout',not errors and p.evaluate('document.documentElement.scrollWidth<=innerWidth'));cxt.close()
+  p.evaluate('()=>{window.qaPrinted=false;window.print=()=>{window.qaPrinted=true;};}');p.click('#report-print');p.wait_for_function('window.qaPrinted===true&&!busy');p.emulate_media(media='print');check('real report print snapshot and screen fit',p.locator('#report-brand').is_visible() and p.locator('.topbar').is_hidden());p.emulate_media(media='screen');check('no uncaught browser errors and responsive layout',not errors and p.evaluate('document.documentElement.scrollWidth<=innerWidth'));cxt.close()
   cxt=browser.new_context(http_credentials={'username':'qa-gate','password':'disposable-gate-only'},ignore_https_errors=False,accept_downloads=True,viewport={'width':390,'height':844});p=cxt.new_page();p.goto(ORIGIN+'/reports.html',wait_until='domcontentloaded');p.fill('#username','qa-brand-viewer');p.fill('#password','disposable-viewer-only');p.locator('#login button').click();expect(p.locator('#report-brand img')).to_be_visible(timeout=20000);p.wait_for_function('!busy')
   with p.expect_download(timeout=20000) as dl:p.click('#report-csv')
   csvrows={row[0]:row[1:] for row in csv.reader(io.StringIO(dl.value.path().read_bytes().decode('utf-8-sig')))};dl.value.delete();check('real report-only CSV excludes money','فروش قطعی پولی' not in csvrows and csvrows['نسخه هویت'][0]=='4');p.emulate_media(media='print');check('report-only print hides finance',p.locator('#finance-panel').is_hidden() and p.locator('#report-brand').is_visible());cxt.close();browser.close()
@@ -62,6 +62,10 @@ try:
  # Test revocation through the existing QR lifecycle is outside this new renderer acceptance; unchanged old tests remain authoritative.
  c,raw,h=a.req('/api/logout',{});a.csrf=json.loads(raw)['csrf'];check('logout denies visual material and report',c==200 and a.req('/api/ticket/retrieve',dict(event=event,reservation=old_res))[0]==401 and a.req('/api/report/summary',dict(event=event))[0]==401)
  complete=True
+except Exception as exc:
+ print("visual QA stopped: "+type(exc).__name__,flush=True)
+ raise
 finally:
  OUT.parent.mkdir(exist_ok=True);OUT.write_text(json.dumps({'scope':'actual local CA TLS Nginx PHP-FPM PostgreSQL and Chromium staff ticket and report visuals; no owner or public checkout, recovery or host deployment','checks':checks,'all_pass':complete and all(x['passed'] for x in checks)},indent=2));
- if not complete or not all(x['passed'] for x in checks):raise SystemExit(1)
+
+if not complete or not all(x['passed'] for x in checks):raise SystemExit(1)
