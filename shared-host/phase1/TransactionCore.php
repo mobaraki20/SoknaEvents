@@ -296,16 +296,63 @@ final class TransactionCore {
    $ev=$this->lockScope($actor,$epoch,$event,'tickets.distribute');
    $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
    if(!in_array($ev['status'],['scheduled','active'],true)||!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']>=(int)$r['quantity'])throw new RuntimeException('ticket unavailable');
+   return $this->ticketMaterial($ev,$actor,$event,$res,$crypto,$keyVersion,$mediaRoot,'ticket.material_requested');
+  });
+ }
+
+ /** Same historical material projection as staff distribution. Caller owns event/reservation locks. */
+ private function ticketMaterial(array $ev,string $actor,string $event,string $res,TicketCrypto|TicketKeyring $crypto,?string $keyVersion,?string $mediaRoot,string $action):array{
    $t=$this->row("SELECT t.*,b.display_name,b.product_name,b.org_id,b.revision,b.profile_json,b.organizer_logo_id FROM tickets t JOIN brand_profiles b ON b.id=t.brand_profile_id WHERE t.reservation_id=? AND t.event_id=? AND t.status='active' AND b.org_id=? FOR UPDATE",[$res,$event,$ev['org_id']]);
    if(!$t)throw new RuntimeException('ticket unavailable');
    if($crypto instanceof TicketKeyring){if($keyVersion!==null)throw new RuntimeException('invalid key configuration');$crypto=$crypto->forVersion($t['key_version']);}elseif($t['key_version']!==$keyVersion)throw new RuntimeException('ticket unavailable');
    $token=$crypto->decrypt($t['token_ciphertext'],$event,$res);if(!hash_equals($t['token_hash'],hash('sha256',$token)))throw new RuntimeException('ticket unavailable');
    $d=json_decode($t['display_snapshot_json'],true,32,JSON_THROW_ON_ERROR);
-   $this->audit($ev,$actor,'ticket.material_requested','ticket',$t['id'],self::uuid(),$this->moment());
+   $this->audit($ev,$actor,$action,'ticket',$t['id'],self::uuid(),$this->moment());
    $result=['event'=>$event,'reservation'=>$res,'token'=>$token,'display'=>['brand'=>$t['display_name'],'event_title'=>$d['event_title'],'venue'=>$d['venue'],'starts_at'=>$d['starts_at'],'first'=>$d['first_name'],'last'=>$d['last_name'],'quantity'=>$d['quantity']]];
    if($mediaRoot!==null)$result['visual']=(new VisualSnapshot(self::mediaRoot($mediaRoot)))->decode($this->visualDescriptor($t));return $result;
+ }
+ /** Require the original purchase proof as well as a verified mobile. No phone-only enumeration.
+  * Caller must be a trusted customer-session adapter. Return null for nonowners and unavailable tickets. */
+ public function retrievePublicTicket(string $phone,string $res,string $key,TicketKeyring $ring,?string $mediaRoot=null):?array{
+  if(!preg_match('/^\+989[0-9]{9}$/D',$phone)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
+  self::id($res);
+  return $this->atomic(function()use($phone,$res,$key,$ring,$mediaRoot){
+   $actor=self::PUBLIC_AUDIT_ACTOR;
+   $u=$this->row('SELECT * FROM users WHERE id=? FOR UPDATE',[$actor]);
+   if(!$u||$u['username']!==self::PUBLIC_AUDIT_NAME||(int)$u['enabled']!==0||(string)$u['auth_epoch']!=='1'||$this->row('SELECT 1 FROM user_roles WHERE user_id=? LIMIT 1',[$actor])||$this->row('SELECT 1 FROM event_access WHERE user_id=? LIMIT 1',[$actor]))throw new RuntimeException('public checkout unavailable');
+   $i=$this->row("SELECT response_safe_json FROM idempotency_records WHERE scope='public-hold' AND actor_key=? AND idem_key=? AND status='completed'",[$actor,$key]);
+   if(!$i)return null;$old=json_decode($i['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+   if(($old['reservation_id']??null)!==$res)return null;
+   $link=$this->row("SELECT event_id FROM reservations WHERE id=? AND source='web' AND created_by IS NULL",[$res]);if(!$link)return null;
+   $event=$link['event_id'];$ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$event]);
+   if(!$ev||$ev['org_id']!==$u['org_id']||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$this->moment())return null;
+   $r=$this->row("SELECT * FROM reservations WHERE id=? AND event_id=? AND source='web' AND created_by IS NULL FOR UPDATE",[$res,$event]);
+   if(!$r||!is_string($r['phone_snapshot'])||!hash_equals($r['phone_snapshot'],$phone)||$r['status']!=='confirmed'||(int)$r['admitted_count']>=(int)$r['quantity'])return null;
+   if(!$this->row("SELECT 1 FROM tickets WHERE reservation_id=? AND event_id=? AND status='active'",[$res,$event]))return null;
+   return $this->ticketMaterial($ev,$actor,$event,$res,$ring,null,$mediaRoot,'public.ticket.material_requested');
   });
  }
+ /** Privileged replacement, never a new sale. Keep immutable display/brand and ledger.
+  * No replacement after any admission; exact retry returns only safe IDs, never a token. */
+ public function reissueTicket(string $actor,string $epoch,array $b,TicketCrypto $crypto):array{
+  self::fields($b,['event','reservation','ticket_version','reason','key']);
+  $event=self::id($b['event']);$res=self::id($b['reservation']);$version=$b['ticket_version'];$reason=$b['reason'];$key=$b['key'];
+  if(!is_int($version)||$version<1||$version>=2147483647||!is_string($reason)||!self::privateNote($reason,250)||trim($reason)===''||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$version,$reason,$key,$crypto){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'tickets.distribute');
+   $moment=$this->moment();$old=$this->idem('ticket-reissue',$actor,$key,[$event,$res,$version,$reason],$moment);if($old!==null)return $old;
+   $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
+   if(!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']!==0||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$moment)throw new RuntimeException('reissue unavailable');
+   $t=$this->row("SELECT * FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);if(!$t)throw new RuntimeException('reissue unavailable');
+   if((int)$t['version']!==$version)throw new RuntimeException('stale ticket');
+   $m=$crypto->issue($event,$res);$tid=self::uuid();
+   if($this->q("UPDATE tickets SET status='revoked',revoked_at=? WHERE id=? AND status='active'",[$moment,$t['id']])->rowCount()!==1)throw new RuntimeException('reissue unavailable');
+   $this->q("INSERT INTO tickets(id,reservation_id,event_id,version,token_hash,token_ciphertext,key_version,brand_profile_id,display_snapshot_json,status,issued_at) VALUES(?,?,?,?,?,?,?,?,?,'active',?)",[$tid,$res,$event,$version+1,$m['hash'],$m['ciphertext'],$m['version'],$t['brand_profile_id'],$t['display_snapshot_json'],$moment]);
+   $this->audit($ev,$actor,'ticket.reissued','ticket',$tid,$key,$moment,['previous_ticket'=>$t['id'],'previous_version'=>$version,'version'=>$version+1,'reason'=>$reason]);
+   return $this->finish('ticket-reissue',$actor,$key,['reservation_id'=>$res,'ticket_id'=>$tid,'ticket_version'=>$version+1,'status'=>'reissued']);
+  });
+ }
+
  private static function tokenHash(string $token):string{
   if(!preg_match('/^[0-9a-f]{64}$/D',$token))throw new RuntimeException('invalid ticket');return hash('sha256',$token);
  }

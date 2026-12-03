@@ -65,4 +65,34 @@ $barrier=sys_get_temp_dir().'/qa-public-race-'.bin2hex(random_bytes(12));$worker
 foreach(['staff','public'] as $kind){$proc=proc_open([PHP_BINARY,__FILE__,'race',$barrier,$kind],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);if(!is_resource($proc))throw new RuntimeException('worker');fclose($pipes[0]);$workers[]=[$proc,$pipes];}
 touch($barrier);$out=[];try{foreach($workers as [$proc,$pipes]){$out[]=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);if(proc_close($proc)!==0)throw new RuntimeException($err);}}finally{unlink($barrier);}
 sort($out);check('staff and public competing for last seat share capacity lock',$out===['capacity','held']&&q($p,'SELECT COUNT(*) FROM reservations WHERE event_id=?',[id(906)])->fetchColumn()==1);
-echo "PUBLIC_HOLD_DB_QA_PASS; NO PAYMENT OR PUBLIC ROUTE ENABLED\n";
+
+$ring=new \SoknaEvents\TicketKeyring([['version'=>'qa-owner','key'=>base64_encode(random_bytes(32))]],'qa-owner');
+foreach(['reservations.confirm','payments.manual','tickets.distribute','events.manage','admission.confirm:event'] as $perm)q($p,'INSERT INTO role_permissions VALUES(?,?)',[id(902),$perm]);
+$rid=$r['reservation_id'];$event=id(903);
+check('held reservation cannot expose owner ticket',$g->retrievePublicTicket($phone,$rid,$b['key'],$ring)===null);
+$g->confirmManual(id(901),'1',['event'=>$event,'reservation'=>$rid,'amount_irr'=>'250000','method'=>'cash','reference'=>null,'key'=>bin2hex(random_bytes(16))],$ring->activeCrypto());
+$owner=$g->retrievePublicTicket($phone,$rid,$b['key'],$ring);
+check('same historic ticket for customer and authorized staff',is_array($owner)&&$owner===$g->retrieveTicket(id(901),'1',$event,$rid,$ring));
+check('owner material requires original key and phone',$g->retrievePublicTicket('+989120000001',$rid,$b['key'],$ring)===null&&$g->retrievePublicTicket($phone,$rid,bin2hex(random_bytes(16)),$ring)===null);
+$ledger=q($p,'SELECT * FROM payment_entries WHERE reservation_id=?',[$rid])->fetchAll(PDO::FETCH_ASSOC);
+$body=['event'=>$event,'reservation'=>$rid,'ticket_version'=>1,'reason'=>'Synthetic lost ticket','key'=>bin2hex(random_bytes(16))];
+reject(fn()=>$g->reissueTicket(id(3),'1',$body,$ring->activeCrypto()),'forbidden','outside event staff cannot replace ticket');
+q($p,"DELETE FROM role_permissions WHERE role_id=? AND permission='tickets.distribute'",[id(902)]);
+reject(fn()=>$g->reissueTicket(id(901),'1',$body,$ring->activeCrypto()),'forbidden','event management alone cannot replace ticket');
+q($p,"INSERT INTO role_permissions VALUES(?,'tickets.distribute')",[id(902)]);
+$new=$g->reissueTicket(id(901),'1',$body,$ring->activeCrypto());
+check('replacement safe response and exact replay',$new['ticket_version']===2&&!isset($new['token'])&&$g->reissueTicket(id(901),'1',$body,$ring->activeCrypto())==$new);
+reject(fn()=>$g->reissueTicket(id(901),'1',array_replace($body,['reason'=>'Changed']),$ring->activeCrypto()),'idempotency mismatch','changed replacement replay rejected');
+$next=$g->retrievePublicTicket($phone,$rid,$b['key'],$ring);
+check('new QR only; historic display unchanged',$next['token']!==$owner['token']&&$next['display']===$owner['display']);
+check('one active and one revoked ticket with unchanged financial history',q($p,"SELECT COUNT(*) FROM tickets WHERE reservation_id=? AND status='active'",[$rid])->fetchColumn()==1&&q($p,"SELECT COUNT(*) FROM tickets WHERE reservation_id=? AND status='revoked'",[$rid])->fetchColumn()==1&&q($p,'SELECT * FROM payment_entries WHERE reservation_id=?',[$rid])->fetchAll(PDO::FETCH_ASSOC)===$ledger);
+check('old QR invalid immediately',$g->previewQr(id(901),'1',$event,$owner['token'])['status']==='invalid');
+reject(fn()=>$g->reissueTicket(id(901),'1',array_replace($body,['key'=>bin2hex(random_bytes(16))]),$ring->activeCrypto()),'stale ticket','stale expected ticket version rejected');
+q($p,"UPDATE events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,admission_to=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR WHERE id=?",[$event]);
+$g->admitQr(id(901),'1',$event,$next['token'],1,bin2hex(random_bytes(16)));
+reject(fn()=>$g->reissueTicket(id(901),'1',array_replace($body,['ticket_version'=>2,'key'=>bin2hex(random_bytes(16))]),$ring->activeCrypto()),'reissue unavailable','partial admission forbids replacement');
+check('partial admission retains same owner token',$g->retrievePublicTicket($phone,$rid,$b['key'],$ring)['token']===$next['token']);
+$g->admitQr(id(901),'1',$event,$next['token'],2,bin2hex(random_bytes(16)));
+check('fully admitted ticket unavailable to owner',$g->retrievePublicTicket($phone,$rid,$b['key'],$ring)===null);
+echo "PUBLIC_TICKET_DB_QA_PASS; NO PAYMENT OR PRODUCT ROUTE ENABLED\n";
+

@@ -5,7 +5,7 @@ use SoknaEvents\TicketKeyring;use RuntimeException;use Throwable;use PDOExceptio
 require_once __DIR__.'/TransactionCore.php';
 /** Candidate API boundary. Only the isolated QA front controller may instantiate this version. */
 final class PortableWeb {
- public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret,private ?\Closure $backup=null,private ?\Closure $backupStatus=null,private ?\Closure $offsite=null){
+ public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret,private ?\Closure $backup=null,private ?\Closure $backupStatus=null,private ?\Closure $offsite=null,private bool $reissueEnabled=false){
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?$~D',$origin)||!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix))throw new RuntimeException('invalid route configuration');
   foreach([$sessionDir,$mediaDir] as $path)if(realpath($path)!==$path||!is_dir($path)||(fileperms($path)&0077)!==0||!is_writable($path))throw new RuntimeException('private storage unavailable');
  }
@@ -90,6 +90,7 @@ final class PortableWeb {
     '/api/guest-hold','/api/discount-hold','/api/code-hold'=>$this->hold($a,$e,$path,$b),
     '/api/confirm'=>$c->confirmManual($a,$e,$b,$this->ring->activeCrypto()),
     '/api/expire'=>$this->checked($b,['event','limit'],fn()=>['expired'=>$c->expireHolds($a,$e,$b['event'],$b['limit'])]),
+    '/api/ticket/reissue'=>$this->reissueEnabled?$c->reissueTicket($a,$e,$b,$this->ring->activeCrypto()):null,
     '/api/ticket/retrieve'=>$this->checked($b,['event','reservation'],fn()=>$c->retrieveTicket($a,$e,$b['event'],$b['reservation'],$this->ring,null,$this->mediaDir)),
     '/api/qr/preview'=>$this->checked($b,['event','token'],fn()=>$c->previewQr($a,$e,$b['event'],$b['token'])),
     '/api/qr/admit'=>$this->checked($b,['event','token','quantity','key'],fn()=>$c->admitQr($a,$e,$b['event'],$b['token'],$b['quantity'],$b['key'])),
@@ -107,7 +108,7 @@ final class PortableWeb {
    if($r===null)$this->json(404,['error'=>'not_found']);$this->json(200,$r);
   }catch(PDOException $x){$this->json(503,['error'=>'unavailable']);}
   catch(\TypeError|\ValueError){$this->json(400,['error'=>'operation_rejected']);}
-  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance'],true)=>409,default=>400};$this->json($code,['error'=>'operation_rejected']);}
+  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable'],true)=>409,default=>400};$this->json($code,['error'=>'operation_rejected']);}
   catch(Throwable){$this->json(503,['error'=>'unavailable']);}
  }
  private function checked(array $b,array $keys,callable $fn):array{self::fields($b,$keys);return $fn();}
