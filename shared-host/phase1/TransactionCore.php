@@ -402,4 +402,145 @@ final class TransactionCore {
    return ['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>$moment,'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance];
   });
  }
+
+ /** All account writers serialize on the organization row, then lock actor and target.
+  * Ordinary event writers only lock actor -> event and never acquire the IAM mutex.
+  * Role definitions are fixed, not editable through this interface. */
+ private function iamActor(string $actor,string $epoch):array{
+  self::id($actor);
+  $u=$this->row('SELECT * FROM users WHERE id=? FOR UPDATE',[$actor]);
+  if(!$u||(int)$u['enabled']!==1||(string)$u['auth_epoch']!==$epoch)throw new RuntimeException('unauthorized');
+  if(!$this->row("SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=? AND rp.permission='iam.manage' LIMIT 1",[$actor]))throw new RuntimeException('forbidden');
+  return $u;
+ }
+ private function rolePermissions(string $role):array{
+  return $this->q('SELECT permission FROM role_permissions WHERE role_id=? ORDER BY permission',[$role])->fetchAll(PDO::FETCH_COLUMN);
+ }
+ private function delegable(string $actor,string $role):bool{
+  $r=$this->row('SELECT name FROM roles WHERE id=?',[$role]);if(!$r)return false;
+  $expected=match($r['name']){
+   'stage-admission'=>['admission.confirm:event'],
+   'stage-report-reader'=>['reports.read'],
+   'stage-registration'=>['payments.manual','reservations.confirm','reservations.write','tickets.distribute'],
+   default=>null};
+  if($expected===null||$this->rolePermissions($role)!==$expected)return false;
+  $permissions=$this->q('SELECT DISTINCT p.permission FROM user_roles ur JOIN role_permissions p ON p.role_id=ur.role_id WHERE ur.user_id=?',[$actor])->fetchAll(PDO::FETCH_COLUMN);
+  return !array_diff($expected,$permissions);
+ }
+ private function accountScopes(string $user):array{
+  return $this->q('SELECT event_id FROM event_access WHERE user_id=? ORDER BY event_id',[$user])->fetchAll(PDO::FETCH_COLUMN);
+ }
+ private function accountRoles(string $user):array{
+  return $this->q('SELECT r.id,r.name FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? ORDER BY r.name,r.id',[$user])->fetchAll(PDO::FETCH_ASSOC);
+ }
+ private function manageable(array $actor,array $target):bool{
+  if($actor['id']===$target['id']||$actor['org_id']!==$target['org_id'])return false;
+  $roles=$this->accountRoles($target['id']);
+  return count($roles)===1&&$this->delegable($actor['id'],$roles[0]['id'])&&!array_diff($this->accountScopes($target['id']),$this->accountScopes($actor['id']));
+ }
+ private function lockIamOrg(string $actor):void{
+  self::id($actor);
+  $u=$this->row('SELECT org_id FROM users WHERE id=?',[$actor]);
+  if(!$u)throw new RuntimeException('unauthorized');
+  if(!$this->row('SELECT id FROM organizations WHERE id=? FOR UPDATE',[$u['org_id']]))throw new RuntimeException('unauthorized');
+ }
+ public function staffDirectory(string $actor,string $epoch):array{
+  return $this->atomic(function()use($actor,$epoch){
+   $this->lockIamOrg($actor);$a=$this->iamActor($actor,$epoch);
+   $users=$this->q('SELECT id,org_id,username,enabled,auth_epoch FROM users WHERE org_id=? ORDER BY username,id LIMIT 501',[$a['org_id']])->fetchAll(PDO::FETCH_ASSOC);
+   $events=$this->q('SELECT e.id,e.title FROM event_access ea JOIN events e ON e.id=ea.event_id WHERE ea.user_id=? AND e.org_id=? ORDER BY e.starts_at,e.id LIMIT 201',[$actor,$a['org_id']])->fetchAll(PDO::FETCH_ASSOC);
+   if(count($users)>500||count($events)>200)throw new RuntimeException('directory limit');
+   $out=[];foreach($users as $u){
+    $roles=$this->accountRoles($u['id']);$scopes=$this->accountScopes($u['id']);$m=$this->manageable($a,$u);
+    $out[]=['id'=>$u['id'],'username'=>$u['username'],'enabled'=>(int)$u['enabled']===1,'roles'=>array_column($roles,'name'),'scope_count'=>count($scopes),'manageable'=>$m&&(int)$u['enabled']===1,'lifecycle_manageable'=>$m,'epoch'=>(string)$u['auth_epoch'],'event_ids'=>$m?$scopes:[]];
+   }
+   $roles=[];foreach($this->q("SELECT id,name FROM roles WHERE name IN('stage-admission','stage-report-reader','stage-registration') ORDER BY name")->fetchAll(PDO::FETCH_ASSOC) as $r)if($this->delegable($actor,$r['id']))$roles[]=$r+['permissions'=>$this->rolePermissions($r['id'])];
+   return ['users'=>$out,'roles'=>$roles,'events'=>$events];
+  });
+ }
+ /** Reauth attempt commits before verification; failed password never restores the slot.
+  * Return the verified hash only to a private second transaction, which rechecks it. */
+ private function managerReauth(string $actor,string $epoch,string $username,string $password,?string $target):string{
+  if($username===''||strlen($username)>128||$password===''||strlen($password)>1024)throw new RuntimeException('invalid reauthentication');
+  $hash=$this->atomic(function()use($actor,$epoch,$username,$target){
+   $this->lockIamOrg($actor);$a=$this->iamActor($actor,$epoch);
+   if(!hash_equals($a['username'],$username))throw new RuntimeException('invalid reauthentication');
+   if($target!==null){$t=$this->row('SELECT * FROM users WHERE id=? FOR UPDATE',[$target]);if(!$t||!$this->manageable($a,$t))throw new RuntimeException('forbidden');}
+   $now=$this->moment();$cut=(new DateTimeImmutable($now,new DateTimeZone('UTC')))->modify('-5 minutes')->format('Y-m-d H:i:s.u');
+   $w=$this->row('SELECT * FROM iam_reauth_window WHERE actor=? FOR UPDATE',[$actor]);
+   if(!$w)$this->q('INSERT INTO iam_reauth_window(actor,opened_at,attempts) VALUES(?,?,1)',[$actor,$now]);
+   elseif($w['opened_at']<=$cut)$this->q('UPDATE iam_reauth_window SET opened_at=?,attempts=1 WHERE actor=?',[$now,$actor]);
+   elseif((int)$w['attempts']>=5)throw new RuntimeException('reauthentication rate limited');
+   else $this->q('UPDATE iam_reauth_window SET attempts=attempts+1 WHERE actor=?',[$actor]);
+   return $a['password_hash'];
+  });
+  if(password_get_info($hash)['algoName']!=='argon2id'||!password_verify($password,$hash))throw new RuntimeException('invalid reauthentication');
+  return $hash;
+ }
+ private function verifiedManager(string $actor,string $epoch,string $hash):array{
+  $this->lockIamOrg($actor);$a=$this->iamActor($actor,$epoch);
+  if(!hash_equals($a['password_hash'],$hash))throw new RuntimeException('invalid reauthentication');return $a;
+ }
+ private static function staffPassword(string $password):string{
+  if(strlen($password)<16||strlen($password)>256||!preg_match('//u',$password)||str_contains($password,"\0"))throw new RuntimeException('invalid password');
+  return password_hash($password,PASSWORD_ARGON2ID);
+ }
+ private function staffAssignment(array $a,string $role,array $events):array{
+  self::id($role);
+  if(!array_is_list($events)||count($events)<1||count($events)>100)throw new RuntimeException('invalid events');
+  foreach($events as $e)self::id($e);
+  if(count(array_unique($events))!==count($events))throw new RuntimeException('duplicate event');
+  if(!$this->delegable($a['id'],$role)||array_diff($events,$this->accountScopes($a['id'])))throw new RuntimeException('forbidden');
+  sort($events,SORT_STRING);return $events;
+ }
+ public function createStaff(string $actor,string $epoch,string $managerName,string $managerPassword,string $username,string $password,string $role,array $events):array{
+  if(!preg_match('/^[a-z][a-z0-9._-]{2,63}$/D',$username))throw new RuntimeException('invalid staff fields');
+  $verified=$this->managerReauth($actor,$epoch,$managerName,$managerPassword,null);$hash=self::staffPassword($password);
+  return $this->atomic(function()use($actor,$epoch,$verified,$username,$hash,$role,$events){
+   $a=$this->verifiedManager($actor,$epoch,$verified);$events=$this->staffAssignment($a,$role,$events);
+   if((int)$this->q('SELECT COUNT(*) FROM users WHERE org_id=?',[$a['org_id']])->fetchColumn()>=500)throw new RuntimeException('directory limit');
+   if($this->row('SELECT id FROM users WHERE username=?',[$username]))throw new RuntimeException('username already exists');
+   $id=self::uuid();$moment=$this->moment();
+   $this->q('INSERT INTO users(id,org_id,username,password_hash,enabled,auth_epoch,created_at) VALUES(?,?,?,?,1,1,?)',[$id,$a['org_id'],$username,$hash,$moment]);
+   $this->q('INSERT INTO user_roles VALUES(?,?)',[$id,$role]);foreach($events as $e)$this->q('INSERT INTO event_access VALUES(?,?)',[$id,$e]);
+   $this->audit(['org_id'=>$a['org_id']],$actor,'iam.staff_created','user',$id,self::uuid(),$moment,['role'=>$role,'events'=>$events,'enabled'=>true,'epoch'=>'1']);
+   return ['id'=>$id,'enabled'=>true];
+  });
+ }
+ public function changeStaff(string $actor,string $epoch,string $managerName,string $managerPassword,string $target,string $expected,string $op,?string $password=null,?string $role=null,?array $events=null):array{
+  self::id($target);
+  if($actor===$target)throw new RuntimeException('self change forbidden');
+  if(!preg_match('/^[1-9][0-9]{0,18}$/D',$expected)||(strlen($expected)===19&&strcmp($expected,'9223372036854775807')>=0)||!in_array($op,['password','role','disable','reenable'],true))throw new RuntimeException('invalid change');
+  if($op==='role' ? ($password!==null||$role===null||$events===null) : ($role!==null||$events!==null||($op==='disable'?$password!==null:$password===null)))throw new RuntimeException('invalid change');
+  $verified=$this->managerReauth($actor,$epoch,$managerName,$managerPassword,$target);
+  $hash=$password===null?null:self::staffPassword($password);
+  return $this->atomic(function()use($actor,$epoch,$verified,$target,$expected,$op,$hash,$password,$role,$events){
+   $a=$this->verifiedManager($actor,$epoch,$verified);$t=$this->row('SELECT * FROM users WHERE id=? FOR UPDATE',[$target]);
+   if(!$t||!$this->manageable($a,$t))throw new RuntimeException('forbidden');
+   if((string)$t['auth_epoch']!==$expected)throw new RuntimeException('stale account');
+   $enabled=(int)$t['enabled']===1;
+   if(($op==='reenable'&&$enabled)||($op!=='reenable'&&!$enabled))throw new RuntimeException('invalid change');
+   $oldRole=$this->accountRoles($target)[0]['id'];$oldEvents=$this->accountScopes($target);
+   $newRole=$oldRole;$newEvents=$oldEvents;$newEnabled=$op!=='disable';
+   if($op==='role'){
+    $newRole=$role;$newEvents=$this->staffAssignment($a,$role,$events);
+    if($oldRole===$newRole&&$oldEvents===$newEvents)return ['id'=>$target,'enabled'=>true,'epoch'=>$expected,'changed'=>false];
+    $this->q('DELETE FROM user_roles WHERE user_id=?',[$target]);$this->q('INSERT INTO user_roles VALUES(?,?)',[$target,$newRole]);
+    $this->q('DELETE FROM event_access WHERE user_id=?',[$target]);foreach($newEvents as $e)$this->q('INSERT INTO event_access VALUES(?,?)',[$target,$e]);
+   }
+   if($hash!==null&&$password!==null&&password_verify($password,$t['password_hash']))throw new RuntimeException('invalid change');
+   $this->q('UPDATE users SET enabled=?,password_hash=?,auth_epoch=auth_epoch+1 WHERE id=?',[$newEnabled?1:0,$hash??$t['password_hash'],$target]);
+   $next=(string)((int)$expected+1);$moment=$this->moment();
+   $this->auditAdjustment(['org_id'=>$a['org_id']],$actor,'iam.staff_'.$op,'user',$target,self::uuid(),$moment,'staff lifecycle',['enabled'=>$enabled,'role'=>$oldRole,'events'=>$oldEvents,'epoch'=>$expected],['enabled'=>$newEnabled,'role'=>$newRole,'events'=>$newEvents,'epoch'=>$next]);
+   return ['id'=>$target,'enabled'=>$newEnabled,'epoch'=>$next,'changed'=>true];
+  });
+ }
+ /** Session creation uses the same hash+epoch lookup, then checks current epoch.
+  * HTTP must separately enforce rate limits, secure cookie rotation, Origin and CSRF. */
+ public function loginStaff(string $username,string $password,string $dummyHash,int $now):array{
+  if($username===''||strlen($username)>128||$password===''||strlen($password)>1024||password_get_info($dummyHash)['algoName']!=='argon2id')throw new RuntimeException('invalid credentials');
+  $u=$this->lookup($username);$hash=$u['hash']??$dummyHash;$ok=password_verify($password,$hash);
+  if(!$u||!$ok||password_get_info($hash)['algoName']!=='argon2id'||!$this->valid($u['actor'],$u['epoch']))throw new RuntimeException('invalid credentials');
+  return ['actor'=>$u['actor'],'epoch'=>$u['epoch'],'csrf'=>bin2hex(random_bytes(32)),'expires'=>$now+3600];
+ }
 }

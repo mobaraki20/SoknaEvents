@@ -34,7 +34,7 @@ if(($argv[1]??'')==='adjust-race-worker'){
 $p=db();$g=new TransactionCore($p);
 check('dedicated empty schema and ordinary non-root account',(string)$p->query('SELECT DATABASE()')->fetchColumn()==='sokna_shared_qa'&&str_starts_with((string)$p->query('SELECT CURRENT_USER()')->fetchColumn(),'events_qa@')&&(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")->fetchColumn()===0);
 $sql=preg_replace('/^--.*$/m','',file_get_contents(__DIR__.'/schema.sql'));foreach(explode(';',$sql) as $statement){$statement=trim($statement);if($statement!=='')$p->exec($statement);}
-check('all 19 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===19);
+check('all 20 core tables are InnoDB',(int)$p->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND ENGINE='InnoDB'")->fetchColumn()===20);
 $p->exec("INSERT INTO organizations VALUES('installation','QA','Asia/Tehran')");
 $hash=password_hash('disposable-test-only',PASSWORD_ARGON2ID);
 foreach([1,2,3] as $i)execq($p,"INSERT INTO users VALUES(?,'installation',?,?,1,1,UTC_TIMESTAMP(6))",[id($i),'qa-'.$i,$hash]);
@@ -295,3 +295,52 @@ $r=raceAdjust([['actor'=>1,'op'=>'adjust','body'=>adj($rid,3,'refund',key32(204)
 $i=$g->reservationAdjustment(id(1),'1',id(19),$rid);
 check('two concurrent refunds cannot exceed original receipt',count(array_filter($r,fn($x)=>$x['ok']))===1&&$i['finance']['refunded_irr']==='70000'&&$i['finance']['remaining_irr']==='30000'&&countFor($p,'payment_entries',$rid)===2);
 echo "SHARED_HOST_ADJUSTMENT_CONCURRENCY_PASS; NOT INSTALLABLE\n";
+
+execq($p,"INSERT INTO role_permissions VALUES(?,'iam.manage')",[id(4)]);
+foreach([[51,'stage-admission',['admission.confirm:event']],[52,'stage-report-reader',['reports.read']],[53,'stage-registration',['payments.manual','reservations.confirm','reservations.write','tickets.distribute']]] as [$r,$name,$permissions]){
+ execq($p,'INSERT INTO roles VALUES(?,?)',[id($r),$name]);foreach($permissions as $perm)execq($p,'INSERT INTO role_permissions VALUES(?,?)',[id($r),$perm]);
+}
+$mgr='disposable-test-only';$staffPw=bin2hex(random_bytes(18));$newPw=bin2hex(random_bytes(18));$reenablePw=bin2hex(random_bytes(18));$dummy=password_hash(bin2hex(random_bytes(24)),PASSWORD_ARGON2ID);
+$dir=$g->staffDirectory(id(1),'1');
+check('IAM directory bounded and excludes credentials',count($dir['roles'])===3&&!str_contains(json_encode($dir),$hash)&&!str_contains(json_encode($dir),'password_hash'));
+reject(fn()=>$g->staffDirectory(id(42),'1'),'forbidden');check('nonmanager directory denied',true);
+$created=$g->createStaff(id(1),'1','qa-1',$mgr,'qa-lifecycle',$staffPw,id(51),[id(19)]);
+$staff=$created['id'];
+$readUser=function()use($g,$staff){return array_values(array_filter($g->staffDirectory(id(1),'1')['users'],fn($u)=>$u['id']===$staff))[0];};
+$u=$readUser();
+check('created worker has exact role and event scope',$u['roles']===['stage-admission']&&$u['event_ids']===[id(19)]&&$u['lifecycle_manageable']&&$u['epoch']==='1');
+$a=$g->loginStaff('qa-lifecycle',$staffPw,$dummy,time());$b=$g->loginStaff('qa-lifecycle',$staffPw,$dummy,time());
+check('two independent sessions share only current epoch',$a['epoch']==='1'&&$b['epoch']==='1'&&$a['csrf']!==$b['csrf']);
+reject(fn()=>$g->staffDirectory($staff,$a['epoch']),'forbidden');check('worker cannot manage accounts',true);
+reject(fn()=>$g->previewQr($staff,$a['epoch'],id(18),str_repeat('a',64)),'forbidden');check('worker cannot use outside event',true);
+check('admission worker can preview in assigned event',$g->previewQr($staff,$a['epoch'],id(19),str_repeat('a',64))===['status'=>'invalid']);
+reject(fn()=>$g->changeStaff($staff,'1','qa-lifecycle',$staffPw,$staff,'1','password',$newPw),'self change forbidden');check('self password change blocked through IAM',true);
+$u2=$g->changeStaff(id(1),'1','qa-1',$mgr,$staff,'1','password',$newPw);
+check('password rotation increments epoch and invalidates both sessions',$u2['epoch']==='2'&&!$g->valid($a['actor'],$a['epoch'])&&!$g->valid($b['actor'],$b['epoch']));
+reject(fn()=>$g->loginStaff('qa-lifecycle',$staffPw,$dummy,time()),'invalid credentials');check('old password refused',true);
+$c=$g->loginStaff('qa-lifecycle',$newPw,$dummy,time());
+$u3=$g->changeStaff(id(1),'1','qa-1',$mgr,$staff,'2','role',null,id(52),[id(18)]);
+check('role and scope change invalidates old epoch',$u3['epoch']==='3'&&!$g->valid($staff,$c['epoch'])&&$readUser()['event_ids']===[id(18)]);
+$d=$g->loginStaff('qa-lifecycle',$newPw,$dummy,time());
+check('new report role sees assigned event without finance',$g->eventReport($staff,$d['epoch'],id(18))['finance']===null);
+reject(fn()=>$g->eventReport($staff,$d['epoch'],id(19)),'forbidden');check('previous event scope removed',true);
+$u4=$g->changeStaff(id(1),'1','qa-1',$mgr,$staff,'3','disable');
+check('disable blocks login and prior session',$u4['enabled']===false&&$u4['epoch']==='4'&&!$g->valid($staff,$d['epoch']));
+reject(fn()=>$g->loginStaff('qa-lifecycle',$newPw,$dummy,time()),'invalid credentials');check('disabled credentials rejected',true);
+$u5=$g->changeStaff(id(1),'1','qa-1',$mgr,$staff,'4','reenable',$reenablePw);
+check('reenable requires new password and never revives older sessions',$u5['epoch']==='5'&&$u5['enabled']===true&&!$g->valid($staff,'1')&&!$g->valid($staff,'2')&&!$g->valid($staff,'3')&&!$g->valid($staff,'4'));
+$g->loginStaff('qa-lifecycle',$reenablePw,$dummy,time());
+reject(fn()=>$g->changeStaff(id(1),'1','qa-1',$mgr,$staff,'5','role',null,id(52),[id(18)]),'reauthentication rate limited');check('five successful writes share one reauth budget',true);
+execq($p,'UPDATE iam_reauth_window SET opened_at=UTC_TIMESTAMP(6)-INTERVAL 6 MINUTE WHERE actor=?',[id(1)]);
+reject(fn()=>$g->changeStaff(id(1),'1','qa-1','wrong-password',$staff,'5','disable'),'invalid reauthentication');
+check('failed password consumes independent committed slot',(int)$p->query("SELECT attempts FROM iam_reauth_window WHERE actor='".id(1)."'")->fetchColumn()===1);
+reject(fn()=>$g->changeStaff(id(1),'1','qa-1',$mgr,$staff,'4','disable'),'stale account');check('stale account mutation denied',true);
+reject(fn()=>$g->changeStaff(id(1),'1','qa-1',$mgr,$staff,'5','role',null,id(4),[id(18)]),'forbidden');check('manager role cannot be delegated',true);
+reject(fn()=>$g->changeStaff(id(1),'1','qa-1',$mgr,$staff,'5','role',null,id(52),[id(12)]),'forbidden');check('scope cannot expand beyond manager',true);
+$noop=$g->changeStaff(id(1),'1','qa-1',$mgr,$staff,'5','role',null,id(52),[id(18)]);
+check('unchanged role and scope preserves epoch',$noop['changed']===false&&$noop['epoch']==='5');
+$manager=array_values(array_filter($g->staffDirectory(id(1),'1')['users'],fn($u)=>$u['id']===id(1)))[0];
+check('manager protected from lifecycle edits',!$manager['lifecycle_manageable']&&$manager['event_ids']===[]);
+$aud=$p->query("SELECT safe_before_json,safe_after_json FROM audit_events WHERE entity_type='user'")->fetchAll(PDO::FETCH_ASSOC);
+check('IAM audit contains metadata but no hashes or credentials',count($aud)===5&&!str_contains(json_encode($aud),'argon2')&&!str_contains(json_encode($aud),$staffPw)&&!str_contains(json_encode($aud),$newPw)&&!str_contains(json_encode($aud),$reenablePw));
+echo "SHARED_HOST_STAFF_LIFECYCLE_PASS; NOT INSTALLABLE\n";

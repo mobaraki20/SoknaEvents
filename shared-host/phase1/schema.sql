@@ -190,3 +190,9 @@ CREATE TABLE refunds (
  FOREIGN KEY(receipt_entry_id) REFERENCES payment_entries(id),
  FOREIGN KEY(refund_entry_id) REFERENCES payment_entries(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE iam_reauth_window (
+ actor CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ opened_at DATETIME(6) NOT NULL, attempts INT NOT NULL CHECK(attempts BETWEEN 1 AND 5),
+ FOREIGN KEY(actor) REFERENCES users(id)
+) ENGINE=InnoDB;
