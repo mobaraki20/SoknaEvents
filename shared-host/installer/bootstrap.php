@@ -29,7 +29,13 @@ function sokna_has_control(string $root):bool{
  foreach(['control','release-state.json','baseline-components.json','release-trust.pub','releases','engine','rescue'] as $name){$p=$root.'/'.$name;if(file_exists($p)||is_link($p))return true;}
  return false;
 }
+function sokna_fixed(string $root,string $name):string{
+ if(!in_array($name,['Slots.php','Dispatch.php','FixedGate.php','EmergencyExport.php'],true))throw new RuntimeException('control unavailable');
+ $dir=$root.'/control';$p=$dir.'/'.$name;clearstatcache(true);
+ if(!is_dir($dir)||is_link($dir)||realpath($dir)!==$dir||!is_file($p)||is_link($p)||realpath($p)!==$p)throw new RuntimeException('control unavailable');
+ return $p;
+}
 function sokna_core(string $root):string{
  if(!sokna_has_control($root))return $root.'/core'; // legacy QA package without updater
- require_once $root.'/control/Slots.php';return (new \SoknaEvents\Update\Slots($root))->activeCore();
+ require_once sokna_fixed($root,'Slots.php');return (new \SoknaEvents\Update\Slots($root))->activeCore();
 }

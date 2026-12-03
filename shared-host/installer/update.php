@@ -6,7 +6,7 @@ $error='';$result=null;$available=false;
 try{
  [$origin,$prefix]=sokna_route();$root=sokna_root();
  if(!is_file($root.'/control/FixedGate.php')||!is_file($root.'/config.json'))throw new RuntimeException('control unavailable');
- require_once $root.'/control/Dispatch.php';$c=new \SoknaEvents\Update\FixedGate($root);$available=true;
+ require_once sokna_fixed($root,'Dispatch.php');$c=new \SoknaEvents\Update\FixedGate($root);$available=true;
  if($_SERVER['REQUEST_METHOD']==='POST'){
   if(($_SERVER['HTTP_ORIGIN']??'')!==$origin||(int)($_SERVER['CONTENT_LENGTH']??0)>34603008+65536)throw new RuntimeException('request');
   if(count($_POST)!==2||!is_string($_POST['action']??null)||!is_string($_POST['recovery_key']??null))throw new RuntimeException('request');

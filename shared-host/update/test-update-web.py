@@ -59,6 +59,8 @@ with sync_playwright() as p:
  control("stage",file=pkg,status=400)
  check("replayed signed ZIP rejected after rollback",True)
  subprocess.run(["sudo","-u","www-data","mv",root+"/control",root+"/control-qa-held"],check=True)
- try:check("missing fixed control fails closed rather than loading baseline",ctx.request.get(origin+"/api/session").status==503)
+ try:
+  missing=ctx.request.get(origin+"/api/session");assert missing.status==503,(missing.status,missing.text()[:100])
+  check("missing fixed control fails closed rather than loading baseline",True)
  finally:subprocess.run(["sudo","-u","www-data","mv",root+"/control-qa-held",root+"/control"],check=True)
  browser.close()

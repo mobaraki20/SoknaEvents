@@ -4,7 +4,7 @@ require __DIR__.'/bootstrap.php';
 header('Cache-Control: no-store, private');header('Referrer-Policy: same-origin');header('X-Content-Type-Options: nosniff');header('X-Robots-Tag: noindex, nofollow');header('Content-Type: text/html; charset=utf-8');header("Content-Security-Policy: default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
 $error='';
 try{
- [$origin,$prefix]=sokna_route();$root=sokna_root();require_once $root.'/control/FixedGate.php';require_once $root.'/control/EmergencyExport.php';
+ [$origin,$prefix]=sokna_route();$root=sokna_root();require_once sokna_fixed($root,'FixedGate.php');require_once sokna_fixed($root,'EmergencyExport.php');
  if($_SERVER['REQUEST_METHOD']==='POST'){
   if(($_SERVER['HTTP_ORIGIN']??'')!==$origin||(int)($_SERVER['CONTENT_LENGTH']??0)>8192||count($_POST)!==2||!is_string($_POST['recovery_key']??null)||!is_string($_POST['backup_password']??null))throw new RuntimeException('request');
   (new \SoknaEvents\Update\FixedGate($root))->authorize($_POST['recovery_key'],$origin,$prefix);
