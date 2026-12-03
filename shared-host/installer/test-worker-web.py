@@ -1,4 +1,4 @@
-import json,os
+import json,os,hashlib
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 cfg=json.loads(Path(os.environ["INSTALL_QA_CONFIG"]).read_text())[""]["form"]
@@ -23,4 +23,27 @@ with sync_playwright() as p:
  archive=Path(os.environ["RUNNER_TEMP"])/"automatic-export.skb";downloaded.value.save_as(archive)
  assert archive.read_bytes()[:11]==b"SOKNA-SKB1\n"
  print("PASS manager downloads automatic snapshot rewrapped with independent password",flush=True)
+ def post(path,body,token=csrf,context=ctx):
+  return context.request.post(origin+"/api/maintenance/"+path,headers={"Origin":origin,"X-CSRF-Token":token,"Content-Type":"application/json"},data=body)
+ sha=hashlib.sha256(archive.read_bytes()).hexdigest()
+ h=post("status",{}).json()
+ assert h["offsite_due"] and h["offsite_confirmation"] is None and h["last_portable"]["sha256"]==sha
+ print("PASS generated portable receipt matches downloaded bytes but is not offsite proof",flush=True)
+ fields={"username":cfg["admin_user"],"password":cfg["admin_password"],"sha256":sha,"confirmed":True}
+ assert post("offsite",fields|{"confirmed":False}).status==400
+ assert post("offsite",fields,token="bad").status==403
+ assert post("offsite",fields|{"sha256":"0"*64}).status==409
+ assert post("offsite",fields|{"password":"wrong password"}).status==403
+ assert post("status",{}).json()["offsite_confirmation"] is None
+ print("PASS offsite confirmation requires explicit consent, CSRF, matching receipt and manager reauthentication",flush=True)
+ # Use the actual Persian management form.
+ page.locator("#refresh-health").click();expect(page.locator("#portable-info")).to_contain_text(sha)
+ page.locator("#offsite-form [name='username']").fill(cfg["admin_user"])
+ page.locator("#offsite-form [name='password']").fill(cfg["admin_password"])
+ page.locator("#offsite-form [name='confirmed']").check()
+ page.locator("#offsite-form button").click();expect(page.locator("#offsite-result")).to_contain_text("اظهار نگهداری این نسخه ثبت شد")
+ h=post("status",{}).json();assert not h["offsite_due"] and h["offsite_confirmation"]["sha256"]==sha and h["offsite_confirmation"]["created_at"]==h["last_portable"]["created_at"]
+ print("PASS explicit browser attestation persists exact snapshot time and checksum",flush=True)
+ page.reload();expect(page.locator("#offsite-info")).to_contain_text("آخرین تأیید مدیر")
+ print("PASS attestation visible after page reload",flush=True)
  browser.close()
