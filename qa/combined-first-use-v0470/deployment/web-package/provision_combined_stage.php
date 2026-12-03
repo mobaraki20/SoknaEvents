@@ -82,6 +82,7 @@ final class CombinedStageProvision {
    foreach($files as $f)$p->exec((string)file_get_contents($f));
    // Only the three independently qualified, pinned private-stage modules.
    foreach(self::MODULES as $n=>$hash)$p->exec((string)file_get_contents(self::ROOT.'/candidate/'.$n));
+   $p->exec('SET LOCAL search_path=events_core,pg_catalog');
    $a=self::uuid();$r=self::uuid();$b=self::uuid();
    self::sql($p,"INSERT INTO organizations(id,name,timezone) VALUES('installation',?,'Asia/Tehran')",[$d['organization_name']]);
    self::sql($p,"INSERT INTO users VALUES(?,'installation',?,?,1,now())",[$a,$d['staff_user'],password_hash($d['staff_password'],PASSWORD_ARGON2ID)]);

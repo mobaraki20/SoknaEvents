@@ -179,7 +179,7 @@ jobs:
           cp 'qa/tariffs-v0469/src/TariffManagement.php' "$work/src/TariffManagement.php"
           test "$(sha256sum 'qa/tariffs-v0469/candidate/028_event_tariffs.sql' | cut -d' ' -f1)" = '9334c2970bdf6dc4f7634e0a406594e5af046b9b0dc018d5649e0f94d854ac33'
           cp 'qa/tariffs-v0469/candidate/028_event_tariffs.sql' "$work/candidate/028_event_tariffs.sql"
-          test "$(sha256sum 'qa/combined-first-use-v0470/deployment/web-package/provision_combined_stage.php' | cut -d' ' -f1)" = 'b3c13141985ef30598841df8031c20cf4f0d4d61d21d25d4017ae8eaad8eb7bc'
+          test "$(sha256sum 'qa/combined-first-use-v0470/deployment/web-package/provision_combined_stage.php' | cut -d' ' -f1)" = '9c72718e9ad99bb833c547cf8cd5107994ed26d6bcfa70223152682a8675e11a'
           cp 'qa/combined-first-use-v0470/deployment/web-package/provision_combined_stage.php' "$work/deployment/web-package/provision_combined_stage.php"
           test "$(sha256sum 'qa/combined-first-use-v0470/qa/web-package/test_combined_provision_ci.php' | cut -d' ' -f1)" = '0082937004e8adbe4c1648de671270b058943b4d48ac3ba38d186c00d80e43a8'
           cp 'qa/combined-first-use-v0470/qa/web-package/test_combined_provision_ci.php' "$work/qa/web-package/test_combined_provision_ci.php"
