@@ -1,4 +1,6 @@
-import json,os,secrets
+import json,os,secrets,uuid,base64,struct,zlib,hashlib
+from datetime import datetime,timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 cfg=json.loads(Path(os.environ["INSTALL_QA_CONFIG"]).read_text())
@@ -19,6 +21,7 @@ with sync_playwright() as p:
  browser=p.chromium.launch(headless=True)
  ctx=browser.new_context(ignore_https_errors=True)
  for prefix,settings in cfg.items():
+  if prefix=='/restore-test':continue
   b=settings["form"];tag=prefix or "/"
   api(ctx,prefix,"session",status=503)
   check(tag+" API closed before install",True)
@@ -48,5 +51,74 @@ with sync_playwright() as p:
   check(tag+" existing UI opens after installer",True)
   page.close()
  check("root and subfolder use independent administrator and brand",api(ctx,"","public/brand")["display_name"]!=api(ctx,"/events-test","public/brand")["display_name"])
+ # Source is the root installation built and installed above, not a seeded QA schema.
+ b=cfg[""]["form"];s=api(ctx,"","session");csrf=s["csrf"];event=str(uuid.uuid4())
+ start=datetime.now(ZoneInfo("Asia/Tehran"))+timedelta(days=2)
+ e={"id":event,"version":0,"title":"Recovery QA","venue":"Synthetic venue","starts_at":start.strftime("%Y-%m-%dT%H:%M"),"ends_at":(start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),"capacity":10,"slug":"recovery-qa","summary":"Synthetic","price_irr":"125000"}
+ api(ctx,"","manage/save",e,csrf)
+ def chunk(kind,data):return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data)&0xffffffff)
+ png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",32,24,8,2,0,0,0))+chunk(b"IDAT",zlib.compress((b"\x00"+b"\x10\x30\x60"*32)*24))+chunk(b"IEND",b"")
+ brand={"revision":1,"display_name":"QA Historical","product_name":"Events","palette":"navy","phone":"","email":"","logo_action":"replace","image":base64.b64encode(png).decode()}
+ api(ctx,"","brand/save",brand,csrf)
+ api(ctx,"","manage/action",{"id":event,"version":1,"action":"schedule"},csrf)
+ api(ctx,"","manage/action",{"id":event,"version":2,"action":"open"},csrf)
+ catalog=api(ctx,"","registration/catalog",{"event":event},csrf)
+ h=api(ctx,"","hold",{"event":event,"type":catalog["types"][0]["id"],"first":"QA","last":"Recovery","phone":None,"source":"in_person","quantity":2,"key":secrets.token_hex(16)},csrf)
+ res=h["reservation_id"]
+ api(ctx,"","confirm",{"event":event,"reservation":res,"amount_irr":"250000","method":"cash","reference":None,"key":secrets.token_hex(16)},csrf)
+ ticket=api(ctx,"","ticket/retrieve",{"event":event,"reservation":res},csrf)
+ report=api(ctx,"","report/summary",{"event":event},csrf)
+ roles=api(ctx,"","iam/list",{},csrf)["roles"]
+ viewerpass=secrets.token_hex(20)
+ api(ctx,"","iam/create",{"manager_username":b["admin_user"],"manager_password":b["admin_password"],"username":"qa-recovery-viewer","password":viewerpass,"role":next(r["id"] for r in roles if r["name"]=="stage-report-reader"),"events":[event]},csrf)
+ viewer=browser.new_context(ignore_https_errors=True)
+ v=api(viewer,"","session")
+ v=api(viewer,"","login",{"username":"qa-recovery-viewer","password":viewerpass},v["csrf"])
+ pw="Separate archive phrase 1405 synthetic!"
+ fields={"csrf":csrf,"username":b["admin_user"],"password":b["admin_password"],"backup_password":pw}
+ def backup(context,fields,expected,origin_header=origin):
+  rr=context.request.post(origin+"/api/maintenance/backup",form=fields,headers={"Origin":origin_header})
+  assert rr.status==expected,(rr.status,rr.text()[:100])
+  return rr
+ backup(viewer,fields|{"csrf":v["csrf"],"username":"qa-recovery-viewer","password":viewerpass},403)
+ check("backup denied to scoped report viewer",not api(viewer,"","session")["maintenance"])
+ backup(ctx,fields|{"csrf":"bad"},403)
+ backup(ctx,fields,403,"https://outside.invalid")
+ check("backup rejects CSRF and foreign Origin",True)
+ backup(ctx,fields|{"password":"wrong password"},403)
+ check("backup requires fresh manager password",True)
+ page=ctx.new_page();page.goto(origin+"/events.html");expect(page.locator("#maintenance-link")).to_be_visible()
+ page.locator("#maintenance-link").click();expect(page.locator("#backup")).to_be_visible()
+ for k in ["username","password","backup_password"]:page.locator("[name='"+k+"']").fill(fields[k])
+ with page.expect_download(timeout=60000) as downloaded:page.locator("#backup button").click()
+ archive=Path(os.environ["RUNNER_TEMP"])/"recovery-test.skb";downloaded.value.save_as(archive)
+ check("browser streaming encrypted backup downloaded",archive.read_bytes()[:11]==b"SOKNA-SKB1\n")
+ d=cfg["/restore-test"]["form"];prefix="/restore-test"
+ api(ctx,prefix,"session",status=503)
+ params={k:d[k] for k in ["token","db_host","db_port","db_name","db_user","db_password"]};params["backup_password"]=pw
+ def restore_request(values,expected):
+  r=ctx.request.post(origin+prefix+"/restore.php",multipart=values|{"archive":{"name":"recovery.skb","mimeType":"application/octet-stream","buffer":archive.read_bytes()}},headers={"Origin":origin})
+  assert r.status==expected,(r.status,r.text()[:200])
+  return r.text()
+ restore_request(params|{"backup_password":"wrong archive phrase 1405!"},400)
+ api(ctx,prefix,"session",status=503)
+ check("wrong backup password leaves target unpublished",True)
+ check("restore refuses populated database","database_not_empty" in restore_request(params|{"db_name":"sokna_nonempty_qa"},400))
+ page.goto(origin+prefix+"/install.php");page.get_by_role("link",name="بازیابی پشتیبان در نصب مستقل").click()
+ for k,val in params.items():page.locator("[name='"+k+"']").fill(val)
+ page.locator("[name='archive']").set_input_files(archive)
+ page.locator("form button").click();page.wait_for_load_state("domcontentloaded")
+ if page.locator("#error").count():raise AssertionError("restore: "+page.locator("#error").inner_text())
+ expect(page.locator("#restored")).to_be_visible(timeout=60000)
+ check("fresh restore through browser succeeds",True)
+ check("restore cannot repeat or overwrite published instance","already_installed" in restore_request(params,409))
+ s=api(ctx,prefix,"session");check("restored session requires login",not s["authenticated"])
+ csrf2=api(ctx,prefix,"login",{"username":b["admin_user"],"password":b["admin_password"]},s["csrf"])["csrf"]
+ recovered=api(ctx,prefix,"ticket/retrieve",{"event":event,"reservation":res},csrf2)
+ check("restored historical ticket and logo exactly match source",recovered==ticket)
+ r2=api(ctx,prefix,"report/summary",{"event":event},csrf2)
+ check("restored finance and participant counts match",r2["finance"]==report["finance"] and r2["confirmed_people"]==2)
+ check("source and unrelated installation preserved",api(ctx,"","ticket/retrieve",{"event":event,"reservation":res},csrf)==ticket and api(ctx,"/events-test","public/brand")["display_name"]=="QA sub")
+ archive.unlink()
  browser.close()
 print("FIRST_USE_WEB_QA_PASS; NOT PRODUCTION")
