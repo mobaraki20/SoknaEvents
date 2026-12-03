@@ -88,7 +88,7 @@ with sync_playwright() as p:
  backup(ctx,fields|{"password":"wrong password"},403)
  check("backup requires fresh manager password",True)
  page=ctx.new_page();page.goto(origin+"/events.html");expect(page.locator("#maintenance-link")).to_be_visible()
- page.locator("#maintenance-link").click();expect(page.locator("#backup")).to_be_visible()
+ page.locator("#maintenance-link").click();expect(page.locator("#backup")).to_be_visible();expect(page.locator("#health")).not_to_be_empty()
  for k in ["username","password","backup_password"]:page.locator("[name='"+k+"']").fill(fields[k])
  with page.expect_download(timeout=60000) as downloaded:page.locator("#backup button").click()
  archive=Path(os.environ["RUNNER_TEMP"])/"recovery-test.skb";downloaded.value.save_as(archive)

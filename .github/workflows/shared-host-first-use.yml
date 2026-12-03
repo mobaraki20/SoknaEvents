@@ -152,6 +152,81 @@ jobs:
           assert resumed==200
           print("PASS maintenance lock blocks root only and normal traffic resumes")
           PY
+      - name: Automatic backup worker and repeat scheduling
+        run: |
+          root=/var/lib/sokna-first-root
+          test "$(sudo -u www-data php8.3 "$root/core/backup-worker.php")" = completed
+          test "$(sudo -u www-data php8.3 "$root/core/backup-worker.php")" = not_due
+          echo "PASS automatic backup created once and skipped before six-hour interval"
+          sudo python - <<'PY'
+          import json,stat,hashlib
+          from pathlib import Path
+          root=Path("/var/lib/sokna-first-root")
+          vault=root/"backup-vault.json";assert stat.S_IMODE(vault.stat().st_mode)==0o600
+          v=json.loads(vault.read_text());assert len(v["password"])==64 and v["id"]==hashlib.sha256(v["password"].encode()).hexdigest()
+          receipts=[json.loads(f.read_text()) for f in (root/"backups").glob("*.skb.json")]
+          assert len(receipts)==2
+          auto=next(r for r in receipts if r["kind"]=="automatic")
+          f=root/"backups"/auto["name"];assert auto["vault_id"]==v["id"] and auto["sha256"]==hashlib.sha256(f.read_bytes()).hexdigest()
+          assert json.loads((root/"backup-worker.json").read_text())["status"]=="not_due"
+          print("PASS private vault and actual automatic archive receipt")
+          PY
+      - name: Secure portable export of automatic backup
+        env:
+          INSTALL_QA_CONFIG: ${{ runner.temp }}/install-browser.json
+        run: |
+          python shared-host/installer/test-worker-web.py
+          sudo php8.3 -r '
+          $root="/var/lib/sokna-first-root";
+          require $root."/core/TransactionCore.php";require $root."/core/BackupWorker.php";
+          $vault=json_decode(file_get_contents($root."/backup-vault.json"),true);
+          $cfg=json_decode(file_get_contents($root."/config.json"),true);
+          $schema=file_get_contents($root."/core/schema.sql");
+          $work=\SoknaEvents\Recovery\Maintenance::workspace($root);
+          try{
+           $auto=null;foreach(glob($root."/backups/*.skb.json") as $f){$r=json_decode(file_get_contents($f),true);if($r["kind"]==="automatic")$auto=$r["name"];}
+           \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($root."/backups/".$auto,$work."/auto.zip",$vault["password"]);
+           \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($argv[1],$work."/export.zip","Independent portable QA archive phrase!");
+           \SoknaEvents\Recovery\BusinessSnapshot::inspect($work."/export.zip",$schema,$cfg["release"]);
+           if(hash_file("sha256",$work."/auto.zip")!==hash_file("sha256",$work."/export.zip"))throw new RuntimeException("payload mismatch");
+           echo "PASS exported automatic snapshot has identical authenticated payload\n";
+          }finally{\SoknaEvents\Recovery\Maintenance::clean($work);}
+          ' "$RUNNER_TEMP/automatic-export.skb"
+          rm "$RUNNER_TEMP/automatic-export.skb"
+      - name: Lost vault protection and retention under actual worker
+        run: |
+          root=/var/lib/sokna-first-root
+          sudo mv "$root/backup-vault.json" "$root/backup-vault.keep"
+          if sudo -u www-data php8.3 "$root/core/backup-worker.php"; then exit 1; fi
+          sudo test ! -f "$root/backup-vault.json"
+          sudo mv "$root/backup-vault.keep" "$root/backup-vault.json"
+          echo "PASS lost vault is not silently replaced"
+          sudo -u www-data python - <<'PY'
+          import json,os,time,shutil,secrets
+          from pathlib import Path
+          store=Path("/var/lib/sokna-first-root/backups");now=int(time.time())
+          auto=next(f for f in store.glob("*.skb.json") if json.loads(f.read_text())["kind"]=="automatic")
+          r=json.loads(auto.read_text());r["created_at"]=now-22000;auto.write_text(json.dumps(r))
+          for i in range(32):
+           n="sokna-backup-"+secrets.token_hex(16)+".skb";path=store/n
+           shutil.copyfile(store/r["name"],path);path.chmod(0o600)
+           meta=store/(n+".json");meta.write_text(json.dumps(r|{"name":n,"created_at":now-23000-i,"modified_at":int(path.stat().st_mtime)}));meta.chmod(0o600)
+          # An unrecognized encrypted file is deliberately not eligible for deletion.
+          orphan=store/("sokna-backup-"+secrets.token_hex(16)+".skb");shutil.copyfile(store/r["name"],orphan);orphan.chmod(0o600)
+          (store/"qa-orphan-name").write_text(orphan.name)
+          PY
+          test "$(sudo -u www-data php8.3 "$root/core/backup-worker.php")" = completed
+          sudo python - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          store=Path("/var/lib/sokna-first-root/backups")
+          rows=[json.loads(f.read_text()) for f in store.glob("*.skb.json")]
+          assert len(rows)==28 and any(r["kind"]=="manual" for r in rows) and any(r["kind"]=="automatic" for r in rows)
+          assert all(hashlib.sha256((store/r["name"]).read_bytes()).hexdigest()==r["sha256"] for r in rows)
+          orphan=store/(store/"qa-orphan-name").read_text();assert orphan.exists()
+          assert not list(store.glob("work-*")) and not list(store.glob("*.prune-*"))
+          print("PASS actual retention keeps 28 verified receipt points and preserves orphan and portable manual point")
+          PY
       - name: Actual DDL failure and known-checkpoint recovery
         env:
           SOKNA_DISPOSABLE_DB: 'YES'

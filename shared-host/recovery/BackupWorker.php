@@ -43,7 +43,10 @@ final class BackupWorker {
   $rows=self::inventory($root);$last=$rows[0]['created_at']??null;$worker=self::read($root.'/backup-worker.json');
   $s=BackupPolicy::status(time(),$last,$worker['last_run_at']??null,$worker['status']??'unknown',null);
   // Sidecar indicates prior verified creation, not a fresh full revalidation.
-  return $s+['worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>is_file($root.'/backup-vault.json')&&count(array_filter($rows,fn($r)=>$r['kind']==='automatic'))>0];
+  $available=false;
+  try{$vault=self::vault($root,false);foreach($rows as $r)if($r['kind']==='automatic'&&($r['vault_id']??null)===$vault['id']){$available=true;break;}}catch(RuntimeException){}
+  if(!$available)$s['worker_active']=false;
+  return $s+['worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>$available];
  }
  private static function heartbeat(string $root,string $status):void{
   Maintenance::writePrivate($root.'/backup-worker.json',['format'=>1,'last_run_at'=>time(),'status'=>$status],true);
