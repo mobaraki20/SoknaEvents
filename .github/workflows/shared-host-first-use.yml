@@ -50,7 +50,7 @@ jobs:
           DB_PORT: ${{ job.services.db.ports[3306] }}
         run: |
           # Infrastructure setup only, as a hosting control panel would do.
-          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_sub_qa; CREATE DATABASE sokna_nonempty_qa; CREATE TABLE sokna_nonempty_qa.keep_me(id INT PRIMARY KEY); INSERT INTO sokna_nonempty_qa.keep_me VALUES(7); GRANT ALL ON sokna_sub_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_nonempty_qa.* TO 'events_qa'@'%';"
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_sub_qa; CREATE DATABASE sokna_nonempty_qa; CREATE TABLE sokna_nonempty_qa.keep_me(id INT PRIMARY KEY); INSERT INTO sokna_nonempty_qa.keep_me VALUES(7); GRANT ALL ON sokna_sub_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_nonempty_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_fault_qa.* TO 'events_qa'@'%'; GRANT ALL ON sokna_resume_qa.* TO 'events_qa'@'%';"
           python shared-host/installer/build.py "$RUNNER_TEMP/root-package"
           python shared-host/installer/build.py "$RUNNER_TEMP/sub-package"
           python - <<'PY'
@@ -118,3 +118,9 @@ jobs:
           PY
           test "$(docker exec "$DB_CONTAINER" mysql -N -uevents_qa -pdisposable-ci-only -e 'SELECT id FROM sokna_nonempty_qa.keep_me')" = 7
           echo "PASS nonempty database left untouched"
+
+      - name: Actual DDL failure and known-checkpoint recovery
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: php8.3 shared-host/installer/test-recovery.php

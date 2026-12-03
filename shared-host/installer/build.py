@@ -8,11 +8,11 @@ core.mkdir(mode=0o700,parents=True);private.chmod(0o700)
 src=Path("shared-host/phase1");ins=Path("shared-host/installer")
 subprocess.run([sys.executable,str(src/"qa-ui-build.py"),str(web)],check=True)
 (web/"_qa.php").unlink()
-for name in ["bootstrap.php","install.php","api.php","install.css"]:shutil.copyfile(ins/name,web/name)
+for name in ["bootstrap.php","install.php","api.php","index.php","install.css"]:shutil.copyfile(ins/name,web/name)
 for name in ["TransactionCore.php","AutomaticOffers.php","EventCatalog.php","Appearance.php","ImageCodec.php","VisualSnapshot.php","TicketKeyring.php","TicketCrypto.php","ReadBoundary.php","PortableWeb.php","schema.sql"]:shutil.copyfile(src/name,core/name)
 shutil.copyfile(ins/"Installer.php",core/"Installer.php")
 (web/".htaccess").write_text("""Options -Indexes -MultiViews
-DirectoryIndex install.php
+DirectoryIndex index.php
 RewriteEngine On
 RewriteRule ^api/[a-z0-9/_-]+$ api.php [END]
 <FilesMatch "^(?:\\.|bootstrap\\.php$|private-location\\.php$)">

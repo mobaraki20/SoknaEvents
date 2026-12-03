@@ -22,7 +22,8 @@ with sync_playwright() as p:
   b=settings["form"];tag=prefix or "/"
   api(ctx,prefix,"session",status=503)
   check(tag+" API closed before install",True)
-  page=ctx.new_page();page.goto(origin+prefix+"/install.php")
+  page=ctx.new_page();page.goto(origin+prefix+"/")
+  expect(page).to_have_url(origin+prefix+"/install.php")
   expect(page.locator("form")).to_be_visible()
   bad=b|{"token":"0"*64}
   check(tag+" wrong installation token rejected","invalid_token" in form(ctx,prefix,bad,400))
@@ -39,7 +40,7 @@ with sync_playwright() as p:
   check(tag+" new administrator login",result["authenticated"] and api(ctx,prefix,"session")["staff_lifecycle"])
   check(tag+" initial brand and empty catalog",api(ctx,prefix,"public/brand")["display_name"]==b["brand"] and api(ctx,prefix,"registration/events",{},csrf)["events"]==[])
   check(tag+" private paths inaccessible",all(ctx.request.get(origin+prefix+"/"+x).status in [403,404] for x in ["bootstrap.php","private-location.php","core/schema.sql","config.json","install-token.json","MANIFEST.json"]))
-  page.goto(origin+prefix+"/events.html");expect(page.locator("#logout")).to_be_visible()
+  page.goto(origin+prefix+"/");expect(page).to_have_url(origin+prefix+"/events.html");expect(page.locator("#logout")).to_be_visible()
   page.goto(origin+prefix+"/users.html");expect(page.locator("#work")).to_be_visible()
   check(tag+" existing UI opens after installer",True)
   page.close()
