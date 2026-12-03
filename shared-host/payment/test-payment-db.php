@@ -126,6 +126,13 @@ check('incompatible restore makes no database or journal changes',(int)$p2->quer
 $installer->restore($fields,$token,'https://restore.invalid','/events',$schema,$archive['path'],$pw);
 $cfg=$installer->readPrivate('config.json');$restored=$cfg['keys'];$g2=new C($p2,true);$ring2=new TicketKeyring($restored,'initial');
 check('actual installer restore publishes target configuration only after success',$cfg['schema']===hash('sha256',$schema)&&$cfg['prefix']==='/events'&&$cfg['origin']==='https://restore.invalid'&&$installer->readPrivate('install-state.json')['phase']==='restored'&&!file_exists($restoreRoot.'/install-token.json'));
+if(M::fingerprint($p2)!==M::fingerprint($p)){
+ foreach($p->query('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME')->fetchAll(PDO::FETCH_COLUMN) as $table){
+  if(!preg_match('/^[a-z_]+$/D',$table))throw new RuntimeException('fixture schema');
+  $left=$p->query('SHOW CREATE TABLE '.$table)->fetch(PDO::FETCH_NUM)[1];$right=$p2->query('SHOW CREATE TABLE '.$table)->fetch(PDO::FETCH_NUM)[1];
+  if($left!==$right)echo "SCHEMA DIFF ".$table."\nSOURCE ".$left."\nRESTORE ".$right."\n";
+ }
+}
 check('actual restore target matches exact schema fingerprint',M::fingerprint($p2)===M::fingerprint($p));
 check('restore preserves ticket keyring and rotates only human identity',$restored===$keys&&$g2->valid(id(1),'2')&&!$g2->valid(id(1),'1')&&!$g2->valid(C::PUBLIC_AUDIT_ACTOR,'1')&&q($p2,'SELECT auth_epoch FROM users WHERE id=?',[C::PUBLIC_AUDIT_ACTOR])->fetchColumn()==1);
 foreach(['payment_intents'=>'id','payment_observations'=>'intent_id,proof_sha256','payment_entries'=>'id','tickets'=>'id'] as $table=>$order){
