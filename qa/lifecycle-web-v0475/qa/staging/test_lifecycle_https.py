@@ -79,7 +79,10 @@ try:
    return isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict) and rows[0].get('id')==expected_event
   check('two independent browser contexts login and are scoped',all(scope_matches(response,event) for response in (post(b1,t1,'/api/staff/events'),post(b2,t2,'/api/staff/events'))))
   phase='remaining staff lifecycle checks'
-  check('staff cannot list or change accounts',post(b1,t1,'/api/iam/lifecycle/list').status==403 and post(b1,t1,'/api/iam/lifecycle/password',{'target':u['id'],'expected':u['epoch'],'manager_username':'qa-staff','manager_password':'disposable-staff-only','password':np}).status==403)
+  # Directory permission denial and the application's distinct self-change policy.
+  scope_denied=post(b1,t1,'/api/iam/lifecycle/list').status==403
+  self_denied=post(b1,t1,'/api/iam/lifecycle/password',{'target':u['id'],'expected':u['epoch'],'manager_username':'qa-staff','manager_password':'disposable-staff-only','password':np}).status==400
+  check('staff cannot list or change accounts',scope_denied and self_denied and target()==u)
   row().get_by_role('button',name='تغییر رمز',exact=True).click();page.fill('#new-pass',np);manager_submit();u2=target();check('real browser password change increments epoch',int(u2['epoch'])>int(u['epoch']) and page.input_value('#manager-pass')=='' and page.input_value('#new-pass')=='')
   check('both old browser sessions rejected on protected routes',post(b1,t1,'/api/staff/events').status==401 and post(b2,t2,'/api/report/events').status==401);b1.close();b2.close()
   check('old password refused and new password valid',Client().login('qa-lifecycle',pw)==401 and Client().login('qa-lifecycle',np)==200)

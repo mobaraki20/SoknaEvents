@@ -254,7 +254,7 @@ jobs:
           cp 'qa/lifecycle-web-v0475/candidate/staff-lifecycle/public/users.js' "$work/candidate/staff-lifecycle/public/users.js"
           test "$(sha256sum 'qa/lifecycle-web-v0475/qa/staging/seed_lifecycle_module.php' | cut -d' ' -f1)" = 'eae96625d91c59ab53448f2297034096180465a3937c04e5b1a21043933af4a5'
           cp 'qa/lifecycle-web-v0475/qa/staging/seed_lifecycle_module.php' "$work/qa/staging/seed_lifecycle_module.php"
-          test "$(sha256sum 'qa/lifecycle-web-v0475/qa/staging/test_lifecycle_https.py' | cut -d' ' -f1)" = '818343d9e9de89b157852b9a8053be675c9072fb48a11ba970102e80ac62d9e8'
+          test "$(sha256sum 'qa/lifecycle-web-v0475/qa/staging/test_lifecycle_https.py' | cut -d' ' -f1)" = 'f2b833beb6c7428dae47b298815cc24fb25a41d0fb64c46e3be14156c279558f'
           cp 'qa/lifecycle-web-v0475/qa/staging/test_lifecycle_https.py' "$work/qa/staging/test_lifecycle_https.py"
           test "$(sha256sum 'qa/lifecycle-web-v0475/qa/staging/qualify_stage_lifecycle.sh' | cut -d' ' -f1)" = 'e6851c3b7b15e3042ff92927a616c1b907ae5b56031b50bda733bb9706326934'
           cp 'qa/lifecycle-web-v0475/qa/staging/qualify_stage_lifecycle.sh' "$work/qa/staging/qualify_stage_lifecycle.sh"
