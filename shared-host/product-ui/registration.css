@@ -26,3 +26,7 @@
  body.roster-print-active .roster-table th,body.roster-print-active .roster-table td{white-space:normal;min-width:0;border:1px solid #888;padding:5pt;color:#111!important;background:white!important}
  body.roster-print-active .roster-table th:first-child{width:7%}body.roster-print-active .roster-table th:nth-child(2){width:30%}body.roster-print-active .roster-table th:nth-child(3){width:14%}body.roster-print-active .roster-table th:nth-child(4){width:10%}body.roster-print-active .roster-table th:nth-child(5){width:15%}
 }
+
+/* Match standalone registration controls to SCDS field contract. */
+.registration select{min-height:44px;padding:8px 12px;border:1px solid var(--sc-border-strong);border-radius:10px;background:var(--sc-surface);color:var(--sc-text);font:inherit}
+.registration select:disabled{opacity:var(--sc-disabled-opacity)}

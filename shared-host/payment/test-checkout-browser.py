@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Separate disposable loopback browser fixture, exact package UI and business classes.
 All provider calls are in-process fixtures. Browser external navigation is intercepted."""
-import http.client,http.server,json,os,socket,ssl,subprocess,tempfile,threading,time
+import hashlib,http.client,http.server,json,os,socket,ssl,subprocess,tempfile,threading,time
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 here=Path(__file__).resolve().parent
@@ -11,6 +11,16 @@ def check(n,v):
 def port():
  with socket.socket() as s:s.bind(("127.0.0.1",0));return s.getsockname()[1]
 root=Path(os.environ["CHECKOUT_PRIVATE"]).resolve()
+evidence=Path(os.environ["RUNNER_TEMP"])/"buyer-visual"
+assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("SOKNA_DISPOSABLE_DB")=="YES"
+evidence.mkdir(exist_ok=True)
+outputs=[]
+def capture(page,name):
+ for width in (1440,390):
+  page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844})
+  page.evaluate("document.fonts.ready")
+  fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
+ page.set_viewport_size({"width":1440,"height":1000})
 with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
  fixture=Path(tmp);fixture.chmod(0o700);backend=port()
  class Proxy(http.server.BaseHTTPRequestHandler):
@@ -69,10 +79,12 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     check("installed asset entrypoint release stamp",response.headers.get("x-sokna-ui-release")=="baseline" and page.locator('meta[name="sokna-ui-release"]').get_attribute("content")=="baseline")
     stale=ctx.request.get(base+"/api/customer/session",headers={"X-Sokna-UI-Release":"stale"})
     check("installed customer dispatcher rejects stale client before composition",stale.status==409 and stale.headers.get("x-sokna-reload")=="required" and not (fixture/"otp.json").exists())
+    capture(page,"buyer-detail")
     login_customer(page,"09120000000")
     cs=api(ctx,"customer/session");check("exact package UI authenticates customer through fake provider",cs["authenticated"] and cs["payment_ready"] and cs["sms_ready"])
     expect(page.locator("#customer-quote")).to_be_visible()
-    page.locator("#customer-first").fill("QA");page.locator("#customer-last").fill("Customer")
+    page.locator("#customer-first").fill("مریم");page.locator("#customer-last").fill("آزمایشی")
+    capture(page,"buyer-checkout")
     page.locator("#customer-quote button").click();expect(page.locator("#customer-consent")).to_be_visible()
     booking_key=page.locator("#customer-key").input_value();assert len(booking_key)==32
     page.locator("#customer-confirm").click();expect(page.locator("#customer-pay")).to_be_visible()
@@ -88,6 +100,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     expect(page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
     with page.expect_download() as dl:page.locator("#ticket-full").click()
     jpg=Path(dl.value.path()).read_bytes();check("paid owner downloads real JPEG",dl.value.suggested_filename=="sokna-ticket.jpg" and jpg[:2]==b"\xff\xd8" and jpg[-2:]==b"\xff\xd9")
+    (evidence/"buyer-ticket.jpg").write_bytes(jpg);outputs.append("buyer-ticket.jpg")
+    capture(page,"buyer-ticket")
     other=browser.new_context(ignore_https_errors=True);other.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
     op=other.new_page();op.goto(link);login_customer(op,"09120000001")
     expect(op.locator("#customer-note")).to_contain_text("در دسترس نیست")
@@ -100,6 +114,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     check("browser status refresh reconciles synthetic delivery",api(mgr,"sms/report",f,csrf)["counts"]["delivered"]==1 and (fixture/"status.json").is_file())
     page.locator("#customer-logout").click();expect(page.locator("#customer-login")).to_be_visible()
     check("logout drops payment pointer and ticket proof",not api(ctx,"customer/session")["payment_return"] and page.locator("#customer-lookup-key").input_value()=="")
+    pkg=Path(os.environ["CHECKOUT_TOKEN_FILE"]).parent/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+    (evidence/"buyer-receipt.json").write_text(json.dumps({"source_commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"zip_sha256":hashlib.sha256(pkg.read_bytes()).hexdigest(),"synthetic_data":True,"provider_calls":"in-process synthetic only","jpeg":"PASS","outputs":{n:hashlib.sha256((evidence/n).read_bytes()).hexdigest() for n in outputs},"production_authorized":False},indent=2))
     browser.close()
   finally:
    server.shutdown();server.server_close();php.terminate();php.wait(timeout=5);thread.join(timeout=5)

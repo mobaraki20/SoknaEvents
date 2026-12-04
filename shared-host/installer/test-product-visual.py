@@ -25,7 +25,7 @@ try:
   check("actual clean customer gate remains closed",ctx.request.get(root+"/api/customer/session").status==404)
   event=str(uuid.uuid4());start=datetime.now(ZoneInfo("Asia/Tehran"))+timedelta(days=2)
   api("manage/save",{"id":event,"version":0,"title":"ورکشاپ آزمایشی عطرسازی","venue":"سالن آزمایشی سکنا","starts_at":start.strftime("%Y-%m-%dT%H:%M"),"ends_at":(start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),"capacity":24,"slug":"synthetic-perfume-workshop","summary":"داده نمونه برای ارزیابی محصول نصب‌شده؛ ثبت‌نام واقعی نیست.","price_irr":"6500000"},csrf)
-  api("manage/action",{"id":event,"version":1,"action":"schedule"},csrf);api("manage/action",{"id":event,"version":2,"action":"open"},csrf)
+  api("manage/action",{"id":event,"version":1,"action":"schedule"},csrf);api("manage/action",{"id":event,"version":2,"action":"open"},csrf);api("manage/action",{"id":event,"version":3,"action":"publish"},csrf)
   cat=api("registration/catalog",{"event":event},csrf)
   for first,last,qty in [("مریم","آزمایشی",2),("آرمان","نمونه",1),("سارا","آزمایشی",3)]:
    h=api("hold",{"event":event,"type":cat["types"][0]["id"],"first":first,"last":last,"phone":None,"source":"in_person","quantity":qty,"key":secrets.token_hex(16)},csrf)
@@ -53,15 +53,19 @@ try:
      fn=f"{name}-{width}.png";page.screenshot(path=str(out/fn));outputs.append(fn)
    page.set_viewport_size({"width":1440,"height":1000})
    if name=="events":
-    page.set_viewport_size({"width":390,"height":844});page.locator(".shell-toggle").click();expect(page.locator(".product-sidebar")).to_be_visible();page.screenshot(path=str(out/"mobile-menu.png"));outputs.append("mobile-menu.png");page.keyboard.press("Escape");expect(page.locator(".shell-toggle")).to_have_attribute("aria-expanded","false")
+    page.set_viewport_size({"width":390,"height":844});page.locator(".shell-toggle").click();expect(page.locator(".product-sidebar")).to_be_visible();page.wait_for_function("()=>{const r=document.querySelector('.product-sidebar').getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&r.right>=innerWidth-16}");page.screenshot(path=str(out/"mobile-menu.png"));outputs.append("mobile-menu.png");page.keyboard.press("Escape");expect(page.locator(".shell-toggle")).to_have_attribute("aria-expanded","false")
     page.set_viewport_size({"width":1440,"height":1000})
    if name=="registration":
     page.locator(".ticket-open").first.click();expect(page.locator("#ticket-full")).to_have_attribute("data-ready","true")
     with page.expect_download() as dl:page.locator("#ticket-full").click()
-    fn="sample-ticket.jpg";dl.value.save_as(out/fn);check("real ticket download JPEG",(out/fn).read_bytes()[:3]==b"\xff\xd8\xff");outputs.append(fn)
+    fn="staff-ticket.png";dl.value.save_as(out/fn);png=(out/fn).read_bytes();check("real staff ticket download PNG",dl.value.suggested_filename=="sokna-ticket.png" and png.startswith(b"\x89PNG\r\n\x1a\n") and png.endswith(b"IEND\xaeB\x60\x82"));outputs.append(fn)
    if name=="reports":
     page.evaluate("window.print=()=>{window.__qaPrint=true}");page.locator("#report-print").click();page.wait_for_function("window.__qaPrint===true")
     fn="sample-report.pdf";page.pdf(path=str(out/fn),format="A4",print_background=True,prefer_css_page_size=True);check("authorized print PDF",(out/fn).read_bytes().startswith(b"%PDF"));outputs.append(fn)
+   if name=="events-public":
+    page.locator("#public-events a").first.click();expect(page.locator("#public-events")).to_contain_text("ورکشاپ آزمایشی عطرسازی");expect(page.locator("#public-events a.catalog-cta")).to_have_count(0)
+    for width in (1440,390):
+     page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844});fn=f"public-detail-{width}.png";page.screenshot(path=str(out/fn));outputs.append(fn)
    write_receipt()
   browser.close()
  check("no browser errors",not errors);check("no document overflow or wrong direction",not findings)

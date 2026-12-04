@@ -13,6 +13,6 @@ $i->run($b,file_get_contents($tokenFile),$origin,'/events',file_get_contents($di
 [$db,$payment]=\SoknaEvents\Install\Installer::installedConnection($i->readPrivate('config.json'),$dir.'/schema.sql');
 $c=new \SoknaEvents\SharedHost\TransactionCore($db,$payment);$actor=$db->query('SELECT id FROM users WHERE enabled=1')->fetchColumn();
 $event='00000000-0000-4000-8000-000000000031';$start=(new DateTimeImmutable('now',new DateTimeZone('Asia/Tehran')))->modify('+1 day');
-$c->saveEvent($actor,'1',['id'=>$event,'version'=>0,'title'=>'QA checkout browser','venue'=>'Synthetic','starts_at'=>$start->format('Y-m-d\TH:i'),'ends_at'=>$start->modify('+2 hours')->format('Y-m-d\TH:i'),'capacity'=>12,'slug'=>'qa-checkout-browser','summary'=>'Synthetic','price_irr'=>'125000']);
+$c->saveEvent($actor,'1',['id'=>$event,'version'=>0,'title'=>'ورکشاپ آزمایشی عطرسازی','venue'=>'سالن آزمایشی سکنا','starts_at'=>$start->format('Y-m-d\TH:i'),'ends_at'=>$start->modify('+2 hours')->format('Y-m-d\TH:i'),'capacity'=>12,'slug'=>'qa-checkout-browser','summary'=>'Synthetic','price_irr'=>'125000']);
 foreach([1=>'schedule',2=>'open',3=>'publish'] as $v=>$action)$c->eventAction($actor,'1',$event,$v,$action);
 echo json_encode(['username'=>$b['admin_user'],'password'=>$password,'event'=>$event],JSON_THROW_ON_ERROR);

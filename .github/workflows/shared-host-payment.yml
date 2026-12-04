@@ -146,6 +146,14 @@ jobs:
           python shared-host/payment/test-checkout-browser.py
           sha256sum -c "$RUNNER_TEMP/delivery-package.sha"
 
+      - name: Export verified synthetic buyer visual evidence
+        if: "!contains(github.event.head_commit.message, '[private-runtime-only]')"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: events-buyer-visual-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buyer-visual/
+          if-no-files-found: error
+
       # One-time public dependency export for offline exact OWNER ZIP QA.
       # No source secrets, owner ZIP, or project credentials are inputs or outputs.
       # This is not a release gate; it runs only on the explicit development marker.
