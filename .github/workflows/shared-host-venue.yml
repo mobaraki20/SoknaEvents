@@ -57,7 +57,7 @@ jobs:
           docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_VENUE_BROWSER=1 -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/venue-evidence:/evidence" debian:bookworm-slim bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 python3-venv git ca-certificates media-types chromium
+            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 python3-venv git ca-certificates media-types chromium libatomic1
             python3 -m venv /tmp/venv
             /tmp/venv/bin/pip install --disable-pip-version-check playwright
             export SOKNA_CHROMIUM=/usr/bin/chromium
@@ -65,13 +65,13 @@ jobs:
             cd /work
             git config --global --add safe.directory /work
             umask 077
+            trap '"'"'find /evidence -maxdepth 1 -type f -exec chmod 644 {} + '"'"' EXIT
             php -r "\$k=sodium_crypto_sign_keypair();file_put_contents(\"/tmp/qa.key\",sodium_crypto_sign_secretkey(\$k));echo base64_encode(sodium_crypto_sign_publickey(\$k));" >/tmp/qa.pub
             export SOKNA_UPDATE_PUBLIC_KEY="$(cat /tmp/qa.pub)" SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA" SOKNA_FACTORY_SCHEMA=venue-v4
             python3 shared-host/installer/build.py /tmp/venue
             python3 -c "import zipfile; z=zipfile.ZipFile(\"/tmp/qa-owner.zip\",\"w\"); z.write(\"/tmp/qa.key\",\"OFFLINE-ONLY/ed25519-secret.key\"); z.write(\"/tmp/venue/install-token.txt\",\"install-token.txt\"); z.write(\"/tmp/venue/update-recovery-key.txt\",\"update-recovery-key.txt\"); z.close()"
             python3 shared-host/installer/wrap.py /tmp/venue/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip shared-host/installer/universal.php /tmp/sokna-install.php >/evidence/fixture-build.json
             /tmp/venv/bin/python shared-host/installer/test-universal.py /tmp/sokna-install.php /tmp/venue/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip / /work /evidence/venue-receipt.json
-            chmod 644 /evidence/*.json /evidence/*.png
           '
       - uses: actions/upload-artifact@v4
         if: always()
