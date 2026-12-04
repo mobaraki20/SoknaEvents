@@ -92,7 +92,7 @@ jobs:
           DB_PORT: ${{ job.services.db.ports[3306] }}
         run: |
           set -euo pipefail
-          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_delivery_package; CREATE DATABASE sokna_delivery_package_restore; CREATE DATABASE sokna_sms_restore; GRANT ALL ON sokna_sms_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_delivery_package.* TO 'events_qa'@'%'; GRANT ALL ON sokna_delivery_package_restore.* TO 'events_qa'@'%';"
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_delivery_package; CREATE DATABASE sokna_delivery_package_restore; CREATE DATABASE sokna_sms_restore; CREATE DATABASE sokna_refund_restore; GRANT ALL ON sokna_refund_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_sms_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_delivery_package.* TO 'events_qa'@'%'; GRANT ALL ON sokna_delivery_package_restore.* TO 'events_qa'@'%';"
           # Synthetic public-key material: exact QA package only, never operator credentials.
           export SOKNA_UPDATE_PUBLIC_KEY="$(php8.3 -r 'echo base64_encode(sodium_crypto_sign_publickey(sodium_crypto_sign_seed_keypair(hash("sha256","sokna-events-disposable-ci-v1:signer:".$argv[1],true))));' "$GITHUB_SHA")"
           export SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA"
@@ -106,7 +106,7 @@ jobs:
           t=Path(os.environ["RUNNER_TEMP"]);p=t/"delivery-package"
           z=p/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
           with zipfile.ZipFile(z) as archive:
-           for n in ("delivery-install","delivery-restore","delivery-final-restore"):
+           for n in ("delivery-install","delivery-restore","delivery-final-restore","delivery-refund-restore"):
             target=t/n;archive.extractall(target)
             private=target/"private"
             private.chmod(0o700)

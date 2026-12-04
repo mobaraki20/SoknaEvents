@@ -162,6 +162,19 @@ if($delivery){
  check('refund reference cannot be duplicated or exceed remaining ledger',$reportFinance['online_payments']['receipts_irr']==='125000'&&$reportFinance['online_payments']['refunds_irr']==='50000'&&$reportFinance['finance']['refunds_irr']==='50000'&&$reportFinance['finance']['net_irr']==='200000');
  $capRefund=Maintenance::capture($p,$root,$cfg,$pw);
  check('refunded ledger can be captured by existing 28-table snapshot',$capRefund['receipt']['verified']);
+ $fourth=dirname($dest,2).'/delivery-refund-restore/private';
+ $rest4=new Installer($fourth);$rest4->restore(db('sokna_refund_restore'),$token,'https://refund-restore.invalid','/events',$schema,$capRefund['path'],$pw);
+ $cfg4=$rest4->readPrivate('config.json');[$p4,$payment4]=Installer::installedConnection($cfg4,$fourth.'/core/schema.sql');$c4=new C($p4,$payment4);
+ foreach(['payment_entries'=>'id','refunds'=>'id','payment_intents'=>'id','payment_observations'=>'intent_id,proof_sha256','tickets'=>'id','ticket_sms_attempts'=>'id','audit_events'=>'id','idempotency_records'=>'scope,actor_key,idem_key'] as $table=>$order){
+  check('refund recovery preserves '.$table,$p->query("SELECT * FROM $table ORDER BY $order")->fetchAll(PDO::FETCH_ASSOC)===$p4->query("SELECT * FROM $table ORDER BY $order")->fetchAll(PDO::FETCH_ASSOC));
+ }
+ $f4=$c4->eventReport($actor,'2',$event);
+ check('restored financial totals include external refund and unchanged receipt',$f4['finance']===$reportFinance['finance']&&$f4['online_payments']===$reportFinance['online_payments']);
+ $work4=$c4->paymentWorklist($actor,'2',['event'=>$event,'filter'=>'attention','after'=>null,'limit'=>10]);
+ check('restored case keeps partial refund and remaining balance',$work4['rows'][0]['remaining_irr']==='75000'&&$work4['rows'][0]['refunded_irr']==='50000'&&$work4['rows'][0]['reservation_version']===$result['version']);
+ check('restored cancelled reservation cannot yield ticket',$c4->retrievePublicTicket($phone,$res,$bookingKey,new TicketKeyring($cfg4['keys'],'initial'),$fourth.'/media')===null);
+ check('restored refund exact replay does not duplicate ledger',$c4->recordExternalRefund($actor,'2',$refund)==$result&&(int)$p4->query("SELECT COUNT(*) FROM payment_entries WHERE kind='refund'")->fetchColumn()===1);
+ check('post-refund restore leaves all real services closed',(new \SoknaEvents\SmsLab\ProviderSettings($fourth))->status()['recovery_review_required']&&(new \SoknaEvents\SmsLab\ProviderSettings($fourth))->services($cfg4,$c4,new TicketKeyring($cfg4['keys'],'initial'))===null);
  echo "DELIVERY_CANDIDATE_QA_PASS\n";
 }
 echo "PAYMENT_PACKAGE_QA_PASS; no production provider or installation\n";

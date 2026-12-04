@@ -177,6 +177,9 @@ final class BusinessSnapshot {
    if((int)$p->query("SELECT COUNT(*) FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.name='installation-manager' AND u.enabled=1")->fetchColumn()!==1)self::fail('manager missing');
    if((int)$p->query("SELECT COUNT(*) FROM reservations r WHERE r.admitted_count<>(SELECT COALESCE(SUM(a.delta),0) FROM admissions a WHERE a.reservation_id=r.id)")->fetchColumn()!==0)self::fail('admission mismatch');
    if((int)$p->query("SELECT COUNT(*) FROM payment_entries p WHERE p.kind='refund' AND NOT EXISTS(SELECT 1 FROM refunds f WHERE f.refund_entry_id=p.id AND f.amount_irr=p.amount_irr)")->fetchColumn()!==0)self::fail('refund mismatch');
+   // A refund must belong to its own original receipt and cannot exceed it.
+   if((int)$p->query("SELECT COUNT(*) FROM refunds f JOIN payment_entries original ON original.id=f.receipt_entry_id JOIN payment_entries returned ON returned.id=f.refund_entry_id WHERE original.kind<>'receipt' OR returned.kind<>'refund' OR original.reservation_id<>returned.reservation_id OR returned.amount_irr<>f.amount_irr OR returned.source_key<>f.idempotency_key")->fetchColumn()!==0)self::fail('refund linkage mismatch');
+   if((int)$p->query("SELECT COUNT(*) FROM payment_entries original WHERE original.kind='receipt' AND original.amount_irr<(SELECT COALESCE(SUM(f.amount_irr),0) FROM refunds f WHERE f.receipt_entry_id=original.id)")->fetchColumn()!==0)self::fail('refund balance mismatch');
    self::validateBusiness($p,$format);
    // Reserved disabled audit principal is not a login/session identity.
    // Preserve only that exact verified principal; rotate all human accounts.
