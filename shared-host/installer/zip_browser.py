@@ -49,6 +49,7 @@ def exercise(port,fields,out,check):
     if name=='events':expect(page.locator('#cards')).to_contain_text('ورکشاپ آزمایشی عطرسازی')
     if name=='registration':expect(page.locator('.ticket-open').first).to_be_visible()
     if name=='reports':expect(page.locator('#report')).to_be_visible()
+    if name=='brand':expect(page.locator('#brand-form')).to_be_visible();expect(page.locator('#brand-name')).to_have_value(cfg['brand'])
     if name=='events-public':expect(page.locator('#public-events')).to_contain_text('ورکشاپ آزمایشی عطرسازی')
     screenshot(page,'product-'+name+'-'+label)
     if name=='events':

@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   st,b=action('main.qa.invalid','/retry','sz_retry','prepare');check('prepare phase stages verified files only, no DB writes',st==200 and b['ok'] and tablecount('sz_retry')==0 and not (root(retry)/'config.json').exists())
   rr=root(retry);journal=rr/'.universal-deploy.json';j=json.loads(journal.read_text());j['phase']='deploying';put(journal,json.dumps(j).encode(),0o600);(rr/'core'/'TransactionCore.php').unlink();(retry/'install.php').unlink();put(retry/'install.php',b'<?php // unrelated collision');
   st,b=action('main.qa.invalid','/retry','sz_retry');check('interrupted file deployment refuses collision',st==400 and b['code']=='file_conflict' and (retry/'install.php').read_bytes()==b'<?php // unrelated collision' and tablecount('sz_retry')==0)
-  (retry/'install.php').unlink();st,b=action('main.qa.invalid','/retry','sz_retry');print('RESUME RESULT',st,b,'tables',tablecount('sz_retry'),'phase',json.loads((rr/'install-state.json').read_text()).get('phase') if (rr/'install-state.json').exists() else 'no-state',flush=True);check('simulated interrupted deployment resumes from exact safe files',st==200 and b['installed'] and tablecount('sz_retry')==31)
+  (retry/'install.php').unlink();st,b=action('main.qa.invalid','/retry','sz_retry');print('RESUME RESULT',st,b,'tables',tablecount('sz_retry'),'phase',json.loads((rr/'install-state.json').read_text()).get('phase') if (rr/'install-state.json').exists() else 'no-state','config',(rr/'config.json').exists(),'customer',(rr/'customer').exists(),flush=True);check('simulated interrupted deployment resumes from exact safe files',st==200 and b['installed'] and tablecount('sz_retry')==31)
   check('DDL failure persists actual ambiguous intent checkpoint',json.loads((root(limited)/'install-state.json').read_text())['phase']=='ddl_running');sql('CREATE TABLE sz_limited.keep_data (id INT PRIMARY KEY);INSERT INTO sz_limited.keep_data VALUES(456)');st,b=action('main.qa.invalid','/limited','sz_limited',db_user='sz_read');check('ambiguous DDL checkpoint stops, preserves data',st==400 and b['code']=='ambiguous_install' and sql('SELECT id FROM sz_limited.keep_data')=='456' and not (root(limited)/'config.json').exists())
   for host,prefix,web,db in modes:
    st,b=action(host,prefix,db,'prepare');check(db+' actual file phase',st==200 and b['ok'] and tablecount(db)==0)
@@ -148,7 +148,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
  except Exception:
   if (w/'apache.log').exists():print((w/'apache.log').read_text()[-1800:])
   for l in logs:
-   l.flush();p=Path(l.name);print(p.name,p.read_text()[-800:])
+   l.flush();p=Path(l.name);print(p.name,p.read_text()[-4000:])
   raise
  finally:
   if apache:apache.terminate();apache.wait(timeout=10)

@@ -56,6 +56,7 @@ function sz_handle(array $s):array{
  }catch(Throwable $e){
   $safe=['https_required','invalid_destination','requirements','private_unavailable','private_conflict','destination_not_empty','invalid_token','invalid_package','invalid_request','busy','file_conflict','write_failed','already_installed','verification_failed','database_fields','database_connection','database_permission','database_not_empty','unsupported_database','admin_fields','ambiguous_install','schema_changed','different_installation','private_file','private_write','installation_failed'];
   $s['error']=in_array($e->getMessage(),$safe,true)?$e->getMessage():($e instanceof PDOException?(in_array((int)($e->errorInfo[1]??0),[1044,1142,1143,1227],true)?'database_permission':'database_connection'):'installation_failed');
+  if($s['error']==='installation_failed')error_log('SOKNA_SETUP_FAILURE '.get_class($e).' '.basename($e->getFile()).':'.$e->getLine());
   if(in_array($s['error'],['already_installed','verification_failed','invalid_package','destination_not_empty','private_conflict','ambiguous_install','schema_changed','different_installation'],true))$s['ready']=false;
  }
  return $s;
