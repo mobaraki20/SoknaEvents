@@ -403,6 +403,17 @@ jobs:
           sha256sum "$RUNNER_TEMP/signed-delivery-migration.zip" >> "$RUNNER_TEMP/factory-sha256s"
           python shared-host/update/test-delivery-migration-web.py
 
+      - name: Actual installed product visual and export evidence
+        if: matrix.receipt == 'mysql-8.0'
+        run: python shared-host/installer/test-product-visual.py
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.receipt == 'mysql-8.0'
+        with:
+          name: events-product-visual-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/product-visual/
+          if-no-files-found: warn
+
       - name: Actual DDL failure and known-checkpoint recovery
         env:
           SOKNA_DISPOSABLE_DB: 'YES'

@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Actual installed 28-table delivery-clean UI. Disposable CI data only, no provider calls."""
+import hashlib,json,os,secrets,uuid
+from datetime import datetime,timedelta
+from zoneinfo import ZoneInfo
+from pathlib import Path
+from playwright.sync_api import sync_playwright,expect
+temp=Path(os.environ["RUNNER_TEMP"]);out=temp/"product-visual";out.mkdir(exist_ok=True)
+prefix="/delivery-clean-test";origin="https://localhost:8443";root=origin+prefix
+cfg=json.loads((temp/"install-browser.json").read_text())[prefix]["form"]
+pkg=temp/"delivery-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+metrics=[];errors=[];findings=[];outputs=[]
+def check(name,value):
+ if not value:raise AssertionError(name)
+ print("PASS",name,flush=True)
+def write_receipt():
+ (out/"visual-receipt.json").write_text(json.dumps({"source_commit":os.environ["GITHUB_SHA"],"zip_sha256":hashlib.sha256(pkg.read_bytes()).hexdigest(),"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"origin":"disposable Apache HTTPS delivery-clean installation","provider_calls":"none","synthetic_data":True,"measurements":metrics,"page_errors":errors,"findings":findings,"outputs":outputs,"production_authorized":False},ensure_ascii=False,indent=2))
+try:
+ with sync_playwright() as p:
+  browser=p.chromium.launch(headless=True);ctx=browser.new_context(ignore_https_errors=True,accept_downloads=True,viewport={"width":1440,"height":1000},color_scheme="light")
+  def api(name,body=None,csrf=None):
+   r=ctx.request.get(root+"/api/"+name) if body is None else ctx.request.post(root+"/api/"+name,data=body,headers={"Origin":origin,"X-CSRF-Token":csrf or "","Content-Type":"application/json"})
+   assert r.ok,(name,r.status,r.text()[:150]);return r.json()
+  s=api("session");csrf=api("login",{"username":cfg["admin_user"],"password":cfg["admin_password"]},s["csrf"])["csrf"]
+  check("actual clean customer gate remains closed",ctx.request.get(root+"/api/customer/session").status==404)
+  event=str(uuid.uuid4());start=datetime.now(ZoneInfo("Asia/Tehran"))+timedelta(days=2)
+  api("manage/save",{"id":event,"version":0,"title":"ورکشاپ آزمایشی عطرسازی","venue":"سالن آزمایشی سکنا","starts_at":start.strftime("%Y-%m-%dT%H:%M"),"ends_at":(start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),"capacity":24,"slug":"synthetic-perfume-workshop","summary":"داده نمونه برای ارزیابی محصول نصب‌شده؛ ثبت‌نام واقعی نیست.","price_irr":"6500000"},csrf)
+  api("manage/action",{"id":event,"version":1,"action":"schedule"},csrf);api("manage/action",{"id":event,"version":2,"action":"open"},csrf)
+  cat=api("registration/catalog",{"event":event},csrf)
+  for first,last,qty in [("مریم","آزمایشی",2),("آرمان","نمونه",1),("سارا","آزمایشی",3)]:
+   h=api("hold",{"event":event,"type":cat["types"][0]["id"],"first":first,"last":last,"phone":None,"source":"in_person","quantity":qty,"key":secrets.token_hex(16)},csrf)
+   api("confirm",{"event":event,"reservation":h["reservation_id"],"amount_irr":str(6500000*qty),"method":"cash","reference":None,"key":secrets.token_hex(16)},csrf)
+  check("real report contains six synthetic confirmed participants",api("report/summary",{"event":event},csrf)["confirmed_people"]==6)
+  page=ctx.new_page();page.set_default_timeout(15000)
+  page.on("pageerror",lambda e:errors.append(str(e)))
+  for name in ("events","registration","staff","reports","users","brand","maintenance","events-public"):
+   page.set_viewport_size({"width":1440,"height":1000});page.goto(root+"/"+name+".html");page.wait_for_load_state("networkidle")
+   if name!="events-public":expect(page.locator("body")).to_have_class(__import__("re").compile(r"\bproduct-auth\b"))
+   if name in ("registration","staff","reports"):
+    page.locator("#event").select_option(event);page.wait_for_load_state("networkidle")
+   if name=="registration":expect(page.locator(".ticket-open").first).to_be_visible()
+   if name=="reports":expect(page.locator("#report")).to_be_visible()
+   font=page.evaluate("""async()=>{await document.fonts.load('400 16px Vazirmatn','رویداد');await document.fonts.ready;return Array.from(document.fonts).map(f=>({family:f.family,status:f.status,weight:f.weight}))}""")
+   check(name+" actual Vazirmatn loaded",any(f["family"]=="Vazirmatn" and f["status"]=="loaded" for f in font))
+   for width in (1440,390,320,430):
+    page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844});page.wait_for_timeout(150)
+    geo=page.evaluate("({viewport:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,dir:document.documentElement.dir,font:getComputedStyle(document.body).fontFamily})")
+    metrics.append({"page":name,"width":width,"geometry":geo,"font":font})
+    if geo["scroll"]>geo["viewport"]+1 or geo["dir"]!="rtl":findings.append({"page":name,"width":width,"geometry":geo})
+    if width in (1440,390):
+     fn=f"{name}-{width}.png";page.screenshot(path=str(out/fn));outputs.append(fn)
+   page.set_viewport_size({"width":1440,"height":1000})
+   if name=="events":
+    page.set_viewport_size({"width":390,"height":844});page.locator(".shell-toggle").click();expect(page.locator(".product-sidebar")).to_be_visible();page.screenshot(path=str(out/"mobile-menu.png"));outputs.append("mobile-menu.png");page.keyboard.press("Escape");expect(page.locator(".shell-toggle")).to_have_attribute("aria-expanded","false")
+    page.set_viewport_size({"width":1440,"height":1000})
+   if name=="registration":
+    page.locator(".ticket-open").first.click();expect(page.locator("#ticket-full")).to_have_attribute("data-ready","true")
+    with page.expect_download() as dl:page.locator("#ticket-full").click()
+    fn="sample-ticket.jpg";dl.value.save_as(out/fn);check("real ticket download JPEG",(out/fn).read_bytes()[:3]==b"\xff\xd8\xff");outputs.append(fn)
+   if name=="reports":
+    page.evaluate("window.print=()=>{window.__qaPrint=true}");page.locator("#report-print").click();page.wait_for_function("window.__qaPrint===true")
+    fn="sample-report.pdf";page.pdf(path=str(out/fn),format="A4",print_background=True,prefer_css_page_size=True);check("authorized print PDF",(out/fn).read_bytes().startswith(b"%PDF"));outputs.append(fn)
+   write_receipt()
+  browser.close()
+ check("no browser errors",not errors);check("no document overflow or wrong direction",not findings)
+finally:write_receipt()
