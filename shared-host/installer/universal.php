@@ -127,14 +127,16 @@ function su_entries(string $root,string $zip):array{
   $data=[];$total=0;
   for($j=0;$j<$z->numFiles;$j++){
    $st=$z->statIndex($j);$n=$st['name']??'';$size=$st['size']??-1;
-   if(!is_string($n)||isset($data[$n])||!is_int($size)||$size<0||$size>4194304||($total+=$size)>16777216||!preg_match('~^(?:MANIFEST\.json|web/(?:\.htaccess|[A-Za-z0-9_-]+\.[a-z0-9]+)|private/(?:releases/|(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+\.[a-z0-9]+))$~D',$n))su_fail('invalid_package');
+   if(!is_string($n)||isset($data[$n])||!is_int($size)||$size<0||$size>4194304||($total+=$size)>16777216||!preg_match('~^(?:MANIFEST\.json|web/(?:\.htaccess|[A-Za-z0-9_-]+\.[a-z0-9]+)|private/(?:(?:releases|control-releases)/|(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+\.[a-z0-9]+))$~D',$n))su_fail('invalid_package');
    $ops=0;$attr=0;if(!$z->getExternalAttributesIndex($j,$ops,$attr))su_fail('invalid_package');
    if($ops===ZipArchive::OPSYS_UNIX){$type=($attr>>16)&0170000;if($type!==0&&$type!==(str_ends_with($n,'/')?0040000:0100000))su_fail('invalid_package');}
    $v=$z->getFromIndex($j);if(!is_string($v)||strlen($v)!==$size)su_fail('invalid_package');$data[$n]=$v;
   }
   $m=json_decode($data['MANIFEST.json']??'',true,16,JSON_THROW_ON_ERROR);
-  if(!is_array($m)||!is_array($m['files']??null)||($m['directories']??null)!==['private/releases']||!isset($data['private/releases/'])||$data['private/releases/']!==''||count($data)!==count($m['files'])+2)su_fail('invalid_package');
-  unset($data['MANIFEST.json'],$data['private/releases/']);
+  $dirs=$m['directories']??null;$v2=($m['control_profile']??null)==='versioned-v2';$expectedDirs=$v2?['private/releases','private/control-releases']:['private/releases'];
+  if(!is_array($m)||!is_array($m['files']??null)||$dirs!==$expectedDirs||count($data)!==count($m['files'])+1+count($dirs))su_fail('invalid_package');
+  foreach($dirs as $d){if(($data[$d.'/']??null)!=='')su_fail('invalid_package');unset($data[$d.'/']);}unset($data['MANIFEST.json']);
+  if($v2!==isset($data['private/control/ControlAnchor.php'],$data['private/control-baseline.json'],$data['private/control-state.json']))su_fail('invalid_package');
   foreach($data as $n=>$v){$e=$m['files'][$n]??null;if(!is_array($e)||($e['bytes']??null)!==strlen($v)||($e['sha256']??null)!==hash('sha256',$v))su_fail('invalid_package');}
   if(($data['private/release-trust.pub']??null)!==SU_PUBLIC_KEY||json_decode($data['private/install-token.json']??'',true)['sha256']!==SU_TOKEN_HASH||!isset($data['web/.htaccess'],$data['web/install.php'],$data['private/core/schema.sql'],$data['private/control/Slots.php']))su_fail('invalid_package');
   return $data;
@@ -175,6 +177,7 @@ function su_deploy(array $c,string $root,#[\SensitiveParameter] string $token):v
    $rel=substr($n,8);$dir=dirname($root.'/'.$rel);if($dir!==$root)su_dir($dir);su_write($root.'/'.$rel,$v,0600,true);
   }
   su_dir($root.'/releases');
+  if(isset($data['private/control/ControlAnchor.php'])){su_dir($root.'/control-releases');require_once $root.'/control/ControlAnchor.php';if((new \SoknaEvents\Update\ControlAnchor($root))->activeDir()!==$root.'/control')su_fail('invalid_package');}
   require_once $root.'/control/Slots.php';$slot=new \SoknaEvents\Update\Slots($root);
   if($slot->activeCore()!==$root.'/core')su_fail('invalid_package');$slot->verifyRescue();
   // No public entry point is created until all private content has been verified.

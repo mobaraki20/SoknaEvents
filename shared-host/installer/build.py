@@ -5,6 +5,7 @@ from pathlib import Path
 # Explicit disposable CI mode. Predictable credentials are NEVER for a real host.
 qa_commit=os.environ.get("SOKNA_FACTORY_QA_COMMIT")
 private_commit=os.environ.get("SOKNA_FACTORY_PRIVATE_COMMIT")
+control_profile=os.environ.get("SOKNA_FACTORY_CONTROL","fixed-v1")
 if private_commit:
  if qa_commit or os.environ.get("GITHUB_ACTIONS")=="true" or not re.fullmatch(r"[0-9a-f]{40}",private_commit) or not os.environ.get("SOKNA_UPDATE_PUBLIC_KEY"):
   raise RuntimeError("private owner test build must stay outside public CI")
@@ -59,8 +60,8 @@ if schema_profile in ("venue-v4","allocation-v5"):
 if schema_profile=="allocation-v5":
  if not qa_commit:
   if not private_commit or not os.environ.get("SOKNA_FACTORY_OWNER_TOKENS_DIR"):raise RuntimeError("qualified private allocation build required")
-  decision=json.loads(Path(os.environ["SOKNA_FACTORY_SEAT_DECISION"]).read_text())
-  if decision.get("classification")!="ALLOCATION_V5_EXACT_QA_ACCEPTED_NOT_PRODUCTION" or decision.get("source_commit")!=private_commit or decision.get("production_authorized") is not False or set(decision.get("checks",{}))!={"mysql-8.0","mariadb-10.6","php-8.2"} or set(decision["checks"].values())!={"PASS"} or not re.fullmatch(r"[a-f0-9]{64}",decision.get("zip_sha256","")):raise RuntimeError("allocation exact qualification required")
+  decision=json.loads(Path(os.environ["SOKNA_FACTORY_CONTROL_DECISION" if control_profile=="versioned-v2" else "SOKNA_FACTORY_SEAT_DECISION"]).read_text())
+  if decision.get("classification")!=("CONTROL_V2_EXACT_QA_ACCEPTED_NOT_PRODUCTION" if control_profile=="versioned-v2" else "ALLOCATION_V5_EXACT_QA_ACCEPTED_NOT_PRODUCTION") or decision.get("source_commit")!=private_commit or decision.get("production_authorized") is not False or set(decision.get("checks",{}))!={"mysql-8.0","mariadb-10.6","php-8.2"} or set(decision["checks"].values())!={"PASS"} or not re.fullmatch(r"[a-f0-9]{64}",decision.get("zip_sha256","")):raise RuntimeError("allocation exact qualification required")
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/seating/allocation-candidate.sql").read_bytes())
 for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php","BackupWorker.php","backup-worker.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
 (web/".htaccess").write_text("""Options -Indexes -MultiViews
@@ -80,6 +81,7 @@ Header always set Cache-Control "no-store"
 # Explicitly opt into the updater QA package using the factory's public key.
 # No private signing key is accepted by or copied into this package.
 trust=os.environ.get("SOKNA_UPDATE_PUBLIC_KEY")
+if control_profile not in ("fixed-v1","versioned-v2") or (control_profile=="versioned-v2" and (not trust or not (qa_commit or (private_commit and schema_profile=="allocation-v5" and decision.get("control_profile")=="versioned-v2")))):raise RuntimeError("versioned control requires exact factory qualification")
 if trust:
  assert len(base64.b64decode(trust,validate=True))==32
  control=private/"control";control.mkdir(mode=0o700);(private/"releases").mkdir(mode=0o700)
@@ -106,10 +108,20 @@ if trust:
  (private/"baseline-core.json").write_text(json.dumps(base))
  (private/"release-state.json").write_text(json.dumps({"format":1,"current":"baseline","previous":None,"sequence":0,"high_water":0,"schema":schema,"phase":"ready","candidate":None,"recovery":None}))
  for name in ["release-trust.pub","update-recovery.json","baseline-core.json","release-state.json"]:(private/name).chmod(0o600)
+if control_profile=="versioned-v2":
+ shutil.copyfile(Path("shared-host/update/ControlAnchor.php"),control/"ControlAnchor.php")
+ (private/"control-releases").mkdir(mode=0o700)
+ names=["Dispatch.php","FixedGate.php","MigrationJournal.php","Slots.php"]
+ raw=json.dumps({"format":2,"files":{n:{"bytes":(control/n).stat().st_size,"sha256":hashlib.sha256((control/n).read_bytes()).hexdigest()} for n in names}},sort_keys=True,separators=(",",":"))
+ (private/"control-baseline.json").write_text(raw)
+ (private/"control-state.json").write_text(json.dumps({"format":2,"active":hashlib.sha256(raw.encode()).hexdigest(),"previous":None,"sequence":0,"high_water":0,"phase":"ready","candidate":None,"guard":None,"recovery":None}))
+ for n in ["control-baseline.json","control-state.json"]:(private/n).chmod(0o600)
+ p=web/"bootstrap.php";p.write_text(p.read_text().replace("declare(strict_types=1);","declare(strict_types=1);\ndefine('SOKNA_CONTROL_V2',true);",1))
 token=fixture_token('install')
 (private/"install-token.json").write_text(json.dumps({"sha256":hashlib.sha256(token.encode()).hexdigest()}))
 (private/"install-token.json").chmod(0o600)
 manifest={"release":"shared-host-first-use-qa1","status":"PRIVATE_FIRST_USE_QA_NOT_PRODUCTION","files":{},"directories":["private/releases"] if trust else []}
+if control_profile=="versioned-v2":manifest["directories"].append("private/control-releases");manifest["control_profile"]=control_profile
 if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"disposable-ci-v1","schema_profile":schema_profile})
 if private_commit:manifest.update({"source_commit":private_commit,"factory_profile":"owner-private-test-v1","schema_profile":schema_profile,"status":"PRIVATE_INTEGRATED_TEST_INSTALL_NOT_PRODUCTION"})
 for f in sorted(root.rglob("*")):

@@ -106,7 +106,24 @@ final class BusinessSnapshot {
   $z=new ZipArchive();if($z->open($path,ZipArchive::RDONLY)!==true)self::fail('archive invalid');return $z;
  }
  public static function inspect(string $path,string $schema,string $release):array{
-  [$format,$catalog]=self::catalog($schema);$z=self::archive($path);
+  [$format,$catalog]=self::catalog($schema);return self::inspectContract($path,$schema,$release,$format,$catalog);
+ }
+ /** Transport only, never restore authorization. Future signed cores must explicitly
+  * support the portable snapshot format and validate business semantics on restore.
+  * Known formats never fall back to this path on verification failure. */
+ public static function inspectRescue(string $path,string $schema,string $release):array{
+  $z=self::archive($path);try{$raw=$z->getFromName('manifest.json',4194305);if(!is_string($raw)||strlen($raw)>4194304)self::fail('manifest invalid');$d=self::decode($raw);}finally{$z->close();}
+  if(($d['format']??null)!=='sokna-events-business-portable-v1')return self::inspect($path,$schema,$release);
+  if(!is_array($d['tables']??null))self::fail('portable catalog');
+  preg_match_all('/^CREATE TABLE ([a-z_][a-z0-9_]{0,62}) \(/m',$schema,$m);$tables=$m[1];$catalog=array_keys($d['tables']);
+  if(count($tables)<1||count($tables)>256||count($tables)!==count(array_unique($tables)))self::fail('portable catalog');
+  $actual=$catalog;sort($actual);sort($tables);if($actual!==$tables)self::fail('portable catalog');
+  // Existing catalogs remain under the already accepted semantic contract.
+  try{[, $known]=self::catalog($schema);}catch(RuntimeException){$known=[];}sort($known);if($known===$tables)self::fail('portable catalog');
+  return self::inspectContract($path,$schema,$release,'sokna-events-business-portable-v1',$catalog);
+ }
+ private static function inspectContract(string $path,string $schema,string $release,string $format,array $catalog):array{
+  $z=self::archive($path);
   try{
    $m=$z->getFromName('manifest.json',4194305);if(!is_string($m)||strlen($m)>4194304)self::fail('manifest invalid');$d=self::decode($m);
    if(($d['format']??null)!==$format||($d['release']??null)!==$release||($d['schema']??null)!==hash('sha256',$schema)||!is_array($d['files']??null)||!is_array($d['tables']??null)||array_keys($d['tables'])!==$catalog)self::fail('incompatible backup');
@@ -129,6 +146,7 @@ final class BusinessSnapshot {
    }
    foreach($catalog as $t){
     $meta=$d['tables'][$t];if(!is_array($meta['columns']??null)||!array_is_list($meta['columns'])||!is_int($meta['rows']??null)||$meta['rows']<0)self::fail('table metadata');
+    if($format==='sokna-events-business-portable-v1'&&(!$meta['columns']||count($meta['columns'])>1024||count($meta['columns'])!==count(array_unique($meta['columns']))||count(array_filter($meta['columns'],fn($c)=>is_string($c)&&preg_match('/^[a-z_][a-z0-9_]{0,62}$/D',$c)))!==count($meta['columns'])))self::fail('portable columns');
     $stream=$z->getStream('db/'.$t.'.rows');$n=0;try{while(($row=self::row($stream))!==null){
      if(count($row)!==count($meta['columns']))self::fail('row width');
      foreach($row as $v)if($v!==null&&(!is_string($v)||($raw=base64_decode($v,true))===false||base64_encode($raw)!==$v))self::fail('row encoding');$n++;

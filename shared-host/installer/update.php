@@ -2,23 +2,27 @@
 declare(strict_types=1);
 require __DIR__.'/bootstrap.php';
 header('Cache-Control: no-store, private');header('Referrer-Policy: same-origin');header('X-Content-Type-Options: nosniff');header('X-Robots-Tag: noindex, nofollow');header('Content-Type: text/html; charset=utf-8');header("Content-Security-Policy: default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
-$error='';$result=null;$available=false;
+$error='';$result=null;$available=false;$anchor=null;
 try{
  [$origin,$prefix]=sokna_route();$root=sokna_root();
  if(!is_file($root.'/control/FixedGate.php')||!is_file($root.'/config.json'))throw new RuntimeException('control unavailable');
- require_once sokna_fixed($root,'Dispatch.php');$c=new \SoknaEvents\Update\FixedGate($root);$available=true;
+ $anchor=sokna_anchor($root);if($anchor===null){require_once sokna_fixed($root,'Dispatch.php');$c=new \SoknaEvents\Update\FixedGate($root);}else{$c=$anchor;}$available=true;
  if($_SERVER['REQUEST_METHOD']==='POST'){
   if(($_SERVER['HTTP_ORIGIN']??'')!==$origin||(int)($_SERVER['CONTENT_LENGTH']??0)>34603008+65536)throw new RuntimeException('request');
   if(count($_POST)!==2||!is_string($_POST['action']??null)||!is_string($_POST['recovery_key']??null))throw new RuntimeException('request');
   $c->authorize($_POST['recovery_key'],$origin,$prefix);$file=null;
-  if($_POST['action']==='stage'){
+  if(in_array($_POST['action'],['stage','control-stage'],true)){
    $f=$_FILES['archive']??null;if(!is_array($f)||$f['error']!==UPLOAD_ERR_OK||$f['size']>34603008||!is_uploaded_file($f['tmp_name']))throw new RuntimeException('archive required');$file=$f['tmp_name'];
   }
-  $result=\SoknaEvents\Update\Dispatch::run($root,$_POST['action'],$file);
+  $result=$anchor===null?\SoknaEvents\Update\Dispatch::run($root,$_POST['action'],$file):$anchor->run($_POST['action'],$file);
  }elseif($_SERVER['REQUEST_METHOD']!=='GET')throw new RuntimeException('request');
 }catch(Throwable $e){$m=$e->getMessage();http_response_code(match($m){'unauthorized'=>403,'rate limited'=>429,'maintenance_busy'=>503,default=>400});$error=in_array($m,['unauthorized','rate limited','maintenance_busy','control unavailable','request','archive required','not staged','pending update','database recovery required','health failed','no previous release'],true)?$m:'operation_rejected';}
 function ue(string $s):string{return htmlspecialchars($s,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');}
 function updatePhase(array $r):array{
+ if(($r['control_phase']??null)==='staged')return ['کنترل جدید آماده شده','برنامه متوقف است؛ نقطه بازگشت کنترل را بسازید یا آماده‌سازی را لغو کنید.'];
+ if(($r['control_phase']??null)==='prepared')return ['کنترل جدید در انتظار آزمون','نقطه بازگشت ثبت شده؛ آزمون و فعال‌سازی کنترل را اجرا کنید.'];
+ if(isset($r['control_files_verified'])&&!$r['control_files_verified'])return ['کنترل جاری نامعتبر است','از بازگشت کنترل سازگار یا نجات مستقل استفاده کنید.'];
+ if(($r['control_operation']??false)&&($r['control_phase']??null)==='ready')return ['کنترل آماده است','کنترل منتخب معتبر است. وضعیت برنامه را جداگانه بررسی کنید.'];
  $j=$r['migration_phase']??null;
  if($j==='ddl_intent')return ['نیازمند بازیابی','تغییر دیتابیس در وضعیت نامشخص است. عملیات را تکرار نکنید؛ ابتدا نقطهٔ بازگشت را دریافت کنید.'];
  if($j==='checkpoint')return ['تغییر ساختار دیتابیس','مرحلهٔ ثبت‌شده: '.(int)$r['migration_next'].'؛ قدم بعدی تغییر دیتابیس را اجرا کنید. برنامه تا پایان بسته می‌ماند.'];
@@ -49,6 +53,7 @@ function updateError(string $code):string{return match($code){
 <dl><dt>نسخهٔ جاری</dt><dd dir="ltr"><?=ue((string)$result['current'])?></dd>
 <dt>نسخهٔ آماده‌شده</dt><dd dir="ltr"><?=ue((string)($result['candidate']??'—'))?></dd>
 <dt>نسخهٔ قبلی سازگار</dt><dd dir="ltr"><?=ue((string)($result['previous']??'—'))?></dd>
-<dt>نقطهٔ بازگشت</dt><dd><?=$result['recovery_recorded']?'ثبت شده؛ برای بازیابی قابل بررسی است':'هنوز ثبت نشده'?></dd></dl>
+<dt>نقطهٔ بازگشت</dt><dd><?=$result['recovery_recorded']?'ثبت شده؛ برای بازیابی قابل بررسی است':'هنوز ثبت نشده'?></dd><?php if(isset($result['control_phase'])):?><dt>نسل کنترل / شماره انتشار</dt><dd dir="ltr">2 / <?=ue((string)$result['control_sequence'])?></dd><dt>وضعیت کنترل</dt><dd><?=ue($result['control_phase'])?></dd><dt>شناسه کنترل جاری</dt><dd dir="ltr"><?=ue($result['control_active'])?></dd><dt>شناسه نصب برای بسته کنترل</dt><dd dir="ltr"><?=ue($result['control_installation'])?></dd><dt>آخرین شماره پذیرفته‌شده</dt><dd><?=ue((string)$result['control_high_water'])?></dd><dt>هش ساختار دیتابیس مبدأ</dt><dd dir="ltr"><?=ue((string)$result['control_source_schema'])?></dd><?php endif;?>
+</dl>
 </section><?php endif;?>
-<?php if($available):?><form method="post" enctype="multipart/form-data" autocomplete="off"><label>کلید مستقل نگهداری<input type="password" name="recovery_key" required maxlength="64"></label><label>عملیات<select name="action"><option value="status">بررسی وضعیت</option><option value="stage">آماده‌سازی بستهٔ امضاشده</option><option value="prepare">ساخت نقطهٔ بازگشت و توقف برنامه</option><option value="migrate">اجرای قدم بعدی تغییر دیتابیس</option><option value="probe">آزمون و فعال‌سازی</option><option value="rollback">بازگشت کنترل‌شده به نسخهٔ قبلی</option></select></label><label>بستهٔ ZIP (فقط آماده‌سازی)<input type="file" name="archive" accept=".zip"></label><button>انجام عملیات</button></form><?php endif;?><a href="emergency.php">دریافت اضطراری نقطهٔ بازگشت</a> · <a href="events.html">بازگشت به برنامه</a></main></html>
+<?php if($available):?><form method="post" enctype="multipart/form-data" autocomplete="off"><label>کلید مستقل نگهداری<input type="password" name="recovery_key" required maxlength="64"></label><label>عملیات<select name="action"><option value="status">بررسی وضعیت</option><option value="stage">آماده‌سازی بستهٔ امضاشده</option><option value="prepare">ساخت نقطهٔ بازگشت و توقف برنامه</option><option value="migrate">اجرای قدم بعدی تغییر دیتابیس</option><option value="probe">آزمون و فعال‌سازی</option><option value="rollback">بازگشت کنترل‌شده به نسخهٔ قبلی</option><?php if($anchor!==null):?><optgroup label="ارتقای کنترل مستقل"><option value="control-status">وضعیت کنترل مستقل</option><option value="control-stage">آماده‌سازی بستهٔ کنترل امضاشده</option><option value="control-prepare">نقطهٔ بازگشت کنترل</option><option value="control-probe">آزمون و فعال‌سازی کنترل</option><option value="control-abort">لغو کنترل آماده‌شده</option><option value="control-rollback">بازگشت کنترل سازگار</option></optgroup><?php endif;?></select></label><label>بستهٔ ZIP (فقط آماده‌سازی)<input type="file" name="archive" accept=".zip"></label><button>انجام عملیات</button></form><?php endif;?><a href="emergency.php">دریافت اضطراری نقطهٔ بازگشت</a> · <a href="events.html">بازگشت به برنامه</a></main></html>

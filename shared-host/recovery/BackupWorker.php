@@ -120,7 +120,7 @@ final class BackupWorker {
   * and every active pointer plus the newly captured point. Caller holds runtime lock. */
  private static function pruneRecovery(string $root,array $vault,array $fresh):void{
   $rows=self::inventory($root,true);$pins=[$fresh['name']=>$fresh['sha256']];
-  foreach(['release-state.json','migration-journal.json'] as $file){
+  foreach(['release-state.json','migration-journal.json','control-state.json'] as $file){
    $p=$root.'/'.$file;if(!file_exists($p)&&!is_link($p))continue;
    $state=self::read($p);if(!$state)throw new RuntimeException('recovery retention state');
    $point=$state['recovery']??null;

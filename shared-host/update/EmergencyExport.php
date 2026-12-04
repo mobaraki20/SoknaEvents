@@ -28,15 +28,17 @@ final class EmergencyExport {
  public static function export(string $root,string $password,string $mode='pinned'):array{
   $lock=Slots::runtimeLock($root,true);$work=null;
   try{
-   if(!in_array($mode,['pinned','automatic'],true))throw new RuntimeException('recovery unavailable');
+   if(!in_array($mode,['pinned','automatic','control'],true))throw new RuntimeException('recovery unavailable');
    $s=(new Slots($root))->state();$j=(new MigrationJournal($root))->state();$v=self::read($root.'/backup-vault.json',1024);
    if(($v['format']??null)!==1||!is_string($v['password']??null)||!preg_match('/^[a-f0-9]{64}$/D',$v['password'])||($v['id']??null)!==hash('sha256',$v['password']))throw new RuntimeException('recovery unavailable');
    // During migration, automatic selection uses source schema, not partially published config.
-   $pin=$mode==='pinned'?($j['recovery']??$s['recovery']):self::automatic($root,$j['from']??$s['schema'],$v);
-   $pattern=$mode==='pinned'?'/^sokna-recovery-[a-f0-9]{32}\.skb$/D':'/^sokna-backup-[a-f0-9]{32}\.skb$/D';
+   if($mode==='control'){
+    require_once __DIR__.'/ControlAnchor.php';$pin=(new ControlAnchor($root))->state()['recovery'];
+   }else $pin=$mode==='pinned'?($j['recovery']??$s['recovery']):self::automatic($root,$j['from']??$s['schema'],$v);
+   $pattern=$mode!=='automatic'?'/^sokna-recovery-[a-f0-9]{32}\.skb$/D':'/^sokna-backup-[a-f0-9]{32}\.skb$/D';
    if(!is_array($pin)||!preg_match($pattern,$pin['name']??'')||!preg_match('/^[a-f0-9]{64}$/D',$pin['sha256']??''))throw new RuntimeException('recovery unavailable');
    $store=$root.'/backups';$path=$store.'/'.$pin['name'];$r=self::read($path.'.json');
-   if(($r['name']??null)!==$pin['name']||($r['kind']??null)!==($mode==='pinned'?'recovery':'automatic')||($r['verified']??null)!==true||($r['sha256']??null)!==$pin['sha256']||!is_file($path)||is_link($path)||(fileperms($path)&0077)!==0||filesize($path)!==($r['bytes']??null)||hash_file('sha256',$path)!==$pin['sha256'])throw new RuntimeException('recovery unavailable');
+   if(($r['name']??null)!==$pin['name']||($r['kind']??null)!==($mode!=='automatic'?'recovery':'automatic')||($r['verified']??null)!==true||($r['sha256']??null)!==$pin['sha256']||!is_file($path)||is_link($path)||(fileperms($path)&0077)!==0||filesize($path)!==($r['bytes']??null)||hash_file('sha256',$path)!==$pin['sha256'])throw new RuntimeException('recovery unavailable');
    if(!is_string($v['password']??null)||!preg_match('/^[a-f0-9]{64}$/D',$v['password'])||($v['id']??null)!==hash('sha256',$v['password'])||($r['vault_id']??null)!==$v['id'])throw new RuntimeException('recovery unavailable');
    $hash=$r['schema']??null;if(!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash)||!is_string($r['release']??null))throw new RuntimeException('recovery unavailable');
    $schema=self::read($store.'/schema-'.$hash.'.json',1048576)['schema']??null;if(!is_string($schema)||hash('sha256',$schema)!==$hash)throw new RuntimeException('recovery unavailable');
@@ -44,7 +46,9 @@ final class EmergencyExport {
    \SoknaEvents\Recovery\maintenance_secure_backup_validate_passphrase($password);
    $work=\SoknaEvents\Recovery\Maintenance::workspace($store);$plain=$work.'/payload.zip';$export=$work.'/recovery.skb';$verify=$work.'/verify.zip';
    \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($path,$plain,$v['password']);
-   \SoknaEvents\Recovery\BusinessSnapshot::inspect($plain,$schema,$r['release']);
+   // Transport only; restore remains bound to the matching signed core's contract.
+   if(is_file($root.'/control-baseline.json'))\SoknaEvents\Recovery\BusinessSnapshot::inspectRescue($plain,$schema,$r['release']);
+   else \SoknaEvents\Recovery\BusinessSnapshot::inspect($plain,$schema,$r['release']);
    \SoknaEvents\Recovery\maintenance_secure_backup_encrypt_file($plain,$export,$password);
    \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($export,$verify,$password);
    if(hash_file('sha256',$plain)!==hash_file('sha256',$verify))throw new RuntimeException('recovery unavailable');

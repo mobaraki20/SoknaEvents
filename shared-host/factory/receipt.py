@@ -48,15 +48,16 @@ def inspect_clean(path, commit):
                 manifest.get('source_commit') == commit and
                 manifest.get('factory_profile') == 'disposable-ci-v1', 'QA source binding')
         files = manifest['files']; directories = manifest['directories']
-        require(isinstance(files, dict) and directories == ['private/releases'], 'catalog')
-        require(set(names) == set(files) | {'MANIFEST.json', 'private/releases/'}, 'ZIP manifest mismatch')
+        expected_dirs=['private/releases','private/control-releases'] if manifest.get('control_profile')=='versioned-v2' else ['private/releases']
+        require(isinstance(files, dict) and directories == expected_dirs, 'catalog')
+        require(set(names) == set(files) | {'MANIFEST.json'} | {n+'/' for n in directories}, 'ZIP manifest mismatch')
         require({'web/install.php', 'private/core/schema.sql', 'private/control/Slots.php',
                  'private/release-trust.pub', 'private/rescue/BusinessSnapshot.php'} <= set(files), 'missing components')
         for i in infos:
             name = i.filename
             mode = (i.external_attr >> 16) & 0xffff
             require(not (i.flag_bits & 1) and not stat.S_ISLNK(mode), 'unsafe ZIP member')
-            if name in ('MANIFEST.json', 'private/releases/'):
+            if name in {'MANIFEST.json'} | {n+'/' for n in directories}:
                 continue
             require(re.fullmatch(r'(?:web|private)/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+', name)
                     and not any(p in ('.', '..') for p in name.split('/')), 'unsafe ZIP path')

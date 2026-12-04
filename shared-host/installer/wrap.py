@@ -12,8 +12,9 @@ def b64(b):return base64.b64encode(b).decode('ascii')
 archive,owner,template,out=map(Path,sys.argv[1:]); raw=archive.read_bytes()
 with zipfile.ZipFile(archive) as z, zipfile.ZipFile(owner) as k:
  m=json.loads(z.read('MANIFEST.json'));assert z.testzip() is None
- assert set(z.namelist())==set(m['files'])|{'MANIFEST.json','private/releases/'}
- assert m['directories']==['private/releases'] and all(sha(z.read(n))==v['sha256'] and len(z.read(n))==v['bytes'] for n,v in m['files'].items())
+ dirs=['private/releases','private/control-releases'] if m.get('control_profile')=='versioned-v2' else ['private/releases']
+ assert set(z.namelist())==set(m['files'])|{'MANIFEST.json'}|{n+'/' for n in dirs}
+ assert m['directories']==dirs and all(sha(z.read(n))==v['sha256'] and len(z.read(n))==v['bytes'] for n,v in m['files'].items())
  trust=z.read('private/release-trust.pub').decode('ascii');token=k.read('install-token.txt');secret=k.read('OFFLINE-ONLY/ed25519-secret.key')
  assert re.fullmatch(b'[a-f0-9]{64}',token) and sha(token)==json.loads(z.read('private/install-token.json'))['sha256']
  assert sha(k.read('update-recovery-key.txt'))==json.loads(z.read('private/update-recovery.json'))['sha256']

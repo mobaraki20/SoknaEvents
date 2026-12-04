@@ -29,14 +29,23 @@ function sokna_has_control(string $root):bool{
  foreach(['control','release-state.json','baseline-components.json','release-trust.pub','releases','engine','rescue'] as $name){$p=$root.'/'.$name;if(file_exists($p)||is_link($p))return true;}
  return false;
 }
-function sokna_fixed(string $root,string $name):string{
+function sokna_anchor(string $root):?\SoknaEvents\Update\ControlAnchor{
+ if(!defined('SOKNA_CONTROL_V2'))return null;
+ $p=$root.'/control/ControlAnchor.php';if(!is_file($p)||is_link($p)||realpath($p)!==$p)throw new RuntimeException('control unavailable');
+ require_once $p;return new \SoknaEvents\Update\ControlAnchor($root);
+}
+function sokna_runtime_lock(string $root,bool $exclusive){
+ if(sokna_anchor($root)!==null)return \SoknaEvents\Update\ControlAnchor::runtimeLock($root,$exclusive);
+ require_once sokna_fixed($root,'Slots.php');return \SoknaEvents\Update\Slots::runtimeLock($root,$exclusive);
+}
+function sokna_fixed(string $root,string $name,bool $rescue=false):string{
  if(!in_array($name,['Slots.php','Dispatch.php','FixedGate.php','EmergencyExport.php'],true))throw new RuntimeException('control unavailable');
- $dir=$root.'/control';$p=$dir.'/'.$name;clearstatcache(true);
+ $anchor=$rescue?null:sokna_anchor($root);$dir=$anchor===null?$root.'/control':$anchor->activeDir();$p=$dir.'/'.$name;clearstatcache(true);
  if(!is_dir($dir)||is_link($dir)||realpath($dir)!==$dir||!is_file($p)||is_link($p)||realpath($p)!==$p)throw new RuntimeException('control unavailable');
  return $p;
 }
 function sokna_core(string $root):string{
- if(!sokna_has_control($root))return $root.'/core'; // legacy QA package without updater
+ if(!defined('SOKNA_CONTROL_V2')&&!sokna_has_control($root))return $root.'/core'; // legacy QA package without updater
  require_once sokna_fixed($root,'Slots.php');return (new \SoknaEvents\Update\Slots($root))->activeCore();
 }
 
@@ -47,7 +56,7 @@ try{
  [$origin,$prefix]=sokna_route();$root=sokna_root();
  $requestPath=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);
  $exclusive=in_array($requestPath,[$prefix.'/api/maintenance/backup',$prefix.'/api/maintenance/offsite',$prefix.'/api/providers/change',$prefix.'/api/providers/recovery-review'],true);
- if(sokna_has_control($root)){require_once sokna_fixed($root,'Slots.php');$runtimeLock=\SoknaEvents\Update\Slots::runtimeLock($root,$exclusive);}
+ if(sokna_has_control($root)||defined('SOKNA_CONTROL_V2')){$runtimeLock=sokna_runtime_lock($root,$exclusive);}
  else{require_once $root.'/core/Maintenance.php';$runtimeLock=\SoknaEvents\Recovery\Maintenance::lock($root,$exclusive);}
  $core=sokna_core($root);$i=sokna_load($root,$core);
  if(!$i->installed())throw new RuntimeException('not_installed');$cfg=$i->readPrivate('config.json');
