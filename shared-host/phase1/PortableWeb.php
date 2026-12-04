@@ -56,7 +56,7 @@ final class PortableWeb {
    if(!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))$this->json(403,['error'=>'csrf']);
    if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json')$this->json(415,['error'=>'content_type']);
    $large=in_array($path,['/api/brand/save','/api/media/upload'],true);if($large&&!$auth)$this->json(401,['error'=>'unauthorized']);
-   $limit=$large?5596800:16384;$raw=file_get_contents('php://input',false,null,0,$limit+1);if($raw===false||strlen($raw)>$limit)$this->json(413,['error'=>'body_size']);
+   $limit=$large?5596800:(in_array($path,['/api/venues/save','/api/venues/attach'],true)&&$auth?600000:16384);$raw=file_get_contents('php://input',false,null,0,$limit+1);if($raw===false||strlen($raw)>$limit)$this->json(413,['error'=>'body_size']);
    try{$b=json_decode($raw,true,32,JSON_THROW_ON_ERROR);}catch(Throwable){$this->json(400,['error'=>'json']);}
    if(!is_array($b)||array_is_list($b)&&$b!==[])$this->json(400,['error'=>'fields']);
    if($path==='/api/login'){
@@ -98,6 +98,12 @@ final class PortableWeb {
    // All actor/epoch values derive exclusively from server session.
    $r=match($path){
     '/api/manage/list'=>$this->emptyCall($b,fn()=>$c->manageEvents($a,$e)),
+    '/api/venues/list'=>$this->emptyCall($b,fn()=>$c->venues($a,$e)),
+    '/api/venues/detail'=>$c->venueDetail($a,$e,$b),
+    '/api/venues/save'=>$c->venueSave($a,$e,$b),
+    '/api/venues/event'=>$c->venueEvent($a,$e,$b),
+    '/api/venues/attach'=>$c->venueAttach($a,$e,$b),
+    '/api/venues/detach'=>$c->venueDetach($a,$e,$b),
     '/api/manage/save'=>$c->saveEvent($a,$e,$b),
     '/api/manage/action'=>$this->manage($a,$e,$b),
     '/api/registration/events'=>$this->emptyCall($b,fn()=>$c->scopedEvents($a,$e,'registration')),

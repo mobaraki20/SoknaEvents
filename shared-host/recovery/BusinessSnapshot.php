@@ -10,6 +10,7 @@ final class BusinessSnapshot {
  public const TABLES=['organizations','users','roles','role_permissions','user_roles','events','event_access','ticket_types','event_discount_codes','reservations','reservation_items','idempotency_records','audit_events','media_assets','brand_profiles','active_brands','payment_entries','tickets','admissions','refunds','iam_mutex','event_public_content','event_media','iam_reauth_window','login_windows'];
  public const PAYMENT_FORMAT='sokna-events-business-v2';
  public const DELIVERY_FORMAT='sokna-events-business-v3';
+ public const VENUE_FORMAT='sokna-events-business-venue-v4';
  /** Only two explicitly reviewed catalogs. The schema must be the trusted local contract,
   * never the schema supplied by the uploaded archive. */
  private static function catalog(string $schema):array{
@@ -17,6 +18,9 @@ final class BusinessSnapshot {
   $b=preg_match('/^CREATE TABLE payment_observations \(/m',$schema)===1;
   $sms=preg_match('/^CREATE TABLE ticket_sms_attempts \(/m',$schema)===1;
   if($a!==$b||($sms&&!$a))self::fail('schema mismatch');
+  $v=preg_match('/^CREATE TABLE venue_layouts \(/m',$schema)===1;$e=preg_match('/^CREATE TABLE event_seating \(/m',$schema)===1;
+  if($v!==$e||($v&&!$sms))self::fail('schema mismatch');
+  if($v)return [self::VENUE_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating']];
   if($sms)return [self::DELIVERY_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts']];
   return $a?[self::PAYMENT_FORMAT,[...self::TABLES,'payment_intents','payment_observations']]:[self::FORMAT,self::TABLES];
  }
@@ -138,8 +142,12 @@ final class BusinessSnapshot {
   $actor='00000000-0000-4000-8000-ffffffffffff';
   $u=$p->query("SELECT id,username,enabled,auth_epoch FROM users WHERE id='$actor' OR username='__sokna_public_audit__'")->fetchAll(PDO::FETCH_ASSOC);
   if(count($u)>1||($u&&($u[0]['id']!==$actor||$u[0]['username']!=='__sokna_public_audit__'||(int)$u[0]['enabled']!==0||(string)$u[0]['auth_epoch']!=='1'||(int)$p->query("SELECT COUNT(*) FROM user_roles WHERE user_id='$actor'")->fetchColumn()!==0||(int)$p->query("SELECT COUNT(*) FROM event_access WHERE user_id='$actor'")->fetchColumn()!==0)))self::fail('public audit principal mismatch');
-  if(!in_array($format,[self::PAYMENT_FORMAT,self::DELIVERY_FORMAT],true))return;
-  if($format===self::DELIVERY_FORMAT){
+  if(!in_array($format,[self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT],true))return;
+  if($format===self::VENUE_FORMAT){
+   // This is a draft-only planning profile. Recovery must not reopen sales or accept a previously sold layout.
+   if((int)$p->query("SELECT COUNT(*) FROM event_seating s JOIN events e ON e.id=s.event_id JOIN ticket_types t ON t.id=s.base_type_id WHERE s.org_id<>e.org_id OR t.event_id<>e.id OR t.enabled<>1 OR e.status NOT IN('draft','cancelled') OR e.registration_status<>'closed' OR EXISTS(SELECT 1 FROM reservations r WHERE r.event_id=e.id)")->fetchColumn()!==0)self::fail('venue planning boundary mismatch');
+  }
+  if(in_array($format,[self::DELIVERY_FORMAT,self::VENUE_FORMAT],true)){
    if((int)$p->query("SELECT COUNT(*) FROM ticket_sms_attempts a JOIN reservations r ON r.id=a.reservation_id WHERE a.actor_id<>'00000000-0000-4000-8000-ffffffffffff' OR r.source<>'web' OR r.created_by IS NOT NULL OR r.phone_snapshot IS NULL OR a.recipient_mask<>CONCAT('0',SUBSTRING(r.phone_snapshot,4,3),'*****',RIGHT(r.phone_snapshot,2)) OR (a.state='requesting' AND (a.message_id IS NOT NULL OR a.checked_at IS NOT NULL)) OR (a.state<>'requesting' AND a.checked_at IS NULL)")->fetchColumn()!==0)self::fail('sms evidence mismatch');
   }
   if(!$u)self::fail('public audit principal missing');

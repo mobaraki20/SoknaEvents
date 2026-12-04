@@ -35,6 +35,10 @@ final class MigrationControl {
    $target=$this->slots->verifySlot($m['release'],$m['schema'])['path'];
    \SoknaEvents\Install\Installer::assertDeliveryMigration(file_get_contents($dir.'/schema.sql'),file_get_contents($target.'/schema.sql'),$p,$plan['steps']);
   }
+  if($plan['format']===MigrationJournal::VENUE_FORMAT){
+   $target=$this->slots->verifySlot($m['release'],$m['schema'])['path'];
+   \SoknaEvents\Install\Installer::assertVenueMigration(file_get_contents($dir.'/schema.sql'),file_get_contents($target.'/schema.sql'),$p,$plan['steps']);
+  }
   $r=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($p,$this->root,$cfg);
   $this->journal->start($p,$m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema'],$r['receipt'],$this->context($cfg,$m));
  }

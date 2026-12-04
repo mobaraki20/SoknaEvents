@@ -1,0 +1,83 @@
+name: Shared hosting venue planning candidate
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/seating/**','shared-host/phase1/EventCatalog.php','shared-host/phase1/TransactionCore.php','shared-host/phase1/PortableWeb.php','shared-host/product-ui/events.*','shared-host/installer/**','shared-host/recovery/**','shared-host/update/**','.github/workflows/shared-host-venue.yml']
+permissions:
+  contents: read
+jobs:
+  ordinary-account:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [mysql:8.0, mariadb:10.6]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root-only
+          MYSQL_DATABASE: sokna_venue_qa
+          MYSQL_USER: events_qa
+          MYSQL_PASSWORD: disposable-ci-only
+        ports: [3306/tcp]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s --health-timeout 4s --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native PHP dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-zip php8.3-gd php8.3-mbstring php8.3-curl
+          find shared-host -name '*.php' -print0 | xargs -0 -n1 php8.3 -l >/dev/null
+          node --check shared-host/product-ui/events.js
+      - name: Actual hall planning, historic GA ticket, independent restore and additive DDL
+        env:
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+          DB_CONTAINER: ${{ job.services.db.id }}
+          SOKNA_DISPOSABLE_DB: 'YES'
+        run: |
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_venue_restore; CREATE DATABASE sokna_venue_migrate; GRANT ALL ON sokna_venue_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_venue_migrate.* TO 'events_qa'@'%';"
+          php8.3 shared-host/seating/test-venue.php
+  php82-visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact candidate installed on PHP 8.2 and exercised in Chromium
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/venue-evidence"
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_VENUE_BROWSER=1 -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/venue-evidence:/evidence" debian:bookworm-slim bash -euxc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 python3-venv git ca-certificates media-types chromium
+            python3 -m venv /tmp/venv
+            /tmp/venv/bin/pip install --disable-pip-version-check playwright
+            export SOKNA_CHROMIUM=/usr/bin/chromium
+            cp -a /source /work
+            cd /work
+            git config --global --add safe.directory /work
+            umask 077
+            php -r "\$k=sodium_crypto_sign_keypair();file_put_contents(\"/tmp/qa.key\",sodium_crypto_sign_secretkey(\$k));echo base64_encode(sodium_crypto_sign_publickey(\$k));" >/tmp/qa.pub
+            export SOKNA_UPDATE_PUBLIC_KEY="$(cat /tmp/qa.pub)" SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA" SOKNA_FACTORY_SCHEMA=venue-v4
+            python3 shared-host/installer/build.py /tmp/venue
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"/tmp/qa-owner.zip\",\"w\"); z.write(\"/tmp/qa.key\",\"OFFLINE-ONLY/ed25519-secret.key\"); z.write(\"/tmp/venue/install-token.txt\",\"install-token.txt\"); z.write(\"/tmp/venue/update-recovery-key.txt\",\"update-recovery-key.txt\"); z.close()"
+            python3 shared-host/installer/wrap.py /tmp/venue/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip shared-host/installer/universal.php /tmp/sokna-install.php >/evidence/fixture-build.json
+            /tmp/venv/bin/python shared-host/installer/test-universal.py /tmp/sokna-install.php /tmp/venue/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip / /work /evidence/venue-receipt.json
+            chmod 644 /evidence/*.json /evidence/*.png
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: events-venue-planning-evidence
+          path: |
+            ${{ runner.temp }}/venue-evidence/*.json
+            ${{ runner.temp }}/venue-evidence/*.png
+          if-no-files-found: warn

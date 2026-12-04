@@ -24,7 +24,7 @@ if os.environ.get('SOKNA_QA_NATIVE_PHP')=='1':
 with zipfile.ZipFile(owner) as k:
  token=k.read('install-token.txt').decode();recovery=k.read('update-recovery-key.txt').decode();sk=k.read('OFFLINE-ONLY/ed25519-secret.key')
 with zipfile.ZipFile(base_zip) as z:
- manifest=json.loads(z.read('MANIFEST.json'))['files'];trust=z.read('private/release-trust.pub');schema=sha(z.read('private/core/schema.sql'))
+ meta=json.loads(z.read('MANIFEST.json'));manifest=meta['files'];table_count='30' if meta.get('schema_profile')=='venue-v4' else '28';trust=z.read('private/release-trust.pub');schema=sha(z.read('private/core/schema.sql'))
 check('encrypted wrapper excludes plaintext owner keys/token and ZIP',all(x not in installer.read_bytes() for x in [token.encode(),recovery.encode(),sk,b'PK\x03\x04']))
 u=pwd.getpwnam('www-data');uid,gid=u.pw_uid,u.pw_gid
 with tempfile.TemporaryDirectory(prefix='sokna-universal-') as name, tempfile.TemporaryDirectory(prefix='sokna-universal-qa-',dir='/home') as hname:
@@ -119,13 +119,13 @@ with tempfile.TemporaryDirectory(prefix='sokna-universal-') as name, tempfile.Te
   st,b,_=request('main.qa.invalid','/retry/sokna-install.php',fields('su_retry',db_password='wrong'));check('ready deployment revalidates without overwriting on retry',st==400 and b'name="mode" value="install"' in b and not (root(retry)/'config.json').exists())
   rr=root(retry);journal=rr/'.universal-deploy.json';j=json.loads(journal.read_text());j['phase']='deploying';put(journal,json.dumps(j).encode(),0o600);(rr/'core'/'TransactionCore.php').unlink();(retry/'install.php').unlink();put(retry/'install.php',b'<?php // unrelated collision');
   st,b,_=request('main.qa.invalid','/retry/sokna-install.php',fields('su_retry'));check('partial deployment refuses collision and preserves unrelated bytes',st==400 and b'file_conflict' in b and (retry/'install.php').read_bytes()==b'<?php // unrelated collision' and not (rr/'config.json').exists())
-  (retry/'install.php').unlink();st,b,_=request('main.qa.invalid','/retry/sokna-install.php',fields('su_retry'));check('simulated interrupted file deployment resumes with exact files and DB',st==200 and b'id="installed"' in b and (rr/'config.json').exists() and sql("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='su_retry'")== '28')
+  (retry/'install.php').unlink();st,b,_=request('main.qa.invalid','/retry/sokna-install.php',fields('su_retry'));check('simulated interrupted file deployment resumes with exact files and DB',st==200 and b'id="installed"' in b and (rr/'config.json').exists() and sql("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='su_retry'")==table_count)
   for host,prefix,web,db in modes:
    st,b,_=request(host,prefix+'/sokna-install.php',fields(db));
    if not(st==200 and b'id="installed"' in b):print('FAIL_RESPONSE',db,st,b[-700:].decode(errors='replace'),flush=True)
    check(db+' one-form exact universal installation',st==200 and b'id="installed"' in b)
    private=root(web);cfg=json.loads((private/'config.json').read_text());check(db+' independent private path and correct origin/prefix',private.parent==home and cfg['origin']==f'https://{host}:{httpsport}' and cfg['prefix']==prefix and cfg['db']['db_name']==db and not (private/'install-token.json').exists() and not (web/'sokna-install.php').exists())
-   check(db+' all 28 tables and original schema',sql(f"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='{db}'")=='28' and sha((private/'core/schema.sql').read_bytes())==schema)
+   check(db+' all '+table_count+' tables and original schema',sql(f"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='{db}'")==table_count and sha((private/'core/schema.sql').read_bytes())==schema)
    check(db+' all accepted payload bytes (except consumed token) unchanged',all(sha(((web/n[4:]) if n.startswith('web/') else (private/n[8:])).read_bytes())==v['sha256'] for n,v in manifest.items() if n!='private/install-token.json'))
    check(db+' private directory/file permissions set automatically',all((p.stat().st_mode&0o077)==0 for p in [private,*private.rglob('*')]) and (private/'release-trust.pub').read_bytes()==trust)
    check(db+' admin and public UI/API via actual Apache rewrite',request(host,prefix+'/events.html')[0]==200 and request(host,prefix+'/events-public.html')[0]==200 and request(host,prefix+'/api/session')[0]==200 and json.loads(request(host,prefix+'/api/public/brand')[1])['display_name']=='QA '+db)
@@ -136,6 +136,10 @@ with tempfile.TemporaryDirectory(prefix='sokna-universal-') as name, tempfile.Te
   check('all three private roots and independent DBs distinct',len({root(x[2]) for x in modes})==3 and len({json.loads((root(x[2])/'config.json').read_text())['db']['db_name'] for x in modes})==3)
   check('main site index and rewrite not altered by nested/subdomain install',(main/'index.php').read_bytes()==site and (main/'.htaccess').read_bytes()==ht and request('main.qa.invalid','/index.php')[1]==b'UNCHANGED MAIN SITE')
   check('subdomain private path is not inside main public_html',not root(sub).is_relative_to(main) and request('main.qa.invalid','/events/private/config.json')[0] in (403,404))
+  if os.environ.get('SOKNA_QA_VENUE_BROWSER')=='1':
+   assert table_count=='30' and os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and meta.get('factory_profile')=='disposable-ci-v1'
+   sys.path.insert(0,str(source/'shared-host/seating'));from venue_browser import exercise
+   exercise(httpsport,fields('su_root'),Path(report).parent,check)
   host='events.qa.invalid';private=root(sub)
   st,b,_=request(host,'/update.php',{'action':'status','recovery_key':recovery});check('existing update control resolves auto private path',st==200 and b'id="result"' in b)
   keypath=w/'owner-offline.key';keypath.write_bytes(sk);keypath.chmod(0o600);upd=w/'fixture-update.zip'
@@ -150,7 +154,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-universal-') as name, tempfile.Te
   bp='Synthetic recovery password 1405!';st,archive,h=request(host,'/emergency.php',{'recovery_key':recovery,'backup_password':bp,'mode':'pinned'});check('existing emergency export produces encrypted backup',st==200 and archive.startswith(b'SOKNA-SKB1\n'))
   st,b,h=request('main.qa.invalid','/restore-target/sokna-install.php',{'mode':'restore','token':token});check('same universal installer prepares independent restore target',st==303 and h.get('Location')=='restore.php' and not (root(restore)/'config.json').exists())
   params={'token':token,'backup_password':bp,'db_host':'127.0.0.1','db_port':str(dbport),'db_name':'su_restore','db_user':'su_qa','db_password':'disposable-ci-only'}
-  st,b,h=request('main.qa.invalid','/restore-target/restore.php',params,files={'archive':('fixture.skb',archive)});check('existing restore via auto private path creates 28 tables',st==200 and b'id="restored"' in b and sql("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='su_restore'")=='28')
+  st,b,h=request('main.qa.invalid','/restore-target/restore.php',params,files={'archive':('fixture.skb',archive)});check('existing restore via auto private path creates '+table_count+' tables',st==200 and b'id="restored"' in b and sql("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='su_restore'")==table_count)
   check('restored brand and provider gate preserved',json.loads(request('main.qa.invalid','/restore-target/api/public/brand')[1])['display_name']=='QA su_sub' and request('main.qa.invalid','/restore-target/api/customer/session')[0]==404)
   check('restored wrapper denies repeat deployment',request('main.qa.invalid','/restore-target/sokna-install.php',{'mode':'restore','token':token})[0]==409)
   check('same original installer byte digest unchanged',sha(installer.read_bytes())==original)
@@ -166,4 +170,4 @@ with tempfile.TemporaryDirectory(prefix='sokna-universal-') as name, tempfile.Te
    except ProcessLookupError:pass
   dbproc.terminate();dbproc.wait(timeout=10);db_log.close()
   for l in logs:l.close()
-Path(report).write_text(json.dumps({'installer_sha256':original,'base_zip_sha256':sha(base_zip.read_bytes()),'php_version':ver,'database':dbver,'scope':'Apache HTTPS actual rewrite/authz, matching PHP CLI-server loopback proxy fixture, disposable MariaDB; exact owner file; three deployment modes plus recovery','checks':checks,'passed':len(checks),'production_authorized':False,'owner_host_tested':False,'provider_calls':'none'},indent=2));print('ALL PASS',len(checks),flush=True)
+Path(report).write_text(json.dumps({'installer_sha256':original,'base_zip_sha256':sha(base_zip.read_bytes()),'php_version':ver,'database':dbver,'scope':'Apache HTTPS actual rewrite/authz, matching PHP CLI-server loopback proxy fixture, disposable MariaDB; '+('exact disposable CI file' if meta.get('factory_profile')=='disposable-ci-v1' else 'exact owner file')+'; three deployment modes plus recovery','checks':checks,'passed':len(checks),'production_authorized':False,'owner_host_tested':False,'provider_calls':'none'},indent=2));print('ALL PASS',len(checks),flush=True)

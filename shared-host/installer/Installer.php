@@ -100,6 +100,11 @@ final class Installer {
   preg_match_all('/^CREATE TABLE ([a-z_]+) \(/m',$target,$b);
   if(self::candidateEngine($source)!=='dual'||self::candidateEngine($target)!=='dual'||count($a[1])!==27||count($b[1])!==28||in_array('ticket_sms_attempts',$a[1],true)||$b[1]!==[...$a[1],'ticket_sms_attempts']||count($steps)!==1||!str_starts_with($steps[0]['sql']??'','CREATE TABLE ticket_sms_attempts (')||self::statements($target,$engine)!==[...self::statements($source,$engine),$steps[0]['sql']])throw new RuntimeException('delivery schema contract');
  }
+ /** Reviewed additive hall-planning schema; source remains the accepted delivery catalog. */
+ public static function assertVenueMigration(string $source,string $target,PDO $p,array $steps):void{
+  $engine=self::databaseEngine($p);preg_match_all('/^CREATE TABLE ([a-z_]+) \(/m',$source,$a);preg_match_all('/^CREATE TABLE ([a-z_]+) \(/m',$target,$b);
+  if(self::candidateEngine($source)!=='dual'||self::candidateEngine($target)!=='dual'||count($a[1])!==28||!in_array('ticket_sms_attempts',$a[1],true)||$b[1]!==[...$a[1],'venue_layouts','event_seating']||count($steps)!==2||self::statements($target,$engine)!==[...self::statements($source,$engine),...array_column($steps,'sql')])throw new RuntimeException('venue schema contract');
+ }
  public static function schemaHasPayment(string $schema):bool{return self::candidateEngine($schema)!==null;}
  /** A verified release may connect during a journaled migration, before all target tables exist. */
  public static function connectSchema(array $b,string $schema,string $expected):PDO{

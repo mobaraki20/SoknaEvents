@@ -21,7 +21,7 @@ use SoknaEvents\TicketCrypto;
 final class TransactionCore {
  public const PUBLIC_AUDIT_ACTOR='00000000-0000-4000-8000-ffffffffffff';
  public const PUBLIC_AUDIT_NAME='__sokna_public_audit__';
- use EventCatalog, Appearance, ReadBoundary;
+ use EventCatalog, Appearance, ReadBoundary, VenueCatalog;
  public function __construct(private PDO $db,private bool $paymentCandidate=false) {
   if(PHP_INT_SIZE!==8 || $db->getAttribute(PDO::ATTR_DRIVER_NAME)!=='mysql' || $db->inTransaction())throw new RuntimeException('unsupported connection');
   $db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
@@ -99,6 +99,7 @@ final class TransactionCore {
   return $this->atomic(function()use($event,$type,$qty,$code){
    $moment=$this->moment();$ev=$this->row("SELECT e.* FROM events e JOIN event_public_content c ON c.event_id=e.id WHERE e.id=? AND c.visibility='public' AND c.publish_at<=? AND e.ends_at>?",[$event,$moment,$moment]);
    if(!$ev)throw new RuntimeException('public event unavailable');
+   $this->seatPlanningOnly($event);
    if(!in_array($ev['status'],['scheduled','active'],true)||$ev['registration_status']!=='open'||($ev['registration_from']!==null&&$ev['registration_from']>$moment)||($ev['registration_to']!==null&&$ev['registration_to']<=$moment))throw new RuntimeException('registration closed');
    $tt=$this->row('SELECT price_irr,quota FROM ticket_types WHERE id=? AND event_id=? AND enabled=1',[$type,$event]);if(!$tt)throw new RuntimeException('invalid ticket type');
    $occupied=(int)$this->q("SELECT COALESCE(SUM(quantity),0) FROM reservations WHERE event_id=? AND (status='confirmed' OR (status='held' AND expires_at>?))",[$event,$moment])->fetchColumn();
@@ -171,6 +172,7 @@ final class TransactionCore {
    $ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$event]);
    if(!$ev||$ev['org_id']!==$user['org_id'])throw new RuntimeException('forbidden');
    if($publicQuote===null&&!$this->row('SELECT 1 FROM event_access ea JOIN user_roles ur ON ur.user_id=ea.user_id JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ea.user_id=? AND ea.event_id=? AND rp.permission=? LIMIT 1',[$actor,$event,'reservations.write']))throw new RuntimeException('forbidden');
+   $this->seatPlanningOnly($event);
    if($manual!==null)$this->requirePermission($actor,$event,'reservations.discount');
    if($guest!==null)$this->requirePermission($actor,$event,'reservations.complimentary');
    $moment=(string)$this->q('SELECT UTC_TIMESTAMP(6)')->fetchColumn();

@@ -9,6 +9,35 @@ final class MigrationJournal {
  public const FORMAT='sokna-events-migration-plan-v1';
  public const PAYMENT_FORMAT='sokna-events-payment-migration-v2';
  public const DELIVERY_FORMAT='sokna-events-delivery-migration-v3';
+ public const VENUE_FORMAT='sokna-events-venue-planning-migration-v4';
+ public const VENUE_TABLES=[
+ <<<'SQL'
+CREATE TABLE venue_layouts (
+ venue_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ revision INT NOT NULL CHECK(revision>0),
+ org_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ name VARCHAR(160) NOT NULL, location VARCHAR(160) NOT NULL,
+ layout_json JSON NOT NULL, created_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ created_at DATETIME(6) NOT NULL,
+ PRIMARY KEY(venue_id,revision), UNIQUE(venue_id,revision,org_id),
+ FOREIGN KEY(org_id) REFERENCES organizations(id), FOREIGN KEY(created_by) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+SQL,
+ <<<'SQL'
+CREATE TABLE event_seating (
+ event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ venue_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ layout_revision INT NOT NULL,
+ org_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ base_type_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ rules_json JSON NOT NULL,
+ FOREIGN KEY(event_id) REFERENCES events(id),
+ FOREIGN KEY(venue_id,layout_revision,org_id) REFERENCES venue_layouts(venue_id,revision,org_id),
+ FOREIGN KEY(base_type_id,event_id) REFERENCES ticket_types(id,event_id),
+ FOREIGN KEY(org_id) REFERENCES organizations(id)
+) ENGINE=InnoDB
+SQL
+ ];
  public const DELIVERY_SQL=<<<'SQL'
 CREATE TABLE ticket_sms_attempts (
  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
@@ -133,16 +162,18 @@ SQL
   $key=$this->root.'/release-trust.pub';if(!is_file($key)||is_link($key)||filesize($key)>256)throw new RuntimeException('migration trust');
   $pk=base64_decode(trim(file_get_contents($key)),true);if(!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,$raw,$pk))throw new RuntimeException('migration signature');
   $m=json_decode($raw,true,16,JSON_THROW_ON_ERROR);
-  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
+  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
   $payment=$m['format']===self::PAYMENT_FORMAT;
-  $delivery=$m['format']===self::DELIVERY_FORMAT;
+  $delivery=$m['format']===self::DELIVERY_FORMAT;$venue=$m['format']===self::VENUE_FORMAT;
+  if($venue&&count($m['steps'])!==count(self::VENUE_TABLES))throw new RuntimeException('migration contract');
   if($delivery&&count($m['steps'])!==1)throw new RuntimeException('migration contract');
   if($payment&&count($m['steps'])!==3)throw new RuntimeException('migration contract');
   $prior=null;
   foreach($m['steps'] as $index=>$step){
    if(!is_array($step)||!self::digest($step['before']??null)||!self::digest($step['after']??null)||$step['before']===$step['after']||($prior!==null&&$prior!==$step['before'])||!is_string($step['sql']??null)||strlen($step['sql'])>8192)throw new RuntimeException('migration step');
    // Narrow initial gate: factory-approved additive DDL only. Not a general SQL sanitizer.
-   if($delivery){if($step['sql']!==self::DELIVERY_SQL)throw new RuntimeException('unsupported DDL');}
+   if($venue){if($step['sql']!==self::VENUE_TABLES[$index])throw new RuntimeException('unsupported DDL');}
+   elseif($delivery){if($step['sql']!==self::DELIVERY_SQL)throw new RuntimeException('unsupported DDL');}
    elseif($payment){
     if($index===0){
      if($step['sql']!=="ALTER TABLE payment_entries MODIFY COLUMN method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method IN('cash','card_to_card','pos','online'))"&&!preg_match("/^ALTER TABLE payment_entries DROP CHECK \x60[A-Za-z0-9_]{1,64}\x60, ADD CONSTRAINT sokna_payment_method CHECK\(method IN\('cash','card_to_card','pos','online'\)\)$/D",$step['sql']))throw new RuntimeException('unsupported DDL');
