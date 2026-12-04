@@ -21,8 +21,10 @@ try{
  check('status masks phone without raw identity',!str_contains(json_encode($id->status($s)),'+989120000000'));
  reject(fn()=>$id->request($s,$s['csrf'],'09120000001',$ip,$sink),'verified identity cannot switch mobile without logout');
  check('consumed challenge cannot authenticate old copied pending state',!$id->verify($pending,$old,$code));
- $now+=CustomerIdentity::TTL;reject(fn()=>$id->purchasePhone($s),'expired identity denied at exact boundary');
- $id->logout($s,$s['csrf']);check('logout rotates and drops identity',$rotations===2&&!$id->status($s)['authenticated']);
+ $id->rememberPayment($s,'00000000-0000-4000-8000-000000000001',str_repeat('a',32));
+ check('payment return pointer is server session only',$id->paymentReturn($s)===['reservation'=>'00000000-0000-4000-8000-000000000001','key'=>str_repeat('a',32)]&&!str_contains(json_encode($id->status($s)),str_repeat('a',32)));
+ $now+=CustomerIdentity::TTL;reject(fn()=>$id->paymentReturn($s),'expired customer cannot recover payment pointer');reject(fn()=>$id->purchasePhone($s),'expired identity denied at exact boundary');
+ $id->logout($s,$s['csrf']);check('logout rotates and drops identity',$rotations===2&&!$id->status($s)['authenticated']&&$s['payment_return']===null);
  $now+=901;$id->request($s,$s['csrf'],$phone,$ip,$sink);$rotationOk=false;
  reject(function()use(&$s,$id,$code){$id->verify($s,$s['csrf'],$code);},'failed session rotation fails closed');check('failed rotation leaves no verified identity',!$id->status($s)['authenticated']&&$s['pending']===null);
  echo "LOCAL_CUSTOMER_IDENTITY_QA_PASS\n";

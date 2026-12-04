@@ -5,7 +5,7 @@ use SoknaEvents\TicketKeyring;use RuntimeException;use Throwable;use PDOExceptio
 require_once __DIR__.'/TransactionCore.php';
 /** Candidate API boundary. Only the isolated QA front controller may instantiate this version. */
 final class PortableWeb {
- public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret,private ?\Closure $backup=null,private ?\Closure $backupStatus=null,private ?\Closure $offsite=null,private bool $reissueEnabled=false,private bool $managerReissueEnabled=false,private bool $smsReportEnabled=false){
+ public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret,private ?\Closure $backup=null,private ?\Closure $backupStatus=null,private ?\Closure $offsite=null,private bool $reissueEnabled=false,private bool $managerReissueEnabled=false,private bool $smsReportEnabled=false,private ?\Closure $providerStatus=null,private ?\Closure $providerChange=null,private ?\Closure $smsPoll=null){
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?$~D',$origin)||!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix))throw new RuntimeException('invalid route configuration');
   foreach([$sessionDir,$mediaDir] as $path)if(realpath($path)!==$path||!is_dir($path)||(fileperms($path)&0077)!==0||!is_writable($path))throw new RuntimeException('private storage unavailable');
  }
@@ -36,7 +36,7 @@ final class PortableWeb {
    $_SESSION['csrf']??=bin2hex(random_bytes(32));$a=$_SESSION['actor']??null;$e=$_SESSION['epoch']??null;
    $auth=is_string($a)&&is_string($e)&&is_int($_SESSION['expires']??null)&&$_SESSION['expires']>time()&&$c->valid($a,$e);
    $stale=$a!==null&&!$auth;if($stale)$this->fresh();
-   if($method==='GET'&&$path==='/api/session')$this->json(200,['authenticated'=>$auth,'csrf'=>$_SESSION['csrf'],'staff_admin'=>$auth&&$c->feature($a,$e,'iam.manage'),'staff_lifecycle'=>$auth&&$c->feature($a,$e,'iam.manage'),'brand_settings'=>$auth&&$c->feature($a,$e,'brand.manage'),'maintenance'=>$this->backup!==null&&$auth&&$c->canMaintain($a,$e)]+($this->managerReissueEnabled?['ticket_management'=>$auth&&$c->feature($a,$e,'iam.manage')]:[])+($this->smsReportEnabled?['sms_report'=>$auth&&$c->feature($a,$e,'reports.read')]:[]));
+   if($method==='GET'&&$path==='/api/session')$this->json(200,['authenticated'=>$auth,'csrf'=>$_SESSION['csrf'],'staff_admin'=>$auth&&$c->feature($a,$e,'iam.manage'),'staff_lifecycle'=>$auth&&$c->feature($a,$e,'iam.manage'),'brand_settings'=>$auth&&$c->feature($a,$e,'brand.manage'),'maintenance'=>$this->backup!==null&&$auth&&$c->canMaintain($a,$e)]+($this->managerReissueEnabled?['ticket_management'=>$auth&&$c->feature($a,$e,'iam.manage')]:[])+($this->smsReportEnabled?['sms_report'=>$auth&&$c->feature($a,$e,'reports.read')]:[])+($this->providerStatus!==null?['provider_settings'=>$auth&&$c->canMaintain($a,$e)]:[])+($this->smsPoll!==null?['sms_poll'=>$auth&&$c->feature($a,$e,'events.manage')&&$c->feature($a,$e,'reports.read')]:[]));
    if($method==='GET'&&$path==='/api/media/image')$this->image($c->eventImage($auth?$a:null,$auth?$e:null,$_GET['id']??'',$this->mediaDir));
    if($method!=='POST')$this->json(405,['error'=>'method']);
    if(($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->json(403,['error'=>'origin']);
@@ -74,6 +74,17 @@ final class PortableWeb {
     if($b['confirmed']!==true||!is_string($b['username'])||!is_string($b['password'])||!is_string($b['sha256'])||strlen($b['username'])>128||strlen($b['password'])>1024)$this->json(400,['error'=>'fields']);
     $c->authorizeBackup($a,$e,$b['username'],$b['password']);
     $this->json(200,($this->offsite)($b['sha256']));
+   }
+   if($path==='/api/providers/status'&&$this->providerStatus!==null){
+    self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,($this->providerStatus)());
+   }
+   if($path==='/api/providers/change'&&$this->providerChange!==null){
+    self::fields($b,['username','password','change']);
+    if(!is_string($b['username'])||!is_string($b['password'])||!is_array($b['change']))throw new RuntimeException('invalid fields');
+    $c->authorizeBackup($a,$e,$b['username'],$b['password']);$this->json(200,($this->providerChange)($b['change']));
+   }
+   if($path==='/api/sms/refresh'&&$this->smsPoll!==null){
+    self::fields($b,['event','attempt']);$this->json(200,($this->smsPoll)($a,$e,$b['event'],$b['attempt']));
    }
    // All actor/epoch values derive exclusively from server session.
    $r=match($path){

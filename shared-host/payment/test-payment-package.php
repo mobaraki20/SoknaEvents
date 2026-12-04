@@ -83,15 +83,47 @@ check('server verification creates exact ledger and owner ticket in installed pa
 check('credited refresh never contacts provider again and never duplicates receipt',$pay->refresh($phone,$res,$bookingKey)===$credited&&count($calls)===3&&(int)$p->query("SELECT COUNT(*) FROM payment_entries WHERE method='online'")->fetchColumn()===1);
 
 if($delivery){
- require_once $root.'/core/TicketSmsService.php';
- $account=hash('sha256','qa-account');$template=hash('sha256','qa-template');$sendCalls=0;
- $sms=new \SoknaEvents\SmsLab\TicketSmsService($c,'kavenegar',$account,$template,'https://source.invalid/events-public.html',function($to,$link)use(&$sendCalls,$phone,$bookingKey){$sendCalls++;if($to!==$phone||$link!=='https://source.invalid/events-public.html#ticket='.$bookingKey)throw new RuntimeException('fixture link');return \SoknaEvents\SmsLab\SmsContract::result('kavenegar','accepted','98765','1');});
+ require_once $root.'/core/ProviderSettings.php';
+ $settings=new \SoknaEvents\SmsLab\ProviderSettings($root);
+ $smsCred=['api_key'=>str_repeat('Q',32),'otp_template'=>'qa-template','sender'=>'10004346'];
+ $payCred=['merchant_id'=>$merchant];
+ $st=$settings->status();check('delivery provider settings default off and unconfigured',$st['version']===0&&!$st['sms']['configured']&&!$st['payment']['configured']&&!$st['recovery_review_required']);
+ $st=$settings->change(['kind'=>'sms','action'=>'configure','version'=>0,'credentials'=>$smsCred]);
+ check('private configuration is write-only, versioned and inactive',$st['version']===1&&$st['sms']['configured']&&!$st['sms']['active']&&($st['sms']['qualified']===false)&&!str_contains(json_encode($st),$smsCred['api_key'])&&(fileperms($root.'/providers.json')&0077)===0);
+ $st=$settings->change(['kind'=>'payment','action'=>'configure','version'=>1,'credentials'=>$payCred]);
+ check('payment staging performs no network request and does not expose merchant ID',$st['version']===2&&$st['payment']['configured']&&!$st['payment']['active']&&!str_contains(json_encode($st),$merchant)&&$settings->services($cfg,$c,$ring)===null);
+ foreach(['sms','payment'] as $kind){
+  try{$settings->change(['kind'=>$kind,'action'=>'enable','version'=>2,'credentials'=>[]]);throw new RuntimeException('activation allowed');}catch(RuntimeException $e){if($e->getMessage()!=='provider activation closed')throw $e;}
+ }
+ check('live provider activation remains closed even with credentials',$settings->status()===$st);
+ try{$settings->change(['kind'=>'sms','action'=>'clear','version'=>1,'credentials'=>[]]);throw new RuntimeException('stale accepted');}catch(RuntimeException $e){if($e->getMessage()!=='stale provider settings')throw $e;}
+ check('stale settings change cannot overwrite current revision',$settings->status()===$st);
+ $sendCalls=0;$statusCalls=0;$statusMode='mismatch';
+ $gatewaySms=new \SoknaEvents\SmsLab\KavenegarTicketGateway($smsCred['api_key'],$smsCred['sender'],function($url,$form,$method)use(&$sendCalls,&$statusCalls,&$statusMode,$phone,$bookingKey,$smsCred){
+  parse_str($form,$v);
+  if($url==='https://api.kavenegar.com/v1/'.$smsCred['api_key'].'/sms/send.json'){
+   $sendCalls++;if($method!=='POST'||$v['receptor']!=='09120000000'||$v['sender']!==$smsCred['sender']||!str_ends_with($v['message'],'https://source.invalid/events-public.html#ticket='.$bookingKey))throw new RuntimeException('fixture link');
+   return [200,json_encode(['return'=>['status'=>200],'entries'=>[['messageid'=>98765,'status'=>1]]])];
+  }
+  $statusCalls++;if($url!=='https://api.kavenegar.com/v1/'.$smsCred['api_key'].'/sms/status.json'||$method!=='GET'||$v!==['messageid'=>'98765'])throw new RuntimeException('fixture status');
+  return [200,json_encode(['return'=>['status'=>200],'entries'=>[['messageid'=>$statusMode==='mismatch'?98766:98765,'status'=>10]]])];
+ });
+ $account=$gatewaySms->account();$template=$gatewaySms->template();
+ $sms=new \SoknaEvents\SmsLab\TicketSmsService($c,'kavenegar',$account,$template,'https://source.invalid/events-public.html',$gatewaySms->send(...),$gatewaySms->status(...));
  try{$sms->request('+989120000001',$res,$bookingKey);throw new RuntimeException('wrong owner');}catch(RuntimeException $e){if($e->getMessage()!=='sms unavailable')throw $e;}
  check('wrong owner cannot dispatch ticket SMS',$sendCalls===0);
  check('one durable ticket SMS claim and no repeated dispatch',$sms->request($phone,$res,$bookingKey)['state']==='accepted'&&$sms->request($phone,$res,$bookingKey)['state']==='accepted'&&$sendCalls===1);
+ check('delivery status cooldown prevents repeated provider polling',$sms->refresh($phone,$res,$bookingKey)['state']==='accepted'&&$statusCalls===0);
+ $p->exec("UPDATE ticket_sms_attempts SET checked_at=UTC_TIMESTAMP(6)-INTERVAL 31 SECOND");
+ check('wrong provider receipt cannot fabricate delivery',$sms->refresh($phone,$res,$bookingKey)['state']==='accepted'&&$statusCalls===1);
+ $p->exec("UPDATE ticket_sms_attempts SET checked_at=UTC_TIMESTAMP(6)-INTERVAL 31 SECOND");
+ $statusMode='delivered';$row=$p->query('SELECT * FROM ticket_sms_attempts')->fetch(PDO::FETCH_ASSOC);
+ $wrong=$c->ownerSmsDescriptor($phone,$res,$bookingKey,'kavenegar',str_repeat('0',64),$template);
+ check('different provider account never receives old message coordinates',$wrong['review']&&$wrong['poll']===null);
+ check('authorized staff refresh reaches exact provider status adapter',$sms->staffRefresh($actor,'1',$event,$row['id'])['state']==='delivered'&&$statusCalls===2);
+ check('terminal delivery never contacts provider again',$sms->refresh($phone,$res,$bookingKey)['state']==='delivered'&&$statusCalls===2);
  $row=$p->query('SELECT * FROM ticket_sms_attempts')->fetch(PDO::FETCH_ASSOC);
- $accepted=$c->observeTicketSms($row['id'],(int)$row['version'],$account,$template,\SoknaEvents\SmsLab\SmsContract::result('kavenegar','delivered','98765','10'));
- $final=$c->observeTicketSms($row['id'],$accepted['version'],$account,$template,\SoknaEvents\SmsLab\SmsContract::result('kavenegar','failed','98765','6'));
+ $final=$c->observeTicketSms($row['id'],(int)$row['version'],$account,$template,\SoknaEvents\SmsLab\SmsContract::result('kavenegar','failed','98765','6'));
  check('delivery contradiction requires review without downgrading',$final['state']==='delivered'&&$final['review']);
  $filter=['event'=>$event,'reservation'=>$res,'before'=>null,'before_id'=>null,'limit'=>20];
  $report=$c->smsReport($actor,'1',$filter);
@@ -103,6 +135,8 @@ if($delivery){
  $cfg3=$rest3->readPrivate('config.json');[$p3,$payment3]=Installer::installedConnection($cfg3,$third.'/core/schema.sql');$c3=new C($p3,$payment3);
  check('fresh restore preserves delivered evidence and review flag',$c3->smsReport($actor,'2',$filter)===$report);
  check('restored ticket link remains deduplicated and provider off',$c3->claimTicketSms($phone,$res,$bookingKey,'kavenegar',$account,$template)['claimed']===false&&CustomerRuntime::configuration($third)===null);
+ $restoredSettings=(new \SoknaEvents\SmsLab\ProviderSettings($third))->status();
+ check('restored installation has no provider secrets and requires independent reconciliation',$restoredSettings['version']===0&&!$restoredSettings['sms']['configured']&&!$restoredSettings['payment']['configured']&&$restoredSettings['recovery_review_required']);
  echo "DELIVERY_CANDIDATE_QA_PASS\n";
 }
 echo "PAYMENT_PACKAGE_QA_PASS; no production provider or installation\n";

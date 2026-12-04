@@ -29,10 +29,11 @@ for name,source in sources.items():
   panel=Path(__file__).with_name("ticket-management.html").read_text()
   data=data.replace('<section id="ticket-card"',panel+'<section id="ticket-card"')
  if name=="registration.js":
-  data=data.replace("let csrf='',auth=false,","let smsReady=false,ticketManage=false,reissueDraft=null;\nlet csrf='',auth=false,")
+  data=data.replace("let csrf='',auth=false,","let smsReady=false,smsPollReady=false,ticketManage=false,reissueDraft=null;\nlet csrf='',auth=false,")
   data=data.replace("function clear(){","function clear(){clearReissue();").replace("async function page(after=null){","async function page(after=null){clearReissue();")
-  data=data.replace("csrf=d.csrf;view(d.authenticated);","csrf=d.csrf;ticketManage=d.ticket_management===true;smsReady=d.sms_report===true;view(d.authenticated);")
+  data=data.replace("csrf=d.csrf;view(d.authenticated);","csrf=d.csrf;ticketManage=d.ticket_management===true;smsReady=d.sms_report===true;smsPollReady=d.sms_poll===true;view(d.authenticated);")
   data=data.replace("if(smsHistory&&","if(smsReady&&smsHistory&&")
+  data=data.replace("b=>api(\'api/sms/report\',b,true),run);","b=>api(\'api/sms/report\',b,true),run,b=>api(\'api/sms/refresh\',b,true),()=>smsPollReady);")
   data=data.replace("return el;});if(!nodes.length)","if(ticketManage&&x.status==='confirmed'){const b=document.createElement('button');b.type='button';b.className='btn reissue-open';b.textContent='مدیریت بلیت';b.onclick=()=>openReissue(x);el.append(b);}return el;});if(!nodes.length)")
   data=data.replace("||!!adjustDraft","||!!adjustDraft||!!reissueDraft").replace("||adjustDraft","||adjustDraft||reissueDraft")
   data=data.replace("function dirty(){return !!confirmDraft","function dirty(){return !!reissueDraft||!!confirmDraft")
@@ -42,6 +43,9 @@ for name,source in sources.items():
   data=data.replace('<p id="finance-note" class="muted"></p>','<p id="finance-note" class="muted"></p><section id="online-payments" class="stack" hidden><h3>وضعیت پرداخت آنلاین</h3><div id="online-payment-metrics" class="report-grid"></div><p class="muted">موارد نیازمند بررسی ممکن است هم‌زمان در یکی از وضعیت‌ها شمرده شوند. مبلغ درخواست، دریافتی قطعی نیست.</p></section>')
  if name=="reports.js":
   data=data.replace("show('sms-open',true);","show('sms-open',false);")
+  data=data.replace("let csrf=", "let smsPollReady=false;let csrf=")
+  data=data.replace("auth=s.authenticated;","auth=s.authenticated;smsPollReady=s.sms_poll===true;")
+  data=data.replace("b=>request('sms/report',b),run);","b=>request('sms/report',b),run,b=>request('sms/refresh',b),()=>smsPollReady);")
   data=data.replace("auth=s.authenticated;show('work',auth);","auth=s.authenticated;show('sms-open',auth&&s.sms_report===true);show('work',auth);")
   data=data.replace("smsHistory?.clear();","smsHistory?.clear();show('online-payments',false);$('online-payment-metrics').replaceChildren();")
   data=data.replace("function metric(root,label,value)", "function onlineRows(r){if(r.finance===null||r.online_payments===undefined)return [];const o=r.online_payments;const rows=[];for(const [k,l] of Object.entries({total:'کل درخواست‌ها',prepared:'آماده ارسال',dispatching:'ارسال نامشخص',pending:'در انتظار',unknown:'نتیجه نامشخص',credited:'ثبت قطعی',review:'متوقف برای بررسی',failed:'ناموفق',review_required:'نیازمند بررسی'})){if(!Number.isSafeInteger(o[k])||o[k]<0)throw Error('آمار پرداخت نامعتبر است.');rows.push([l,String(o[k]),'درخواست']);}for(const [k,l] of [['receipts_irr','دریافتی آنلاین قطعی'],['refunds_irr','برگشت آنلاین قطعی']]){if(typeof o[k]!=='string'||! /^\\d+$/.test(o[k]))throw Error('مبلغ پرداخت نامعتبر است.');rows.push([l,o[k],'ریال']);}return rows;}\nfunction metric(root,label,value)")
@@ -70,7 +74,8 @@ for name,source in sources.items():
   data=data.replace("renderTariffs(c,e);","renderTariffs(c,e);window.SoknaCheckout?.select(e);")
   data=data.replace("const current=++generation;","window.SoknaCheckout?.select(null);const current=++generation;")
   data=data.replace("در این نسخه آزمایشی، خرید و رزرو فعال نیست.","ثبت رزرو به دسترسی سامانه ثبت‌نام بستگی دارد.")
-  data+="\n"+Path(__file__).with_name("customer-checkout.js").read_text()
+  data=data.replace("window.addEventListener(\'hashchange\',load);","window.addEventListener(\'hashchange\',()=>{window.SoknaCheckout?.readLink();load();});").replace("document.getElementById(\'catalog-retry\').addEventListener(\'click\',load);load();","document.getElementById(\'catalog-retry\').addEventListener(\'click\',load);")
+  data+="\n"+Path(__file__).with_name("customer-checkout.js").read_text()+"\nload();\n"
  (root/name).write_text(data)
 shutil.copyfile(Path(__file__).with_name("qa-front.php"),root/"_qa.php")
 (root/".htaccess").write_text("""Options -Indexes -MultiViews

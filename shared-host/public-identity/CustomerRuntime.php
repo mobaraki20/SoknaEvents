@@ -44,7 +44,7 @@ final class CustomerRuntime {
   if(!is_array($v)||count($v)!==4||($v['enabled']??null)!==true||($v['provider']??null)!=='kavenegar'||!is_string($v['api_key']??null)||!is_string($v['template']??null))throw new RuntimeException('customer configuration');
   OtpSmsSender::validate($v['api_key'],$v['template']);return $v;
  }
- public static function web(string $root,array $cfg,TransactionCore $core,TicketKeyring $ring,\Closure $sender,?\SoknaEvents\Payment\CustomerPayment $payment=null):CustomerWeb{
+ public static function web(string $root,array $cfg,TransactionCore $core,TicketKeyring $ring,\Closure $sender,?\SoknaEvents\Payment\CustomerPayment $payment=null,?\SoknaEvents\SmsLab\TicketSmsService $sms=null):CustomerWeb{
   self::validate($root);
   if(!is_string($cfg['rate']??null)||!preg_match('/^[a-f0-9]{64}$/D',$cfg['rate']))throw new RuntimeException('customer configuration');
   $key=hash_hmac('sha256','sokna-customer-otp-v1',hex2bin($cfg['rate']),true);
@@ -53,9 +53,15 @@ final class CustomerRuntime {
    fn($b)=>$core->quotePublic($b),fn($phone,$b)=>$core->holdPublic($phone,$b),
    fn($phone,$r,$key)=>$core->publicReservation($phone,$r,$key),
    fn($phone,$r,$key)=>$core->retrievePublicTicket($phone,$r,$key,$ring,$root.'/media'),
-   fn($phone,$key)=>$core->recoverPublicReservation($phone,$key),$payment===null?null:$payment->start(...),$payment===null?null:$payment->refresh(...));
+   fn($phone,$key)=>$core->recoverPublicReservation($phone,$key),$payment===null?null:$payment->start(...),$payment===null?null:$payment->refresh(...),$sms===null?null:$sms->request(...),$sms===null?null:$sms->refresh(...));
  }
  public static function serve(string $root,array $cfg,TransactionCore $core,TicketKeyring $ring):never{
+  if(is_file(__DIR__.'/ProviderSettings.php')){
+   require_once __DIR__.'/ProviderSettings.php';
+   $services=(new \SoknaEvents\SmsLab\ProviderSettings($root))->services($cfg,$core,$ring);
+   if($services!==null)self::web($root,$cfg,$core,$ring,$services['sender'],$services['payment'],$services['sms'])->serve();
+   http_response_code(404);header('Cache-Control: no-store, private');header('Content-Type: application/json');echo '{"error":"not_found"}';exit;
+  }
   $v=self::configuration($root);
   if($v===null){http_response_code(404);header('Cache-Control: no-store, private');header('Content-Type: application/json');echo '{"error":"not_found"}';exit;}
   $sender=new OtpSmsSender($v['api_key'],$v['template']);

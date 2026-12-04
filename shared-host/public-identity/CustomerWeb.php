@@ -4,14 +4,25 @@ namespace SoknaEvents\OtpLab;
 use RuntimeException;use Throwable;
 require_once __DIR__.'/CheckoutRequest.php';
 /** Dedicated HTTP boundary; must be called under the installed runtime lock.
- * Sender/hold/status are trusted server adapters. No production sender is bundled. */
+ * Sender/hold/status are trusted server adapters. No client chooses a provider or transport. */
 final class CustomerWeb {
- public function __construct(private OtpLab $otp,private string $origin,private string $prefix,private string $sessionDir,private \Closure $sender,private \Closure $quote,private \Closure $hold,private \Closure $status,private ?\Closure $ticket=null,private ?\Closure $recover=null,private ?\Closure $payStart=null,private ?\Closure $payRefresh=null){
+ public function __construct(private OtpLab $otp,private string $origin,private string $prefix,private string $sessionDir,private \Closure $sender,private \Closure $quote,private \Closure $hold,private \Closure $status,private ?\Closure $ticket=null,private ?\Closure $recover=null,private ?\Closure $payStart=null,private ?\Closure $payRefresh=null,private ?\Closure $smsSend=null,private ?\Closure $smsRefresh=null){
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?$~D',$origin)||!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix)||realpath($sessionDir)!==$sessionDir||is_link($sessionDir)||!is_dir($sessionDir)||(fileperms($sessionDir)&0077)!==0||!is_writable($sessionDir))throw new RuntimeException('customer configuration');
  }
  private function json(int $code,array $v):never{
   if(session_status()===PHP_SESSION_ACTIVE&&!session_write_close()){$code=503;$v=['error'=>'session unavailable'];}
   http_response_code($code);header('Content-Type: application/json; charset=utf-8');echo json_encode($v,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);exit;
+ }
+ private function sessionView(CustomerIdentity $id):array{
+  $s=$id->status($_SESSION);$v=$s;
+  if($this->payStart!==null){$v['payment_ready']=true;$v['payment_return']=$s['authenticated']&&$id->paymentReturn($_SESSION)!==null;}
+  if($this->smsSend!==null)$v['sms_ready']=true;return $v;
+ }
+ private function afterPayment(array $r,string $phone,string $res,string $key):void{
+  if($this->smsSend!==null&&($r['state']??null)==='credited'&&($r['review']??true)===false){
+   // Ticket delivery must never roll back or obscure a committed payment.
+   try{($this->smsSend)($phone,$res,$key);}catch(Throwable){}
+  }
  }
  private static function fields(array $b,array $names):void{if(count($b)!==count($names)||array_diff($names,array_keys($b)))throw new RuntimeException('invalid fields');}
  public function serve():never{
@@ -20,7 +31,7 @@ final class CustomerWeb {
    if(($_SERVER['HTTPS']??'')!=='on'||($_SERVER['HTTP_HOST']??'')!==substr($this->origin,8))$this->json(404,['error'=>'not_found']);
    $path=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);$method=$_SERVER['REQUEST_METHOD']??'';$base=$this->prefix.'/api/customer/';
    if(!is_string($path)||!str_starts_with($path,$base))$this->json(404,['error'=>'not_found']);$op=substr($path,strlen($base));
-   if(!in_array($op,['session','request','verify','logout','quote','hold','status','ticket','lookup','payment-start','payment-refresh'],true))$this->json(404,['error'=>'not_found']);
+   if(!in_array($op,['session','request','verify','logout','quote','hold','status','ticket','lookup','payment-start','payment-refresh','payment-return','sms-send','sms-refresh'],true))$this->json(404,['error'=>'not_found']);
    if($op==='session'?$method!=='GET':$method!=='POST')$this->json(405,['error'=>'method']);
    if($method==='POST'&&($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->json(403,['error'=>'origin']);
    if(session_status()!==PHP_SESSION_NONE)throw new RuntimeException('customer session unavailable');
@@ -30,7 +41,7 @@ final class CustomerWeb {
    if(!session_start())throw new RuntimeException('customer session unavailable');
    $id=new CustomerIdentity($this->otp,fn()=>session_regenerate_id(true));
    if($_SESSION===[])$_SESSION=$id->fresh();$s=$id->status($_SESSION);
-   if($op==='session')$this->json(200,$s+($this->payStart!==null?['payment_ready'=>true]:[]));
+   if($op==='session')$this->json(200,$this->sessionView($id));
    $csrf=$_SERVER['HTTP_X_CSRF_TOKEN']??'';
    if(!is_string($csrf)||!hash_equals($s['csrf'],$csrf))$this->json(403,['error'=>'csrf']);
    if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json')$this->json(415,['error'=>'content_type']);
@@ -43,9 +54,9 @@ final class CustomerWeb {
    }
    if($op==='verify'){
     self::fields($b,['code']);if(!is_string($b['code'])||strlen($b['code'])!==6)throw new RuntimeException('invalid fields');
-    if(!$id->verify($_SESSION,$csrf,$b['code']))$this->json(403,['error'=>'invalid code']);$this->json(200,$id->status($_SESSION));
+    if(!$id->verify($_SESSION,$csrf,$b['code']))$this->json(403,['error'=>'invalid code']);$this->json(200,$this->sessionView($id));
    }
-   if($op==='logout'){self::fields($b,[]);$id->logout($_SESSION,$csrf);$this->json(200,$id->status($_SESSION));}
+   if($op==='logout'){self::fields($b,[]);$id->logout($_SESSION,$csrf);$this->json(200,$this->sessionView($id));}
    if($op==='quote'){
     $id->purchasePhone($_SESSION);self::fields($b,['event','type','quantity','code']);
     foreach(['event','type'] as $k)if(!is_string($b[$k])||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$b[$k]))throw new RuntimeException('invalid identifier');
@@ -59,10 +70,26 @@ final class CustomerWeb {
     if($this->recover===null)$this->json(404,['error'=>'not_found']);
     $r=($this->recover)($phone,$b['key']);$this->json($r===null?404:200,$r??['error'=>'not_found']);
    }
+   if($op==='payment-return'){
+    self::fields($b,[]);$phone=$id->purchasePhone($_SESSION);
+    if($this->payRefresh===null||($ptr=$id->paymentReturn($_SESSION))===null)$this->json(404,['error'=>'not_found']);
+    $r=($this->payRefresh)($phone,$ptr['reservation'],$ptr['key']);
+    $this->afterPayment($r,$phone,$ptr['reservation'],$ptr['key']);
+    $booking=($this->status)($phone,$ptr['reservation'],$ptr['key']);
+    if($booking===null)$this->json(404,['error'=>'not_found']);
+    $this->json(200,['payment'=>$r,'booking'=>$booking,'key'=>$ptr['key']]);
+   }
    self::fields($b,['reservation','key']);$phone=$id->purchasePhone($_SESSION);
    if(!is_string($b['reservation'])||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$b['reservation'])||!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key']))throw new RuntimeException('invalid fields');
    if(in_array($op,['payment-start','payment-refresh'],true)){
     $fn=$op==='payment-start'?$this->payStart:$this->payRefresh;
+    if($fn===null)$this->json(404,['error'=>'not_found']);
+    $r=$fn($phone,$b['reservation'],$b['key']);
+    if($op==='payment-start')$id->rememberPayment($_SESSION,$b['reservation'],$b['key']);
+    $this->afterPayment($r,$phone,$b['reservation'],$b['key']);$this->json(200,$r);
+   }
+   if(in_array($op,['sms-send','sms-refresh'],true)){
+    $fn=$op==='sms-send'?$this->smsSend:$this->smsRefresh;
     if($fn===null)$this->json(404,['error'=>'not_found']);
     $this->json(200,$fn($phone,$b['reservation'],$b['key']));
    }
@@ -70,7 +97,7 @@ final class CustomerWeb {
    $callback=$op==='ticket'?$this->ticket:$this->status;
    $r=$callback($phone,$b['reservation'],$b['key']);$this->json($r===null?404:200,$r??['error'=>'not_found']);
   }catch(RuntimeException $e){
-   $m=$e->getMessage();$code=match($m){'verified mobile required'=>401,'csrf'=>403,'invalid fields','invalid mobile','invalid amount','invalid identifier','invalid name','invalid code','invalid code request'=>400,'quote changed','active public hold','capacity insufficient','registration closed','public event unavailable','invalid ticket type','idempotency mismatch','logout required','code unavailable','invalid code amount','payment unavailable','payment provider locked'=>409,default=>503};
+   $m=$e->getMessage();$code=match($m){'verified mobile required'=>401,'csrf'=>403,'invalid fields','invalid mobile','invalid amount','invalid identifier','invalid name','invalid code','invalid code request'=>400,'quote changed','active public hold','capacity insufficient','registration closed','public event unavailable','invalid ticket type','idempotency mismatch','logout required','code unavailable','invalid code amount','payment unavailable','payment provider locked','sms unavailable'=>409,default=>503};
    $this->json($code,['error'=>$code===503?'customer unavailable':$m]);
   }catch(Throwable){$this->json(503,['error'=>'customer unavailable']);}
  }

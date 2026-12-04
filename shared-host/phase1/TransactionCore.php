@@ -451,11 +451,9 @@ final class TransactionCore {
   });
  }
 
- /** Durable one-attempt-per-ticket claim. No network or raw recipient/payload in the ledger. */
- public function claimTicketSms(string $phone,string $res,string $key,string $provider,string $account,string $template):array{
-  self::id($res);self::payId($key);
-  if(!preg_match('/^\+989[0-9]{9}$/D',$phone)||!in_array($provider,\SoknaEvents\SmsLab\SmsContract::PROVIDERS,true)||!preg_match('/^[a-f0-9]{64}$/D',$account)||!preg_match('/^[a-f0-9]{64}$/D',$template))throw new RuntimeException('sms unavailable');
-  return $this->atomic(function()use($phone,$res,$key,$provider,$account,$template){
+ /** Caller holds a transaction. Preserve actor/event/reservation/ticket lock order. */
+ private function lockSmsOwner(string $phone,string $res,string $key):array{
+  self::id($res);self::payId($key);if(!preg_match('/^\+989[0-9]{9}$/D',$phone))throw new RuntimeException('sms unavailable');
    $actor=self::PUBLIC_AUDIT_ACTOR;$u=$this->paymentActor();
    $i=$this->row("SELECT response_safe_json FROM idempotency_records WHERE scope='public-hold' AND actor_key=? AND idem_key=? AND status='completed'",[$actor,$key]);
    if(!$i||(json_decode($i['response_safe_json'],true,16,JSON_THROW_ON_ERROR)['reservation_id']??null)!==$res)throw new RuntimeException('sms unavailable');
@@ -465,6 +463,43 @@ final class TransactionCore {
    $r=$this->row("SELECT * FROM reservations WHERE id=? AND event_id=? AND source='web' AND created_by IS NULL FOR UPDATE",[$res,$event]);$m=$this->moment();
    if(!$ev||$ev['org_id']!==$u['org_id']||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$m||!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']>=(int)$r['quantity']||!is_string($r['phone_snapshot'])||!hash_equals($r['phone_snapshot'],$phone))throw new RuntimeException('sms unavailable');
    $t=$this->row("SELECT id FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);if(!$t)throw new RuntimeException('sms unavailable');
+  return [$event,$t,$m];
+ }
+ /** Provider coordinates are internal, never projected into an HTTP response. */
+ private function smsDescriptor(?array $a,string $provider,string $account,string $template):array{
+  if(!$a)return ['state'=>'not_requested','review'=>false,'poll'=>null];
+  $safe=['state'=>$a['state'],'review'=>(bool)$a['review_required'],'poll'=>null];
+  if($a['provider']!==$provider||$a['account_revision']!==$account||$a['template_revision']!==$template){$safe['review']=true;return $safe;}
+  if($a['message_id']===null||in_array($a['state'],['delivered','failed'],true)||$a['review_required'])return $safe;
+  $now=$this->moment();$cut=(new DateTimeImmutable($now,new DateTimeZone('UTC')))->modify('-30 seconds')->format('Y-m-d H:i:s.u');
+  if($a['checked_at']!==null&&$a['checked_at']>$cut)return $safe;
+  // Reserve the poll under lock. A timeout does not fabricate a new delivery state.
+  // checked_at represents last check attempt; delivered_at is only affirmative evidence.
+  $this->q('UPDATE ticket_sms_attempts SET checked_at=?,version=version+1 WHERE id=?',[$now,$a['id']]);
+  $safe['poll']=['id'=>$a['id'],'version'=>(int)$a['version']+1,'message_id'=>$a['message_id']];
+  return $safe;
+ }
+ public function ownerSmsDescriptor(string $phone,string $res,string $key,string $provider,string $account,string $template):array{
+  return $this->atomic(function()use($phone,$res,$key,$provider,$account,$template){
+   [$event,$t]=$this->lockSmsOwner($phone,$res,$key);
+   return $this->smsDescriptor($this->row('SELECT * FROM ticket_sms_attempts WHERE ticket_id=? FOR UPDATE',[$t['id']]),$provider,$account,$template);
+  });
+ }
+ public function staffSmsDescriptor(string $actor,string $epoch,string $event,string $id,string $provider,string $account,string $template):array{
+  self::id($id);
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$provider,$account,$template){
+   $this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'reports.read');
+   $a=$this->row('SELECT * FROM ticket_sms_attempts WHERE event_id=? AND id=? FOR UPDATE',[$event,$id]);
+   if(!$a)throw new RuntimeException('sms unavailable');
+   return $this->smsDescriptor($a,$provider,$account,$template);
+  });
+ }
+ /** Durable one-attempt-per-ticket claim. No network or raw recipient/payload in the ledger. */
+ public function claimTicketSms(string $phone,string $res,string $key,string $provider,string $account,string $template):array{
+  self::id($res);self::payId($key);
+  if(!preg_match('/^\+989[0-9]{9}$/D',$phone)||!in_array($provider,\SoknaEvents\SmsLab\SmsContract::PROVIDERS,true)||!preg_match('/^[a-f0-9]{64}$/D',$account)||!preg_match('/^[a-f0-9]{64}$/D',$template))throw new RuntimeException('sms unavailable');
+  return $this->atomic(function()use($phone,$res,$key,$provider,$account,$template){
+   [$event,$t,$m]=$this->lockSmsOwner($phone,$res,$key);$actor=self::PUBLIC_AUDIT_ACTOR;
    $old=$this->row('SELECT * FROM ticket_sms_attempts WHERE ticket_id=? FOR UPDATE',[$t['id']]);
    if($old)return ['id'=>$old['id'],'claimed'=>false,'state'=>$old['state'],'review'=>(bool)$old['review_required'],'version'=>(int)$old['version']];
    $id=self::uuid();$local='0'.substr($phone,3);$mask=substr($local,0,4).'*****'.substr($local,-2);
