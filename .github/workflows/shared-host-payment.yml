@@ -48,6 +48,7 @@ jobs:
           SOKNA_DISPOSABLE_DB: 'YES'
           DB_PORT: ${{ job.services.db.ports[3306] }}
         run: |
+          php8.3 shared-host/public-identity/test-sms.php
           php8.3 -l shared-host/payment/test-payment-db.php
           docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_payment_restore; CREATE DATABASE sokna_payment_bad; GRANT ALL ON sokna_payment_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_payment_bad.* TO 'events_qa'@'%';"
           php8.3 -d memory_limit=128M shared-host/payment/test-payment-db.php

@@ -98,6 +98,61 @@ if($delivery){
  check('live provider activation remains closed even with credentials',$settings->status()===$st);
  try{$settings->change(['kind'=>'sms','action'=>'clear','version'=>1,'credentials'=>[]]);throw new RuntimeException('stale accepted');}catch(RuntimeException $e){if($e->getMessage()!=='stale provider settings')throw $e;}
  check('stale settings change cannot overwrite current revision',$settings->status()===$st);
+ // Exercise both additional providers through the installed service composition,
+ // using the same persisted OTP/SMS boundaries and only injected synthetic transport.
+ $alternates=[
+  'smsir'=>['provider'=>'smsir','api_key'=>str_repeat('S',32),'otp_template'=>'123','sender'=>'30001234','parameter'=>'Code'],
+  'melipayamak'=>['provider'=>'melipayamak','api_key'=>str_repeat('M',32),'otp_template'=>'123','sender'=>'30001234','username'=>'qa-panel'],
+  'faraz'=>['provider'=>'faraz','api_key'=>str_repeat('F',32),'otp_template'=>'qa-pattern','sender'=>'30001234','parameter'=>'code']
+ ];
+ foreach($alternates as $provider=>$cred){
+  $st=$settings->change(['kind'=>'sms','action'=>'configure','version'=>$st['version'],'credentials'=>$cred]);
+  check('private provider choice stages '.$provider,$st['sms']['provider']===$provider&&$st['sms']['configured']&&!$st['sms']['active']&&$settings->services($cfg,$c,$ring)===null&&!str_contains(json_encode($st),$cred['api_key']));
+ }
+ // Separate reservations keep one durable send per ticket and preserve prior provider test.
+ $altEvent='00000000-0000-4000-8000-000000000033';
+ $c->saveEvent($actor,'1',['id'=>$altEvent,'version'=>0,'title'=>'QA alternate SMS','venue'=>'QA','starts_at'=>$start,'ends_at'=>$end,'capacity'=>12,'slug'=>'qa-alternate-sms','summary'=>'Synthetic','price_irr'=>'0']);
+ foreach([1=>'schedule',2=>'open',3=>'publish'] as $version=>$action)$c->eventAction($actor,'1',$altEvent,$version,$action);
+ $altType=$c->tariffList($actor,'1',$altEvent)['tariffs'][0]['id'];
+ foreach(['smsir','melipayamak'] as $provider){
+  $cred=$alternates[$provider];$transportCalls=[];$otpValue=null;
+  $transport=function($url,$raw,$method,$headers)use($provider,$cred,&$transportCalls,&$otpValue){
+   $transportCalls[]=$url;
+   if($provider==='smsir'){
+    if(!in_array('x-api-key: '.$cred['api_key'],$headers,true))throw new RuntimeException('fixture header');
+    if($url==='https://api.sms.ir/v1/send/verify'){
+     $b=json_decode($raw,true,8,JSON_THROW_ON_ERROR);
+     if($method!=='POST'||$b['mobile']!=='09120000000'||$b['templateId']!==123||$b['parameters'][0]['name']!=='Code')throw new RuntimeException('fixture verify');
+     $otpValue=$b['parameters'][0]['value'];return [200,'{"status":1,"data":{"messageId":111}}'];
+    }
+    if($url==='https://api.sms.ir/v1/send/bulk'){
+     $b=json_decode($raw,true,8,JSON_THROW_ON_ERROR);
+     if($method!=='POST'||$b['mobiles']!==['09120000000']||$b['lineNumber']!==30001234||!str_contains($b['messageText'],'#ticket='))throw new RuntimeException('fixture send');
+     return [200,'{"status":1,"data":{"messageIds":[222]}}'];
+    }
+    if($url==='https://api.sms.ir/v1/send/222'&&$method==='GET'&&$raw==='')return [200,'{"status":1,"data":{"messageId":222,"deliveryState":1}}'];
+   }else{
+    parse_str($raw,$b);$base='https://rest.payamak-panel.com/api/SendSMS/';
+    if($url===$base.'BaseServiceNumber'&&$method==='POST'&&$b['username']===$cred['username']&&$b['password']===$cred['api_key']&&$b['to']==='09120000000'&&$b['bodyId']==='123'){
+     $otpValue=$b['text'];return [200,'{"RetStatus":1,"StrRetStatus":"Ok","Value":"123456789012345678"}'];
+    }
+    if($url===$base.'SendSMS'&&$method==='POST'&&$b['to']==='09120000000'&&$b['from']==='30001234'&&str_contains($b['text'],'#ticket='))return [200,'{"RetStatus":1,"StrRetStatus":"Ok","Value":"123456789012345679"}'];
+    if($url===$base.'GetDeliveries2'&&$method==='POST'&&$b['recID']==='123456789012345679'&&$b['UserName']===$cred['username'])return [200,'{"RetStatus":1,"StrRetStatus":"Ok","Value":"1"}'];
+   }
+   throw new RuntimeException('unexpected synthetic request');
+  };
+  $svc=\SoknaEvents\SmsLab\ProviderSettings::assemble($cfg,$c,$ring,$cred,null,$transport);
+  ($svc['sender'])($phone,'012345');check('installed alternate OTP transport '.$provider,$otpValue==='012345');
+  $altSel=['event'=>$altEvent,'type'=>$altType,'quantity'=>1,'code'=>null];$altQuote=$c->quotePublic($altSel);$altKey=bin2hex(random_bytes(16));
+  $held=$c->holdPublic($phone,$altSel+['first'=>'QA','last'=>'Alternate','key'=>$altKey,'event_version'=>$altQuote['event_version'],'expected_amount_irr'=>$altQuote['amount_irr']]);
+  $altRes=$held['reservation_id'];
+  // Public free hold may need the standard manual confirmation flow; same existing core.
+  if($held['status']!=='confirmed')$c->confirmManual($actor,'1',['event'=>$altEvent,'reservation'=>$altRes,'amount_irr'=>'0','method'=>'none','reference'=>null,'key'=>bin2hex(random_bytes(16))],$ring->activeCrypto());
+  check('alternate provider durable send '.$provider,$svc['sms']->request($phone,$altRes,$altKey)['state']==='accepted'&&$svc['sms']->request($phone,$altRes,$altKey)['state']==='accepted'&&count($transportCalls)===2);
+  $p->prepare('UPDATE ticket_sms_attempts SET checked_at=UTC_TIMESTAMP(6)-INTERVAL 31 SECOND WHERE reservation_id=?')->execute([$altRes]);
+  check('alternate provider durable delivery '.$provider,$svc['sms']->refresh($phone,$altRes,$altKey)['state']==='delivered'&&$svc['sms']->refresh($phone,$altRes,$altKey)['state']==='delivered'&&count($transportCalls)===3);
+ }
+ $st=$settings->change(['kind'=>'sms','action'=>'configure','version'=>$st['version'],'credentials'=>$smsCred]);
  $sendCalls=0;$statusCalls=0;$statusMode='mismatch';
  $gatewaySms=new \SoknaEvents\SmsLab\KavenegarTicketGateway($smsCred['api_key'],$smsCred['sender'],function($url,$form,$method)use(&$sendCalls,&$statusCalls,&$statusMode,$phone,$bookingKey,$smsCred){
   parse_str($form,$v);
@@ -117,12 +172,12 @@ if($delivery){
  $p->exec("UPDATE ticket_sms_attempts SET checked_at=UTC_TIMESTAMP(6)-INTERVAL 31 SECOND");
  check('wrong provider receipt cannot fabricate delivery',$sms->refresh($phone,$res,$bookingKey)['state']==='accepted'&&$statusCalls===1);
  $p->exec("UPDATE ticket_sms_attempts SET checked_at=UTC_TIMESTAMP(6)-INTERVAL 31 SECOND");
- $statusMode='delivered';$row=$p->query('SELECT * FROM ticket_sms_attempts')->fetch(PDO::FETCH_ASSOC);
+ $statusMode='delivered';$row=$p->query("SELECT * FROM ticket_sms_attempts WHERE provider='kavenegar'")->fetch(PDO::FETCH_ASSOC);
  $wrong=$c->ownerSmsDescriptor($phone,$res,$bookingKey,'kavenegar',str_repeat('0',64),$template);
  check('different provider account never receives old message coordinates',$wrong['review']&&$wrong['poll']===null);
  check('authorized staff refresh reaches exact provider status adapter',$sms->staffRefresh($actor,'1',$event,$row['id'])['state']==='delivered'&&$statusCalls===2);
  check('terminal delivery never contacts provider again',$sms->refresh($phone,$res,$bookingKey)['state']==='delivered'&&$statusCalls===2);
- $row=$p->query('SELECT * FROM ticket_sms_attempts')->fetch(PDO::FETCH_ASSOC);
+ $row=$p->query("SELECT * FROM ticket_sms_attempts WHERE provider='kavenegar'")->fetch(PDO::FETCH_ASSOC);
  $final=$c->observeTicketSms($row['id'],(int)$row['version'],$account,$template,\SoknaEvents\SmsLab\SmsContract::result('kavenegar','failed','98765','6'));
  check('delivery contradiction requires review without downgrading',$final['state']==='delivered'&&$final['review']);
  $filter=['event'=>$event,'reservation'=>$res,'before'=>null,'before_id'=>null,'limit'=>20];

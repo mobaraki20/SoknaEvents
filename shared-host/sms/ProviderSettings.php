@@ -75,7 +75,7 @@ final class ProviderSettings {
    if($op==='clear')$v[$kind]=null;
    elseif($op==='disable'){if($v[$kind]!==null)$v[$kind]['enabled']=false;}
    else{
-    if($v[$kind]===null||!self::qualified($kind)||!extension_loaded('curl')||$this->restored()||($kind==='payment'&&!$this->active($v,'sms')))throw new RuntimeException('provider activation closed');
+    if($v[$kind]===null||($kind==='sms'&&($v[$kind]['credentials']['provider']??'kavenegar')==='faraz')||!self::qualified($kind)||!extension_loaded('curl')||$this->restored()||($kind==='payment'&&!$this->active($v,'sms')))throw new RuntimeException('provider activation closed');
     $v[$kind]['enabled']=true;
    }
   }

@@ -26,9 +26,11 @@ off.addEventListener('submit',async ev=>{
 const pf=document.querySelector('#provider-form'),pn=document.querySelector('#provider-result');
 let providerState=null;
 function providerFields(){
- const kind=pf.elements.kind.value,op=pf.elements.action.value,config=op==='configure';
+ const kind=pf.elements.kind.value,op=pf.elements.action.value,config=op==='configure',sms=config&&kind==='sms',provider=pf.elements.sms_provider.value;
  document.querySelector('#provider-sms-fields').hidden=!(config&&kind==='sms');
  document.querySelector('#provider-payment-fields').hidden=!(config&&kind==='payment');
+ document.querySelector('#provider-sms-user').hidden=!(sms&&provider==='melipayamak');pf.elements.sms_username.required=sms&&provider==='melipayamak';
+ document.querySelector('#provider-sms-param').hidden=!(sms&&['faraz','smsir'].includes(provider));pf.elements.sms_parameter.required=sms&&['faraz','smsir'].includes(provider);
  for(const key of ['api_key','otp_template','sender','merchant_id'])pf.elements[key].required=config&&(kind==='sms'?key!=='merchant_id':key==='merchant_id');
  document.querySelector('#provider-enable').disabled=!(providerState?.[kind]?.qualified&&providerState?.[kind]?.configured&&providerState?.curl&&!providerState?.recovery_review_required&&(kind!=='payment'||providerState?.sms?.active));
  if(document.querySelector('#provider-enable').disabled&&op==='enable'){pf.elements.action.value='configure';providerFields();}
@@ -38,20 +40,25 @@ async function providerRefresh(){
  const s=await r.json();if(!Number.isSafeInteger(s.version)||s.version<0||typeof s.curl!=='boolean'||typeof s.recovery_review_required!=='boolean'||['sms','payment'].some(k=>!s[k]||['configured','qualified','active'].some(n=>typeof s[k][n]!=='boolean')))throw Error('provider');
  providerState=s;
  const describe=k=>s[k].active?'فعال':s[k].configured?'تنظیم شده، غیرفعال':'تنظیم نشده';
- document.querySelector('#provider-status').textContent='کاوه‌نگار: '+describe('sms')+' · زرین‌پال: '+describe('payment')+(!s.curl?' · افزونه cURL نصب نیست.':'')+(s.recovery_review_required?' · تطبیق پس از بازیابی الزامی است.':'');
+ const names={kavenegar:'کاوه‌نگار',smsir:'SMS.ir',melipayamak:'ملی‌پیامک',faraz:'فراز'};
+ document.querySelector('#provider-status').textContent=(names[s.sms.provider]||'پیامک')+': '+describe('sms')+' · زرین‌پال: '+describe('payment')+(!s.curl?' · افزونه cURL نصب نیست.':'')+(s.recovery_review_required?' · تطبیق پس از بازیابی الزامی است.':'');
  providerFields();
 }
-pf.elements.kind.onchange=providerFields;pf.elements.action.onchange=providerFields;
+pf.elements.kind.onchange=providerFields;pf.elements.action.onchange=providerFields;pf.elements.sms_provider.onchange=providerFields;
 pf.addEventListener('submit',async e=>{
  e.preventDefault();if(!providerState)return;
  const kind=pf.elements.kind.value,action=pf.elements.action.value;
  if(['clear','enable'].includes(action)&&!window.confirm(action==='clear'?'اطلاعات ذخیره‌شده حذف شود؟':'فعال‌سازی سرویس می‌تواند درخواست واقعی ایجاد کند. تأیید می‌کنید؟'))return;
  const credentials=action==='configure'?(kind==='sms'?{api_key:pf.elements.api_key.value,otp_template:pf.elements.otp_template.value,sender:pf.elements.sender.value}:{merchant_id:pf.elements.merchant_id.value}):{};
+ if(kind==='sms'&&action==='configure'&&pf.elements.sms_provider.value!=='kavenegar'){
+  credentials.provider=pf.elements.sms_provider.value;
+  if(credentials.provider==='melipayamak')credentials.username=pf.elements.sms_username.value;else credentials.parameter=pf.elements.sms_parameter.value;
+ }
  const button=pf.querySelector('button');button.disabled=true;
  try{
   const r=await post('api/providers/change',{username:pf.elements.provider_username.value,password:pf.elements.provider_password.value,change:{kind,action,version:providerState.version,credentials}});
   if(!r.ok)throw Error('provider');await providerRefresh();pn.textContent='تنظیمات ثبت شد. هیچ درخواست خارجی ارسال نشد.';
  }catch{pn.textContent='ثبت انجام نشد یا نتیجه نامشخص است. وضعیت و مجوز مدیر را بررسی کنید.';try{await providerRefresh();}catch{}}
- finally{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password'])pf.elements[k].value='';button.disabled=false;}
+ finally{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password','sms_username'])pf.elements[k].value='';button.disabled=false;}
 });
-window.addEventListener('pagehide',()=>{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password'])pf.elements[k].value='';});
+window.addEventListener('pagehide',()=>{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password','sms_username'])pf.elements[k].value='';});
