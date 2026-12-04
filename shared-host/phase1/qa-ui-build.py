@@ -41,7 +41,6 @@ for name,source in sources.items():
   data=data.replace("window.SoknaDelivery?.init();",""+Path(__file__).with_name("ticket-management.js").read_text()+"\nwindow.SoknaDelivery?.init();")
  if name=="reports.html":
   data=data.replace('<p id="finance-note" class="muted"></p>','<p id="finance-note" class="muted"></p><section id="online-payments" class="stack" hidden><h3>وضعیت پرداخت آنلاین</h3><div id="online-payment-metrics" class="report-grid"></div><p class="muted">موارد نیازمند بررسی ممکن است هم‌زمان در یکی از وضعیت‌ها شمرده شوند. مبلغ درخواست، دریافتی قطعی نیست.</p></section>')
-  data=data.replace('</section>','</section>',1)
   data=data.replace('<div id="online-payment-metrics" class="report-grid"></div>','<div id="online-payment-metrics" class="report-grid"></div>'+Path(__file__).with_name("payment-worklist.html").read_text())
  if name=="reports.js":
   data=data.replace("show('sms-open',true);","show('sms-open',false);")
@@ -54,7 +53,6 @@ for name,source in sources.items():
   data=data.replace(" return '\\uFEFF'+"," rows.push(...onlineRows(r));\n return '\\uFEFF'+")
   data=data.replace("function clear(){","function clear(){window.SoknaPaymentWorklist?.clear();")
   data=data.replace("show('online-payments',true);","show('online-payments',true);window.SoknaPaymentWorklist?.ready(r.event);")
-  data=data.replace("run(session);","run(session);",1)
   data+="\n"+Path(__file__).with_name("payment-worklist.js").read_text()
  if name=="ticket-delivery.js":
   # Reuse the qualified card renderer: owners receive JPG, staff keep PNG.

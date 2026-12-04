@@ -26,13 +26,13 @@ window.SoknaPaymentWorklist=(()=>{
  $('payment-load').onclick=()=>safeLoad(null);$('payment-next').onclick=()=>safeLoad(next);$('payment-filter').onchange=()=>safeLoad(null);$('refund-dismiss').onclick=resetForm;
  form.onsubmit=e=>{e.preventDefault();run(async()=>{
   if(!selected||!event)return;
-  const v={event,intent:selected.id,version:selected.reservation_version,amount_irr:form.elements.amount.value.trim(),method:form.elements.method.value,reference:form.elements.reference.value.trim(),reason:form.elements.reason.value.trim(),confirmed:form.elements.confirmed.checked,username:form.elements.username.value};
+  const v={event,intent:selected.id,version:selected.reservation_version,amount_irr:form.elements.amount.value.trim(),method:form.elements.method.value,reference:form.elements.reference.value.trim(),reason:form.elements.reason.value.trim(),confirmed:form.elements.confirmed.checked,username:form.elements.refund_username.value};
   const fingerprint=JSON.stringify(v);
   if(draft&&draft.fingerprint!==fingerprint){msg.textContent='نتیجه درخواست قبلی را بررسی کنید؛ برای جلوگیری از ثبت تکراری، همان درخواست را پیگیری کنید.';return;}
   if(!draft)draft={fingerprint,key:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')};
-  try{const r=await request('payment/external-refund',{...v,key:draft.key,password:form.elements.password.value});if(r.mode!=='manager_attested_external')throw Error('نتیجه نامشخص');await loadReport();await load();msg.textContent='برگشت انجام‌شده در دفتر مالی ثبت شد. هیچ انتقال وجهی انجام نشد.';}
+  try{const r=await request('payment/external-refund',{...v,key:draft.key,password:form.elements.refund_password.value});if(r.mode!=='manager_attested_external')throw Error('نتیجه نامشخص');await loadReport();await load();msg.textContent='برگشت انجام‌شده در دفتر مالی ثبت شد. هیچ انتقال وجهی انجام نشد.';}
   catch{msg.textContent='ثبت تأیید نشد. وضعیت دفتر مالی را بررسی کنید یا همان درخواست را دوباره ارسال کنید.';}
-  finally{form.elements.password.value='';}
+  finally{form.elements.refund_password.value='';}
  });};
  window.addEventListener('pagehide',clear);
  return {clear,ready};

@@ -137,6 +137,26 @@ if($delivery){
  check('restored ticket link remains deduplicated and provider off',$c3->claimTicketSms($phone,$res,$bookingKey,'kavenegar',$account,$template)['claimed']===false&&CustomerRuntime::configuration($third)===null);
  $restoredSettings=(new \SoknaEvents\SmsLab\ProviderSettings($third))->status();
  check('restored installation has no provider secrets and requires independent reconciliation',$restoredSettings['version']===0&&!$restoredSettings['sms']['configured']&&!$restoredSettings['payment']['configured']&&$restoredSettings['recovery_review_required']);
+ // Refund record is a separate manual attestation; no provider call or new schema.
+ $list=$c->paymentWorklist($actor,'1',['event'=>$event,'filter'=>'all','after'=>null,'limit'=>10]);
+ check('actual package finance worklist projects ledger separately from intent',count($list['rows'])===1&&$list['rows'][0]['received_irr']==='125000'&&$list['rows'][0]['remaining_irr']==='125000'&&!$list['rows'][0]['can_record_external_refund']);
+ $detail=$c->reservationAdjustment($actor,'1',$event,$res);
+ $cancel=$c->adjustReservation($actor,'1',['event'=>$event,'reservation'=>$res,'version'=>$detail['version'],'operation'=>'cancel','first'=>null,'last'=>null,'amount_irr'=>null,'method'=>null,'reason'=>'Synthetic cancellation','key'=>bin2hex(random_bytes(16))]);
+ $list=$c->paymentWorklist($actor,'1',['event'=>$event,'filter'=>'attention','after'=>null,'limit'=>10]);
+ check('cancelled credited reservation appears in refund worklist',$list['rows'][0]['can_record_external_refund']&&$list['rows'][0]['reservation_version']===$cancel['version']);
+ $refund=['event'=>$event,'intent'=>$credited['intent'],'version'=>$cancel['version'],'amount_irr'=>'50000','method'=>'card_to_card','reference'=>'QA-REFUND-001','reason'=>'Synthetic external refund recorded','key'=>bin2hex(random_bytes(16)),'confirmed'=>true,'username'=>$fields['admin_user'],'password'=>$fields['admin_password']];
+ $rejectRefund=function(array $b,string $error)use($c,$actor){try{$c->recordExternalRefund($actor,'1',$b);throw new RuntimeException('unexpected refund');}catch(RuntimeException $e){if($e->getMessage()!==$error)throw $e;}};
+ $rejectRefund(array_replace($refund,['password'=>'wrong synthetic password']),'invalid reauthentication');
+ check('external refund requires fresh manager credentials',(int)$p->query("SELECT COUNT(*) FROM payment_entries WHERE kind='refund'")->fetchColumn()===0);
+ $result=$c->recordExternalRefund($actor,'1',$refund);
+ check('external partial refund writes ledger and does not contact gateway',$result['mode']==='manager_attested_external'&&$result['remaining_irr']==='75000'&&count($calls)===3&&$c->retrievePublicTicket($phone,$res,$bookingKey,$ring,$root.'/media')===null);
+ check('exact refund retry returns original result',$c->recordExternalRefund($actor,'1',$refund)===$result);
+ $rejectRefund(array_replace($refund,['version'=>$result['version'],'key'=>bin2hex(random_bytes(16))]),'idempotency mismatch');
+ $rejectRefund(array_replace($refund,['version'=>$result['version'],'key'=>bin2hex(random_bytes(16)),'reference'=>'QA-REFUND-002','amount_irr'=>'75001']),'refund exceeds balance');
+ $reportFinance=$c->eventReport($actor,'1',$event);
+ check('refund reference cannot be duplicated or exceed remaining ledger',$reportFinance['online_payments']['receipts_irr']==='125000'&&$reportFinance['online_payments']['refunds_irr']==='50000'&&$reportFinance['finance']['refunds_irr']==='50000'&&$reportFinance['finance']['net_irr']==='200000');
+ $capRefund=Maintenance::capture($p,$root,$cfg,$pw);
+ check('refunded ledger can be captured by existing 28-table snapshot',$capRefund['receipt']['verified']);
  echo "DELIVERY_CANDIDATE_QA_PASS\n";
 }
 echo "PAYMENT_PACKAGE_QA_PASS; no production provider or installation\n";
