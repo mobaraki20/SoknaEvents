@@ -8,20 +8,22 @@ try{
  $origin=getenv('SOKNA_QA_ORIGIN');$root=getenv('SOKNA_QA_ROOT');$fixture=getenv('SOKNA_QA_FIXTURE');$prefix='/events';
  if(!preg_match('~^https://localhost:[0-9]{1,5}$~D',$origin)||($_SERVER['HTTP_HOST']??'')!==substr($origin,8)||realpath($fixture)!==$fixture||(fileperms($fixture)&0077)!==0)throw new RuntimeException('fixture only');
  $_SERVER['HTTPS']='on'; // The separate loopback TLS proxy terminates HTTPS for this test.
- require $root.'/control/Slots.php';
- $lock=\SoknaEvents\Update\Slots::runtimeLock($root,false);$slot=new \SoknaEvents\Update\Slots($root);$dir=$slot->activeCore();
- require $dir.'/TransactionCore.php';require $dir.'/Installer.php';require $dir.'/PortableWeb.php';
- $i=new \SoknaEvents\Install\Installer($root);$cfg=$i->readPrivate('config.json');
- if($cfg['origin']!==$origin||$cfg['prefix']!==$prefix||$cfg['db']['db_name']!=='sokna_checkout_browser')throw new RuntimeException('fixture only');
+ $web=dirname($root).'/web';if(realpath($web)!==$web)throw new RuntimeException('fixture only');
+ $_SERVER['DOCUMENT_ROOT']=$web;
  $path=parse_url($_SERVER['REQUEST_URI'],PHP_URL_PATH);$name=str_starts_with($path,$prefix.'/')?substr($path,strlen($prefix)+1):'';
- header('Cache-Control: no-store');header('Referrer-Policy: no-referrer');header('X-Content-Type-Options: nosniff');
- if(in_array($name,\SoknaEvents\Update\Slots::UI_FILES,true)&&$_SERVER['REQUEST_METHOD']==='GET'){
-  $parts=$slot->components('baseline',$cfg['schema']);$mime=match(pathinfo($name,PATHINFO_EXTENSION)){'html'=>'text/html; charset=utf-8','js'=>'application/javascript; charset=utf-8','css'=>'text/css; charset=utf-8','png'=>'image/png'};
-  header('Content-Type: '.$mime);readfile($parts['ui'].'/'.$name);exit;
+ if(in_array($name,['release-guard.js','install.css'],true)&&$_SERVER['REQUEST_METHOD']==='GET'){
+  header('Content-Type: '.($name==='release-guard.js'?'application/javascript':'text/css'));readfile($web.'/'.$name);exit;
+ }
+ if(preg_match('/^[a-z0-9-]+\.(?:html|js|css|png)$/D',$name)){
+  $_SERVER['SCRIPT_NAME']=$prefix.'/asset.php';require $web.'/asset.php';exit;
  }
  if(!str_starts_with($name,'api/')){http_response_code(404);exit;}
- [$db,$payment]=\SoknaEvents\Install\Installer::installedConnection($cfg,$dir.'/schema.sql');$c=new \SoknaEvents\SharedHost\TransactionCore($db,$payment);$ring=new \SoknaEvents\TicketKeyring($cfg['keys'],'initial');
- require $dir.'/CustomerRuntime.php';require $dir.'/ProviderSettings.php';
+ $_SERVER['SCRIPT_NAME']=$prefix.'/api.php';
+ if(!str_starts_with($name,'api/customer/')){require $web.'/api.php';exit;}
+ require $web.'/bootstrap.php';
+ sokna_dispatch(static function($installedRoot,$cfg,$c,$ring)use($root,$fixture,$origin,$prefix){
+ if($installedRoot!==$root||$cfg['origin']!==$origin||$cfg['prefix']!==$prefix||$cfg['db']['db_name']!=='sokna_checkout_browser')throw new RuntimeException('fixture only');
+ $dir=sokna_core($root);require_once $dir.'/ProviderSettings.php';
  $record=static function(string $n,array $v)use($fixture){$old=umask(0077);try{file_put_contents($fixture.'/'.$n,json_encode($v,JSON_THROW_ON_ERROR));}finally{umask($old);}};
  $sms=['api_key'=>str_repeat('Q',32),'otp_template'=>'qa-template','sender'=>'10004346'];$merchant='00000000-0000-4000-8000-000000000001';$auth='A'.str_repeat('7',35);
  $smsTransport=static function($url,$form,$method='POST')use($record,$sms,$fixture,$origin,$prefix){
@@ -54,7 +56,6 @@ try{
   }
   throw new RuntimeException('unexpected synthetic gateway request');
  };
- $services=\SoknaEvents\SmsLab\ProviderSettings::assemble($cfg,$c,$ring,$sms,['merchant_id'=>$merchant],$smsTransport,$payTransport);
- if(str_starts_with($name,'api/customer/'))\SoknaEvents\OtpLab\CustomerRuntime::web($root,$cfg,$c,$ring,$services['sender'],$services['payment'],$services['sms'])->serve();
- (new \SoknaEvents\SharedHost\PortableWeb($c,$ring,$origin,$prefix,$root.'/sessions',$root.'/media',$cfg['dummy'],$cfg['rate'],null,null,null,false,true,true))->serve();
+ return \SoknaEvents\SmsLab\ProviderSettings::assemble($cfg,$c,$ring,$sms,['merchant_id'=>$merchant],$smsTransport,$payTransport);
+ });
 }catch(Throwable){http_response_code(503);header('Content-Type: application/json');echo '{"error":"fixture unavailable"}';}

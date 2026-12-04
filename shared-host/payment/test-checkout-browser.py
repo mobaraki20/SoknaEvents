@@ -31,6 +31,9 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
  subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost","-keyout",str(key),"-out",str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
  tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key);server.socket=tls.wrap_socket(server.socket,server_side=True)
  env=os.environ|{"SOKNA_QA_ROOT":str(root),"SOKNA_QA_ORIGIN":origin,"SOKNA_QA_FIXTURE":str(fixture)}
+ # A fixture-only override points the actual bootstrap at its private sibling.
+ web=root.parent/"web";assert web.is_dir()
+ (web/"private-location.php").write_text("<?php return "+json.dumps(str(root))+";")
  manager=json.loads(subprocess.check_output(["php8.3",str(here/"qa-checkout-fixture.php"),str(root),os.environ["CHECKOUT_TOKEN_FILE"],origin],env=env))
  with (fixture/"php.log").open("w+") as log:
   php=subprocess.Popen(["php8.3","-d","display_errors=0","-S",f"127.0.0.1:{backend}",str(here/"qa-checkout-router.php")],env=env,stdout=log,stderr=log)
@@ -62,7 +65,11 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     def api(context,path,b=None,csrf=None):
      r=context.request.get(base+"/api/"+path) if b is None else context.request.post(base+"/api/"+path,data=b,headers={"Origin":origin,"X-CSRF-Token":csrf or "","Content-Type":"application/json"})
      assert r.ok,(path,r.status,r.text()[:150]);return r.json()
-    page.goto(base+"/events-public.html#qa-checkout-browser");login_customer(page,"09120000000")
+    response=page.goto(base+"/events-public.html#qa-checkout-browser")
+    check("installed asset entrypoint release stamp",response.headers.get("x-sokna-ui-release")=="baseline" and page.locator('meta[name="sokna-ui-release"]').get_attribute("content")=="baseline")
+    stale=ctx.request.get(base+"/api/customer/session",headers={"X-Sokna-UI-Release":"stale"})
+    check("installed customer dispatcher rejects stale client before composition",stale.status==409 and stale.headers.get("x-sokna-reload")=="required" and not (fixture/"otp.json").exists())
+    login_customer(page,"09120000000")
     cs=api(ctx,"customer/session");check("exact package UI authenticates customer through fake provider",cs["authenticated"] and cs["payment_ready"] and cs["sms_ready"])
     expect(page.locator("#customer-quote")).to_be_visible()
     page.locator("#customer-first").fill("QA");page.locator("#customer-last").fill("Customer")
