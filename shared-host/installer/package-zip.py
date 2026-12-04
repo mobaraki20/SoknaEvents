@@ -27,6 +27,7 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
  assert z.read('private/release-trust.pub').decode()==values['PUBLIC_KEY'] and json.loads(z.read('private/install-token.json'))['sha256']==sha(token) and json.loads(z.read('private/update-recovery.json'))['sha256']==sha(recovery)
  # Keep credentials and their verifier files out of the public inventory. All other file paths, sizes and digests can be inspected.
  inner_inventory=[{'path':n,'bytes':v['bytes'],'sha256':v['sha256'] if n not in ('private/install-token.json','private/update-recovery.json') else 'withheld: credential verifier'} for n,v in sorted(m['files'].items())]
+ probe_ht=z.read('web/.htaccess').replace(b'DirectoryIndex index.php\n',b'DirectoryIndex disabled\nDirectoryIndex index.php\n');probe_ht+=b'\n<FilesMatch "^(?:php\\.ini|user\\.ini|sokna-install\\.php)$">\n Require all denied\n</FilesMatch>\n'
  schema=z.read('private/core/schema.sql');assert len(re.findall(rb'^CREATE TABLE ',schema,re.M))==31
  del schema
 # Preserve exact accepted functions, modifying only entry location, encrypted payload read and ZIP-owned destination allowlist.
@@ -36,14 +37,19 @@ assert len(head)<100000
 start=head.index("ini_set('display_errors','0');");end=head.index('function su_fail',start);head=head[:start]+head[end:]
 assert head.count('__FILE__')==5,head.count('__FILE__')
 head=head.replace('__FILE__','SZ_ENTRY')
-a="if($f->getPathname()===SZ_ENTRY&&!$f->isLink())continue;";assert head.count(a)==1
-head=head.replace(a,"if(in_array($f->getFilename(),SZ_TOP_FILES,true)&&!$f->isLink())continue;\n  if($f->getFilename()==='SOKNA-EVENTS-CLEAN-INSTALL.zip'&&sz_retained_archive())continue;")
+start_empty=head.index('function su_empty_destination(');end_empty=head.index('function su_decrypt(',start_empty)
+head=head[:start_empty]+"function su_empty_destination(array $c):void{sz_dest($c,su_private($c),null); }\n"+head[end_empty:]
+# In the transport only, bind host plan to the authenticated payload under the existing lock.
+a='$data=su_entries($root,$zip);';assert head.count(a)==2;head=head.replace(a,a+"$data=sz_plan_data($c,$root,$data);")
+a='if(!su_matches($p,$v,$public?0644:0600))';assert head.count(a)==1;head=head.replace(a,"if(!su_matches($p,$v,$n==='web/.htaccess'?sz_host_plan($root)['mode']:($public?0644:0600)))")
+a="foreach(['.htaccess','private-location.php','bootstrap.php'] as $name)";assert head.count(a)==1;head=head.replace(a,"sz_publish_ht($c,$root);unset($public['.htaccess']);foreach(['private-location.php','bootstrap.php'] as $name)")
+a=' }finally{flock($lock,LOCK_UN);fclose($lock);}';assert head.count(a)==1;head=head.replace(a," }catch(Throwable $e){sz_rollback_ht_if_safe($c,$root);throw $e;}finally{flock($lock,LOCK_UN);fclose($lock);}")
 a='$cipher=base64_decode(SU_CIPHERTEXT,true);';assert head.count(a)==1
 head=head.replace(a,"$cipher=file_get_contents(SZ_ROOT.'/setup-package/payload.bin');")
 a='su_dir($root);if(!defined(';assert head.count(a)==1;head=head.replace(a,'su_dir($root);sz_private_probe($root);if(!defined(')
-files={'setup.php':(zdir/'setup.php').read_text().replace('@ZIP_TRUST@',values['PUBLIC_KEY']).encode(),'setup-engine.php':(head+(zdir/'engine-tail.php').read_text()).encode(),'INSTALL-FA.txt':(zdir/'INSTALL-FA.txt').read_bytes(),'setup-assets/tokens.css':(assets/'tokens.css').read_bytes(),'setup-assets/brand-icon.png':(assets/'brand-icon.png').read_bytes(),'setup-assets/setup.css':(zdir/'setup.css').read_bytes(),'setup-assets/setup.js':(zdir/'setup.js').read_bytes(),'setup-package/.htaccess':b'Options -Indexes\nRequire all denied\n','setup-package/payload.bin':payload}
-manifest={'format':'sokna-setup-zip-v1','product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':sha(raw.encode()),'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
-mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached("sokna-setup-zip-v1\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
+files={'index.php':(zdir/'index.php').read_bytes(),'index.html':(zdir/'index.html').read_bytes(),'setup.php':(zdir/'setup.php').read_text().replace('@ZIP_TRUST@',values['PUBLIC_KEY']).encode(),'setup-engine.php':(head+(zdir/'host-policy.php').read_text()+(zdir/'engine-tail.php').read_text()).encode(),'INSTALL-FA.txt':(zdir/'INSTALL-FA.txt').read_bytes(),'setup-assets/tokens.css':(assets/'tokens.css').read_bytes(),'setup-assets/brand-icon.png':(assets/'brand-icon.png').read_bytes(),'setup-assets/setup.css':(zdir/'setup.css').read_bytes(),'setup-assets/setup.js':(zdir/'setup.js').read_bytes(),'setup-package/.htaccess':b'Options -Indexes\nRequire all denied\n','setup-package/payload.bin':payload,'setup-check/.htaccess':probe_ht,'setup-check/api.php':(zdir/'probe-api.php').read_bytes(),'setup-check/asset.php':(zdir/'probe-asset.php').read_bytes(),'setup-check/index.php':(zdir/'probe-index.php').read_bytes(),'setup-check/bootstrap.php':(zdir/'probe-protected.php').read_bytes()}
+manifest={'format':'sokna-setup-zip-v2','product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':sha(raw.encode()),'web_files':{n[4:]:v for n,v in m['files'].items() if n.startswith('web/')},'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
+mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached("sokna-setup-zip-v2\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
 sig=subprocess.run(['php','-r',sign],input=json.dumps({'sk':b64(secret),'manifest':b64(mraw)}).encode(),capture_output=True,check=True).stdout;del secret,inner
 files.update({'setup-package/manifest.json':mraw,'setup-package/manifest.sig':sig})
 assert all(token not in x and recovery not in x for x in files.values())
