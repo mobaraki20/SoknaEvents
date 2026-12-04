@@ -147,7 +147,11 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   st,_,h=request('events.qa.invalid','/setup.php',plain=True);check('pre-existing SSL redirect stays intact',st==301 and h.get('Location','').startswith('https://events.qa.invalid:'))
   st,b,_=request('limits.qa.invalid','/setup.php');check('low PHP runtime limit stops before writes',st==400 and b'resource_limit' in b and not root(lowlimits).exists())
   for pre,web,filename,code in [('/host-conflict',htconflict,'.htaccess','host_settings_conflict'),('/ini-conflict',iniconflict,'.user.ini','host_settings_conflict'),('/legacy-conflict',legacyconflict,'sokna-install.php','destination_not_empty'),('/existing-site',existingsite,'index.html','destination_not_empty')]:
-   before=(web/filename).read_bytes();st,b,_=request('main.qa.invalid',pre+'/setup.php');check(pre+' named conflict is blocked without touching existing file or DB',st==400 and code.encode() in b and filename.encode() in b and (web/filename).read_bytes()==before and not root(web).exists())
+   before=(web/filename).read_bytes();st,b,_=request('main.qa.invalid',pre+'/setup.php')
+    if fpm and pre=='/ini-conflict':
+     check('native FPM startup failure before installer execution preserves destination and DB',st==500 and (web/filename).read_bytes()==before and not root(web).exists() and tablecount('sz_root')==0)
+    else:
+     check(pre+' named conflict is blocked without touching existing file or DB',st==400 and code.encode() in b and filename.encode() in b and (web/filename).read_bytes()==before and not root(web).exists())
   st,b,_=request('routing.qa.invalid','/setup.php',fields('sz_root',mode='prepare',routing_proof=''),extra={'Accept':'application/json'});check('real AllowOverride None refuses prepare before DDL and leaves destination unchanged',st==400 and json.loads(b)['code']=='routing_unverified' and request('routing.qa.invalid','/setup-check/api/ping')[0]==404 and not root(norewrite).exists() and tablecount('sz_root')==0)
   check('HTTP fails with actionable page',request('root.qa.invalid','/setup.php',plain=True)[0]==400 and b'https_required' in request('root.qa.invalid','/setup.php',plain=True)[1] and not root(independent).exists())
   st,b,_=request('sodium.qa.invalid','/setup.php');check('missing Sodium verification function fails with Persian UI and no writes',st==400 and b'sodium_missing' in b and not root(nosodium).exists())
