@@ -40,7 +40,7 @@ final class EmergencyExport {
    if(!is_string($v['password']??null)||!preg_match('/^[a-f0-9]{64}$/D',$v['password'])||($v['id']??null)!==hash('sha256',$v['password'])||($r['vault_id']??null)!==$v['id'])throw new RuntimeException('recovery unavailable');
    $hash=$r['schema']??null;if(!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash)||!is_string($r['release']??null))throw new RuntimeException('recovery unavailable');
    $schema=self::read($store.'/schema-'.$hash.'.json',1048576)['schema']??null;if(!is_string($schema)||hash('sha256',$schema)!==$hash)throw new RuntimeException('recovery unavailable');
-   $rescue=$root.'/rescue';require_once $rescue.'/TicketKeyring.php';require_once $rescue.'/Maintenance.php';
+   $rescue=$root.'/rescue';(new Slots($root))->verifyRescue();require_once $rescue.'/TicketKeyring.php';require_once $rescue.'/Maintenance.php';
    \SoknaEvents\Recovery\maintenance_secure_backup_validate_passphrase($password);
    $work=\SoknaEvents\Recovery\Maintenance::workspace($store);$plain=$work.'/payload.zip';$export=$work.'/recovery.skb';$verify=$work.'/verify.zip';
    \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($path,$plain,$v['password']);

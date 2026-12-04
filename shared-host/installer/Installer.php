@@ -85,6 +85,12 @@ final class Installer {
   if($engine!==null&&$engine!=='dual'&&self::databaseEngine($p)!==$engine)throw new RuntimeException('schema_engine');
   return $p;
  }
+ /** Exact common target schema must represent the signed engine-specific steps
+  * appended to the active source contract, never a different table definition. */
+ public static function assertPaymentMigration(string $source,string $target,PDO $p,array $steps):void{
+  $engine=self::databaseEngine($p);
+  if(self::candidateEngine($source)!==null||self::candidateEngine($target)!=='dual'||count($steps)!==3||self::statements($target,$engine)!==[...self::statements($source,$engine),...array_column($steps,'sql')])throw new RuntimeException('payment schema contract');
+ }
  public static function schemaHasPayment(string $schema):bool{return self::candidateEngine($schema)!==null;}
  /** A verified release may connect during a journaled migration, before all target tables exist. */
  public static function connectSchema(array $b,string $schema,string $expected):PDO{

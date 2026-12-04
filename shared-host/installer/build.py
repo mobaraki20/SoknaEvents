@@ -57,6 +57,8 @@ if trust:
  for name in ["brand-display.js","brand-icon.png","brand.html","brand.js","camera.js","components.css","events-public.html","events-public.js","events.css","events.html","events.js","maintenance.html","maintenance.js","qr-code.js","registration.css","registration.html","registration.js","reports.css","reports.html","reports.js","sms-report.js","staff.css","staff.html","staff.js","ticket-delivery.js","tokens.css","users.html","users.js","visual-snapshot.js"]:shutil.move(web/name,ui/name)
  for name in ["Control.php","MigrationControl.php"]:shutil.copyfile(Path("shared-host/update")/name,engine/name)
  for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","TicketKeyring.php","TicketCrypto.php"]:shutil.copyfile(core/name,rescue/name)
+ rescue_manifest={"format":"sokna-rescue-v2","files":{p.name:{"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted(rescue.iterdir())}}
+ (private/"rescue-manifest.json").write_text(json.dumps(rescue_manifest,sort_keys=True));(private/"rescue-manifest.json").chmod(0o600)
  shutil.copyfile(ins/"release-guard.js",web/"release-guard.js")
  shutil.copyfile(ins/"asset.php",web/"asset.php");shutil.copyfile(ins/"emergency.php",web/"emergency.php")
  p=web/".htaccess";p.write_text(p.read_text().replace("install|restore|update","install|restore|update|emergency|asset").replace("RewriteEngine On","RewriteEngine On\nRewriteRule ^(?!(?:install\\.css|release-guard\\.js)$)[a-z0-9-]+\\.(html|js|css|png)$ asset.php [END]"))

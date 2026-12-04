@@ -24,6 +24,13 @@ final class MigrationControl {
   [$p]=\SoknaEvents\Install\Installer::installedConnection($cfg,$dir.'/schema.sql');
   $plan=$this->journal->validatePlan($m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema']);
   if(MigrationJournal::fingerprint($p)!==$plan['steps'][0]['before'])throw new RuntimeException('schema drift');
+  if($plan['format']===MigrationJournal::PAYMENT_FORMAT){
+   $target=$this->slots->verifySlot($m['release'],$m['schema'])['path'];
+   \SoknaEvents\Install\Installer::assertPaymentMigration(file_get_contents($dir.'/schema.sql'),file_get_contents($target.'/schema.sql'),$p,$plan['steps']);
+   if(array_column($plan['steps'],'sql')!==MigrationJournal::paymentStatements($p))throw new RuntimeException('payment schema contract');
+   // Fail before DDL if a conflicting reserved actor already exists.
+   $p->beginTransaction();try{\SoknaEvents\Install\Installer::ensureAuditPrincipal($p);}finally{$p->rollBack();}
+  }
   $r=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($p,$this->root,$cfg);
   $this->journal->start($p,$m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema'],$r['receipt'],$this->context($cfg,$m));
  }

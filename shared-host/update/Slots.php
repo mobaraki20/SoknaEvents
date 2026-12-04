@@ -12,6 +12,7 @@ final class Slots {
  public const FORMAT='sokna-events-code-update-v1';
  public const MAX_BYTES=33554432;
  public const MAX_FILES=128;
+ public const RESCUE_FILES=['BusinessSnapshot.php','Maintenance.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php'];
  public const CORE_FILES=['Appearance.php','AutomaticOffers.php','BackupPolicy.php','BackupWorker.php','BusinessSnapshot.php','EventCatalog.php','ImageCodec.php','Installer.php','Maintenance.php','PortableWeb.php','ReadBoundary.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php','TransactionCore.php','VisualSnapshot.php','backup-worker.php','schema.sql'];
  public const UI_FILES=['brand-display.js','brand-icon.png','brand.html','brand.js','camera.js','components.css','events-public.html','events-public.js','events.css','events.html','events.js','maintenance.html','maintenance.js','qr-code.js','registration.css','registration.html','registration.js','reports.css','reports.html','reports.js','sms-report.js','staff.css','staff.html','staff.js','ticket-delivery.js','tokens.css','users.html','users.js','visual-snapshot.js'];
  public const ENGINE_FILES=['Control.php','MigrationControl.php'];
@@ -73,7 +74,8 @@ final class Slots {
    $sig=base64_decode($m['plan_sig'],true);if($sig===false)self::fail('migration signature');
    require_once __DIR__.'/MigrationJournal.php';
    $plan=(new MigrationJournal($this->root))->validatePlan($m['plan'],$sig,$m['source_schema'],$m['schema']);
-   if($plan['format']!==MigrationJournal::FORMAT)self::fail('unsupported update'); // payment migration qualification only
+   if($plan['format']===MigrationJournal::PAYMENT_FORMAT)$this->verifyRescue();
+   elseif($plan['format']!==MigrationJournal::FORMAT)self::fail('unsupported update');
   }
   return $m;
  }
@@ -100,6 +102,16 @@ final class Slots {
  private function verifyFiles(string $dir,array $files):void{
   self::privateDir($dir);$actual=array_values(array_diff(scandir($dir),['.','..']));sort($actual);$want=array_keys($files);sort($want);if($actual!==$want)self::fail('file set');
   foreach($files as $n=>$r){$p=$dir.'/'.$n;if(!is_file($p)||is_link($p)||realpath($p)!==$p||filesize($p)!==$r['bytes']||hash_file('sha256',$p)!==$r['sha256'])self::fail('file integrity');if(str_ends_with($n,'.php'))token_get_all(self::read($p,self::MAX_BYTES),TOKEN_PARSE);}
+ }
+ /** New fixed loader requires the rescue code bundled with this baseline.
+  * The active/candidate core cannot substitute an emergency validator. */
+ public function verifyRescue():void{
+  $m=self::decode(self::read($this->root.'/rescue-manifest.json'));
+  self::exact($m,['format','files']);
+  if($m['format']!=='sokna-rescue-v2'||!is_array($m['files']))self::fail('rescue contract');
+  self::exact($m['files'],self::RESCUE_FILES);
+  foreach($m['files'] as $r){if(!is_array($r))self::fail('rescue contract');self::exact($r,['bytes','sha256']);self::digest($r['sha256']);if(!is_int($r['bytes'])||$r['bytes']<1||$r['bytes']>self::MAX_BYTES)self::fail('rescue contract');}
+  $this->verifyFiles($this->root.'/rescue',$m['files']);
  }
  private function componentCatalog(array $c):int{
   self::exact($c,['ui','engine']);$sum=0;

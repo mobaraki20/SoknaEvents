@@ -9,7 +9,7 @@ import stat
 import zipfile
 
 ENGINES = ('mysql-8.0', 'mariadb-10.6')
-CHECKS = ('first_use', 'signed_update', 'migration', 'independent_recovery')
+CHECKS = ('first_use', 'signed_update', 'migration', 'independent_recovery', 'payment_upgrade', 'payment_recovery')
 HEX = re.compile(r'[0-9a-f]{64}\Z')
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 
@@ -84,7 +84,7 @@ def freeze_update(source, output):
         require(src.getinfo('manifest.json').file_size <= 65536, 'update manifest size')
         manifest = load(src.read('manifest.json'))
         require(manifest.get('product') == 'sokna-events' and
-                manifest.get('release') in ('qa-core-two', 'qa-migration-three'), 'disposable update only')
+                manifest.get('release') in ('qa-core-two', 'qa-migration-three', 'qa-payment-four'), 'disposable update only')
         expected = {'manifest.json', 'manifest.sig'} | {'core/' + n for n in manifest['files']}
         for kind, catalog in manifest.get('components', {}).items():
             require(kind in ('ui', 'engine'), 'update component')
@@ -118,12 +118,12 @@ def aggregate(receipts, commit, run, attempt):
         require(engine in ENGINES and engine not in by_engine, 'engine receipt')
         require(r.get('checks') == dict.fromkeys(CHECKS, 'PASS'), 'incomplete acceptance')
         packages = r.get('packages', {})
-        require(set(packages) == {'clean', 'code_update', 'migration'}, 'package set')
+        require(set(packages) == {'clean', 'code_update', 'migration', 'payment_clean', 'payment_migration'}, 'package set')
         for package in packages.values():
             require(isinstance(package, str) and HEX.fullmatch(package), 'package SHA')
         by_engine[engine] = packages
     require(set(by_engine) == set(ENGINES), 'missing engine')
-    for kind in ('clean', 'code_update'):
+    for kind in ('clean', 'code_update', 'payment_clean'):
         require(len({p[kind] for p in by_engine.values()}) == 1, 'cross-engine ZIP mismatch: ' + kind)
     return {'format': 1, 'source_commit': commit, 'run_id': run, 'run_attempt': attempt,
             'classification': 'QA_EXACT_ZIP_ACCEPTED_NOT_PRODUCTION', 'packages': by_engine,
