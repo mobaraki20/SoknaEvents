@@ -4,6 +4,10 @@ import base64,hashlib,json,os,re,secrets,shutil,subprocess,sys,zipfile
 from pathlib import Path
 # Explicit disposable CI mode. Predictable credentials are NEVER for a real host.
 qa_commit=os.environ.get("SOKNA_FACTORY_QA_COMMIT")
+private_commit=os.environ.get("SOKNA_FACTORY_PRIVATE_COMMIT")
+if private_commit:
+ if qa_commit or os.environ.get("GITHUB_ACTIONS")=="true" or not re.fullmatch(r"[0-9a-f]{40}",private_commit) or not os.environ.get("SOKNA_UPDATE_PUBLIC_KEY"):
+  raise RuntimeError("private owner test build must stay outside public CI")
 if qa_commit:
  if os.environ.get("GITHUB_ACTIONS")!="true" or not re.fullmatch(r"[0-9a-f]{40}",qa_commit) or subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()!=qa_commit:
   raise RuntimeError("disposable CI source binding")
@@ -22,7 +26,7 @@ shutil.copyfile(ins/"Installer.php",core/"Installer.php")
 schema_profile=os.environ.get("SOKNA_FACTORY_SCHEMA","legacy-v1")
 if schema_profile not in ("legacy-v1","payment-v2","delivery-v3"):raise RuntimeError("schema profile")
 if schema_profile in ("payment-v2","delivery-v3"):
- if not qa_commit:raise RuntimeError("payment schema is QA only until publication qualification")
+ if not qa_commit and not (private_commit and schema_profile=="delivery-v3"):raise RuntimeError("candidate schema requires explicit QA or private owner test profile")
  schema=subprocess.check_output(["php","-r",r'require $argv[1];echo \SoknaEvents\Install\Installer::canonicalPaymentSchema(file_get_contents($argv[2]),file_get_contents($argv[3]));',str(ins/"Installer.php"),str(src/"schema.sql"),"shared-host/payment/candidate.sql"])
  (core/"schema.sql").write_bytes(schema)
  for name in ["CheckoutRequest.php","CustomerIdentity.php","CustomerRuntime.php","CustomerWeb.php","FileOtpStore.php","OtpLab.php","OtpSmsSender.php","SmsContract.php"]:shutil.copyfile(Path("shared-host/public-identity")/name,core/name)
@@ -82,10 +86,11 @@ token=fixture_token('install')
 (private/"install-token.json").chmod(0o600)
 manifest={"release":"shared-host-first-use-qa1","status":"PRIVATE_FIRST_USE_QA_NOT_PRODUCTION","files":{},"directories":["private/releases"] if trust else []}
 if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"disposable-ci-v1","schema_profile":schema_profile})
+if private_commit:manifest.update({"source_commit":private_commit,"factory_profile":"owner-private-test-v1","schema_profile":schema_profile,"status":"PRIVATE_INTEGRATED_TEST_INSTALL_NOT_PRODUCTION"})
 for f in sorted(root.rglob("*")):
  if f.is_file():manifest["files"][f.relative_to(root).as_posix()]={"bytes":f.stat().st_size,"sha256":hashlib.sha256(f.read_bytes()).hexdigest()}
 (root/"MANIFEST.json").write_text(json.dumps(manifest,indent=2))
-zip_path=out/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+zip_path=out/("SOKNA-EVENTS-PRIVATE-INTEGRATED-TEST.zip" if private_commit else "SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip")
 with zipfile.ZipFile(zip_path,"w",compression=zipfile.ZIP_DEFLATED) as z:
  for f in sorted(root.rglob("*")):
   if f.is_file():

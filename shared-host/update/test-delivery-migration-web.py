@@ -32,6 +32,15 @@ with sync_playwright() as p:
  page.locator("form button").click();page.wait_for_load_state("domcontentloaded")
  expect(page.locator("#installed")).to_be_visible(timeout=60000)
  check("28-table exact ZIP installs independently",api(clean,"public/brand")["display_name"]==d["brand"])
+ check("28-table customer service remains disabled on clean install",ctx.request.get(origin+clean+"/api/customer/session").status==404)
+ cs=api(clean,"session");ccsrf=api(clean,"login",{"username":d["admin_user"],"password":d["admin_password"]},cs["csrf"])["csrf"]
+ page.goto(origin+clean+"/maintenance.html");expect(page.locator("#provider-panel")).to_be_visible(timeout=15000)
+ form=page.locator("#provider-form")
+ form.locator("[name=api_key]").fill("Q"*32);form.locator("[name=otp_template]").fill("qa-template");form.locator("[name=sender]").fill("12345")
+ form.locator("[name=provider_username]").fill(d["admin_user"]);form.locator("[name=provider_password]").fill(d["admin_password"]);form.locator("button").click()
+ expect(page.locator("#provider-result")).to_contain_text("ثبت",timeout=15000)
+ expect(page.locator("#provider-enable")).to_be_disabled()
+ check("actual manager provider form stages synthetic settings without opening the customer gate",ctx.request.get(origin+clean+"/api/customer/session").status==404)
  s=api(src,"session");csrf=api(src,"login",{"username":b["admin_user"],"password":b["admin_password"]},s["csrf"])["csrf"]
  event=str(uuid.uuid4());start=datetime.now(ZoneInfo("Asia/Tehran"))+timedelta(days=2)
  api(src,"manage/save",{"id":event,"version":0,"title":"QA delivery migration","venue":"Synthetic","starts_at":start.strftime("%Y-%m-%dT%H:%M"),"ends_at":(start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),"capacity":10,"slug":"delivery-migration-qa","summary":"Synthetic","price_irr":"125000"},csrf)

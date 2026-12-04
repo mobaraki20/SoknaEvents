@@ -422,12 +422,16 @@ jobs:
           packages={"clean":clean,"code_update":t/"signed-update.zip","migration":t/"signed-migration.zip","payment_clean":t/"payment-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip","payment_migration":t/"signed-payment-migration.zip","delivery_clean":t/"delivery-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip","delivery_migration":t/"signed-delivery-migration.zip"}
           report={"format":1,"source_commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"engine":os.environ["FACTORY_ENGINE"],"checks":dict.fromkeys(("first_use","signed_update","migration","independent_recovery","payment_upgrade","payment_recovery","delivery_upgrade","delivery_recovery"),"PASS"),"packages":{k:hashlib.sha256(p.read_bytes()).hexdigest() for k,p in packages.items()},"production_authorized":False}
           (t/"factory-receipt.json").write_text(json.dumps(report,sort_keys=True))
+          import zipfile
+          with zipfile.ZipFile(packages["delivery_clean"]) as archive:(t/"delivery-clean-manifest.json").write_bytes(archive.read("MANIFEST.json"))
           print(json.dumps(report,sort_keys=True))
           PY
       - uses: actions/upload-artifact@v4
         with:
           name: events-factory-receipt-${{ matrix.receipt }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/factory-receipt.json
+          path: |
+            ${{ runner.temp }}/factory-receipt.json
+            ${{ runner.temp }}/delivery-clean-manifest.json
           if-no-files-found: error
       - name: Safe installation diagnostic
         if: failure()
@@ -456,6 +460,27 @@ jobs:
       - name: Compare original hashes and require both engines from the same run
         run: |
           python shared-host/factory/receipt.py aggregate "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" evidence/*/factory-receipt.json | tee factory-decision.json
+      - name: Export already-public source inputs only for offline private build
+        run: |
+          set -euo pipefail
+          mkdir source-inputs
+          a="$(find evidence -path '*mysql-8.0*' -name delivery-clean-manifest.json)"
+          b="$(find evidence -path '*mariadb-10.6*' -name delivery-clean-manifest.json)"
+          test -f "$a" && test -f "$b"
+          cmp "$a" "$b"
+          cp "$a" source-inputs/qa-delivery-manifest.json
+          cp factory-decision.json source-inputs/
+          paths=(shared-host qa/staff-browser-v0450/public qa/brand-web-v0471/public qa/private-stage-v0465/public qa/visual-web-v0473/candidate/visual-snapshots/public qa/lifecycle-web-v0475/candidate/staff-lifecycle/public qa/brand-web-v0471/candidate/brand/public)
+          git archive --format=tar.gz --output=source-inputs/source.tar.gz "$GITHUB_SHA" "${paths[@]}"
+          git ls-tree -r --full-tree "$GITHUB_SHA" -- "${paths[@]}" > source-inputs/source-git-tree.txt
+          git rev-parse "$GITHUB_SHA^{tree}" > source-inputs/commit-tree.txt
+          sha256sum source-inputs/source.tar.gz source-inputs/source-git-tree.txt
+          # Never upload the generated installation ZIP, tokens, private keys or provider settings.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: events-offline-source-inputs-${{ github.run_attempt }}
+          path: source-inputs/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: events-factory-decision-${{ github.run_attempt }}

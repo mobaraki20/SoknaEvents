@@ -49,9 +49,9 @@ pf.addEventListener('submit',async e=>{
  const credentials=action==='configure'?(kind==='sms'?{api_key:pf.elements.api_key.value,otp_template:pf.elements.otp_template.value,sender:pf.elements.sender.value}:{merchant_id:pf.elements.merchant_id.value}):{};
  const button=pf.querySelector('button');button.disabled=true;
  try{
-  const r=await post('api/providers/change',{username:pf.elements.username.value,password:pf.elements.password.value,change:{kind,action,version:providerState.version,credentials}});
+  const r=await post('api/providers/change',{username:pf.elements.provider_username.value,password:pf.elements.provider_password.value,change:{kind,action,version:providerState.version,credentials}});
   if(!r.ok)throw Error('provider');await providerRefresh();pn.textContent='تنظیمات ثبت شد. هیچ درخواست خارجی ارسال نشد.';
  }catch{pn.textContent='ثبت انجام نشد یا نتیجه نامشخص است. وضعیت و مجوز مدیر را بررسی کنید.';try{await providerRefresh();}catch{}}
- finally{for(const k of ['api_key','otp_template','sender','merchant_id','password'])pf.elements[k].value='';button.disabled=false;}
+ finally{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password'])pf.elements[k].value='';button.disabled=false;}
 });
-window.addEventListener('pagehide',()=>{for(const k of ['api_key','otp_template','sender','merchant_id','password'])pf.elements[k].value='';});
+window.addEventListener('pagehide',()=>{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password'])pf.elements[k].value='';});
