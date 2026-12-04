@@ -16,7 +16,7 @@ jobs:
           apt-get update -qq
           mkdir public-libs
           cd public-libs
-          apt-get download libicu72 libavif15 libldap-2.5-0 libgav1-1 librav1e0 libsvtav1enc1 libyuv0 libdav1d6 libaom3 libsasl2-2 libgnutls30 libnettle8 libhogweed6 libgmp10 libp11-kit0 libidn2-0 libunistring2 libtasn1-6 libffi8 libkrb5-3 libk5crypto3 libcom-err2 libkrb5support0 libkeyutils1
+          apt-get download libabsl20220623 libavif15 libldap-2.5-0 libgav1-1 librav1e0 libsvtav1enc1 libyuv0 libdav1d6 libaom3 libsasl2-2 libgnutls30 libnettle8 libhogweed6 libgmp10 libp11-kit0 libidn2-0 libunistring2 libtasn1-6 libffi8 libkrb5-3 libk5crypto3 libcom-err2 libkrb5support0 libkeyutils1
           sha256sum *.deb > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
