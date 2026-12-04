@@ -1,0 +1,10 @@
+<form id="ticket-management" class="panel stack" hidden>
+ <h2>مدیریت و صدور مجدد بلیت</h2><p id="reissue-person"></p><p id="reissue-state" role="status"></p>
+ <div id="reissue-fields" class="stack" hidden><p class="notice">صدور مجدد، QR قبلی را باطل می‌کند. مبلغ و اطلاعات مالی تغییر نمی‌کند.</p>
+ <label for="reissue-reason">علت صدور مجدد</label><textarea id="reissue-reason" maxlength="250" required></textarea>
+ <label for="reissue-user">نام کاربری مدیر</label><input id="reissue-user" autocomplete="username" required>
+ <label for="reissue-password">رمز عبور مدیر</label><input id="reissue-password" type="password" autocomplete="current-password" required>
+ <label><input id="reissue-ack" type="checkbox" required> ابطال بلیت قبلی را تأیید می‌کنم.</label>
+ <button class="btn primary" id="reissue-submit" type="submit">صدور مجدد بلیت</button></div>
+ <button class="btn" id="reissue-close" type="button">بستن</button>
+</form>

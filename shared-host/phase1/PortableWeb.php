@@ -5,7 +5,7 @@ use SoknaEvents\TicketKeyring;use RuntimeException;use Throwable;use PDOExceptio
 require_once __DIR__.'/TransactionCore.php';
 /** Candidate API boundary. Only the isolated QA front controller may instantiate this version. */
 final class PortableWeb {
- public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret,private ?\Closure $backup=null,private ?\Closure $backupStatus=null,private ?\Closure $offsite=null,private bool $reissueEnabled=false){
+ public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $origin,private string $prefix,private string $sessionDir,private string $mediaDir,private string $dummy,private string $rateSecret,private ?\Closure $backup=null,private ?\Closure $backupStatus=null,private ?\Closure $offsite=null,private bool $reissueEnabled=false,private bool $managerReissueEnabled=false){
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?$~D',$origin)||!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix))throw new RuntimeException('invalid route configuration');
   foreach([$sessionDir,$mediaDir] as $path)if(realpath($path)!==$path||!is_dir($path)||(fileperms($path)&0077)!==0||!is_writable($path))throw new RuntimeException('private storage unavailable');
  }
@@ -36,7 +36,7 @@ final class PortableWeb {
    $_SESSION['csrf']??=bin2hex(random_bytes(32));$a=$_SESSION['actor']??null;$e=$_SESSION['epoch']??null;
    $auth=is_string($a)&&is_string($e)&&is_int($_SESSION['expires']??null)&&$_SESSION['expires']>time()&&$c->valid($a,$e);
    $stale=$a!==null&&!$auth;if($stale)$this->fresh();
-   if($method==='GET'&&$path==='/api/session')$this->json(200,['authenticated'=>$auth,'csrf'=>$_SESSION['csrf'],'staff_admin'=>$auth&&$c->feature($a,$e,'iam.manage'),'staff_lifecycle'=>$auth&&$c->feature($a,$e,'iam.manage'),'brand_settings'=>$auth&&$c->feature($a,$e,'brand.manage'),'maintenance'=>$this->backup!==null&&$auth&&$c->canMaintain($a,$e)]);
+   if($method==='GET'&&$path==='/api/session')$this->json(200,['authenticated'=>$auth,'csrf'=>$_SESSION['csrf'],'staff_admin'=>$auth&&$c->feature($a,$e,'iam.manage'),'staff_lifecycle'=>$auth&&$c->feature($a,$e,'iam.manage'),'brand_settings'=>$auth&&$c->feature($a,$e,'brand.manage'),'maintenance'=>$this->backup!==null&&$auth&&$c->canMaintain($a,$e)]+($this->managerReissueEnabled?['ticket_management'=>$auth&&$c->feature($a,$e,'iam.manage')]:[]));
    if($method==='GET'&&$path==='/api/media/image')$this->image($c->eventImage($auth?$a:null,$auth?$e:null,$_GET['id']??'',$this->mediaDir));
    if($method!=='POST')$this->json(405,['error'=>'method']);
    if(($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->json(403,['error'=>'origin']);
@@ -91,6 +91,8 @@ final class PortableWeb {
     '/api/confirm'=>$c->confirmManual($a,$e,$b,$this->ring->activeCrypto()),
     '/api/expire'=>$this->checked($b,['event','limit'],fn()=>['expired'=>$c->expireHolds($a,$e,$b['event'],$b['limit'])]),
     '/api/ticket/reissue'=>$this->reissueEnabled?$c->reissueTicket($a,$e,$b,$this->ring->activeCrypto()):null,
+    '/api/ticket/manage'=>$this->managerReissueEnabled?$this->checked($b,['event','reservation'],fn()=>$c->ticketManagement($a,$e,$b['event'],$b['reservation'])):null,
+    '/api/ticket/reissue-authorized'=>$this->managerReissueEnabled?$c->reissueAuthorized($a,$e,$b,$this->ring->activeCrypto()):null,
     '/api/ticket/retrieve'=>$this->checked($b,['event','reservation'],fn()=>$c->retrieveTicket($a,$e,$b['event'],$b['reservation'],$this->ring,null,$this->mediaDir)),
     '/api/qr/preview'=>$this->checked($b,['event','token'],fn()=>$c->previewQr($a,$e,$b['event'],$b['token'])),
     '/api/qr/admit'=>$this->checked($b,['event','token','quantity','key'],fn()=>$c->admitQr($a,$e,$b['event'],$b['token'],$b['quantity'],$b['key'])),

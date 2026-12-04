@@ -450,14 +450,39 @@ final class TransactionCore {
    return $this->ticketMaterial($ev,$actor,$event,$res,$ring,null,$mediaRoot,'public.ticket.material_requested');
   });
  }
+ /** Safe, event-scoped management detail. No token, key or financial data. */
+ public function ticketManagement(string $actor,string $epoch,string $event,string $res):array{
+  self::id($res);
+  return $this->atomic(function()use($actor,$epoch,$event,$res){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');
+   $this->requirePermission($actor,$event,'tickets.distribute');
+   $this->requirePermission($actor,$event,'iam.manage');
+   $r=$this->row('SELECT status,admitted_count FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
+   $t=$this->row("SELECT version FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);
+   if(!$r)throw new RuntimeException('reissue unavailable');
+   $ok=$r['status']==='confirmed'&&(int)$r['admitted_count']===0&&$t!==null&&in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']>$this->moment();
+   return ['reservation'=>$res,'ticket_version'=>$t===null?null:(int)$t['version'],'can_reissue'=>$ok];
+  });
+ }
+ public function reissueAuthorized(string $actor,string $epoch,array $b,TicketCrypto $crypto):array{
+  self::fields($b,['event','reservation','ticket_version','reason','key','username','password']);
+  if(!is_string($b['username'])||!is_string($b['password']))throw new RuntimeException('invalid fields');
+  $this->ticketManagement($actor,$epoch,$b['event'],$b['reservation']);
+  $hash=$this->managerReauth($actor,$epoch,$b['username'],$b['password'],null);
+  unset($b['username'],$b['password']);return $this->reissueTicket($actor,$epoch,$b,$crypto,$hash);
+ }
  /** Privileged replacement, never a new sale. Keep immutable display/brand and ledger.
   * No replacement after any admission; exact retry returns only safe IDs, never a token. */
- public function reissueTicket(string $actor,string $epoch,array $b,TicketCrypto $crypto):array{
+ public function reissueTicket(string $actor,string $epoch,array $b,TicketCrypto $crypto,?string $verifiedHash=null):array{
   self::fields($b,['event','reservation','ticket_version','reason','key']);
   $event=self::id($b['event']);$res=self::id($b['reservation']);$version=$b['ticket_version'];$reason=$b['reason'];$key=$b['key'];
   if(!is_int($version)||$version<1||$version>=2147483647||!is_string($reason)||!self::privateNote($reason,250)||trim($reason)===''||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
-  return $this->atomic(function()use($actor,$epoch,$event,$res,$version,$reason,$key,$crypto){
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$version,$reason,$key,$crypto,$verifiedHash){
    $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'tickets.distribute');
+   if($verifiedHash!==null){
+    $this->requirePermission($actor,$event,'iam.manage');$u=$this->row('SELECT password_hash FROM users WHERE id=?',[$actor]);
+    if(!$u||!hash_equals($u['password_hash'],$verifiedHash))throw new RuntimeException('invalid reauthentication');
+   }
    $moment=$this->moment();$old=$this->idem('ticket-reissue',$actor,$key,[$event,$res,$version,$reason],$moment);if($old!==null)return $old;
    $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
    if(!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']!==0||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$moment)throw new RuntimeException('reissue unavailable');

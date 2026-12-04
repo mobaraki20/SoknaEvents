@@ -25,6 +25,18 @@ for name,source in sources.items():
   data=data.replace("</head>",'<script defer src="brand-display.js"></script></head>')
   if name=="registration.html": data=data.replace('<script defer src="ticket-delivery.js">','<script defer src="visual-snapshot.js"></script><script defer src="ticket-delivery.js">')
   data=data.replace('<script defer src="sms-report.js"></script>','')
+ if name=="registration.html":
+  panel=Path(__file__).with_name("ticket-management.html").read_text()
+  data=data.replace('<section id="ticket-card"',panel+'<section id="ticket-card"')
+ if name=="registration.js":
+  data=data.replace("let csrf='',auth=false,","let ticketManage=false,reissueDraft=null;\nlet csrf='',auth=false,")
+  data=data.replace("function clear(){","function clear(){clearReissue();").replace("async function page(after=null){","async function page(after=null){clearReissue();")
+  data=data.replace("csrf=d.csrf;view(d.authenticated);","csrf=d.csrf;ticketManage=d.ticket_management===true;view(d.authenticated);")
+  data=data.replace("return el;});if(!nodes.length)","if(ticketManage&&x.status==='confirmed'){const b=document.createElement('button');b.type='button';b.className='btn reissue-open';b.textContent='مدیریت بلیت';b.onclick=()=>openReissue(x);el.append(b);}return el;});if(!nodes.length)")
+  data=data.replace("||!!adjustDraft","||!!adjustDraft||!!reissueDraft").replace("||adjustDraft","||adjustDraft||reissueDraft")
+  data=data.replace("function dirty(){return !!confirmDraft","function dirty(){return !!reissueDraft||!!confirmDraft")
+  data=data.replace("function lock(v){","function lock(v){").replace("function clear(){","function clear(){")
+  data=data.replace("window.SoknaDelivery?.init();",""+Path(__file__).with_name("ticket-management.js").read_text()+"\nwindow.SoknaDelivery?.init();")
  if name=="reports.html":
   data=data.replace('<p id="finance-note" class="muted"></p>','<p id="finance-note" class="muted"></p><section id="online-payments" class="stack" hidden><h3>وضعیت پرداخت آنلاین</h3><div id="online-payment-metrics" class="report-grid"></div><p class="muted">موارد نیازمند بررسی ممکن است هم‌زمان در یکی از وضعیت‌ها شمرده شوند. مبلغ درخواست، دریافتی قطعی نیست.</p></section>')
  if name=="reports.js":
