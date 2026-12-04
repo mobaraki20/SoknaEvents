@@ -285,6 +285,15 @@ if($delivery){
  $rejectRefund(array_replace($refund,['version'=>$result['version'],'key'=>bin2hex(random_bytes(16)),'reference'=>'QA-REFUND-002','amount_irr'=>'75001']),'refund exceeds balance');
  $reportFinance=$c->eventReport($actor,'1',$event);
  check('refund reference cannot be duplicated or exceed remaining ledger',$reportFinance['online_payments']['receipts_irr']==='125000'&&$reportFinance['online_payments']['refunds_irr']==='50000'&&$reportFinance['finance']['refunds_irr']==='50000'&&$reportFinance['finance']['net_irr']==='200000');
+ // A provider-panel completed refund is distinctly booked as online, not a new receipt.
+ $panel=array_replace($refund,['version'=>$result['version'],'method'=>'online','reference'=>'QA-PANEL-REFUND-002','amount_irr'=>'25000','key'=>bin2hex(random_bytes(16))]);
+ $p->prepare('DELETE FROM iam_reauth_window WHERE actor=?')->execute([$actor]);
+ $panelResult=$c->recordExternalRefund($actor,'1',$panel);
+ check('completed panel refund recorded separately without a gateway call',$panelResult['remaining_irr']==='50000'&&count($calls)===3&&(int)$p->query("SELECT COUNT(*) FROM payment_entries WHERE kind='refund' AND method='online'")->fetchColumn()===1);
+ $rejectRefund(array_replace($panel,['version'=>$panelResult['version'],'method'=>'card_to_card','key'=>bin2hex(random_bytes(16))]),'idempotency mismatch');
+ check('same completed refund reference cannot be repeated by changing method',$c->recordExternalRefund($actor,'1',$panel)==$panelResult);
+ $reportFinance=$c->eventReport($actor,'1',$event);
+ check('panel refund and external transfer are aggregated once in finance',$reportFinance['online_payments']['receipts_irr']==='125000'&&$reportFinance['online_payments']['refunds_irr']==='75000'&&$reportFinance['finance']['refunds_irr']==='75000');
  $capRefund=Maintenance::capture($p,$root,$cfg,$pw);
  check('refunded ledger can be captured by existing 28-table snapshot',$capRefund['receipt']['verified']);
  $fourth=dirname($dest,2).'/delivery-refund-restore/private';
@@ -296,10 +305,36 @@ if($delivery){
  $f4=$c4->eventReport($actor,'2',$event);
  check('restored financial totals include external refund and unchanged receipt',$f4['finance']===$reportFinance['finance']&&$f4['online_payments']===$reportFinance['online_payments']);
  $work4=$c4->paymentWorklist($actor,'2',['event'=>$event,'filter'=>'attention','after'=>null,'limit'=>10]);
- check('restored case keeps partial refund and remaining balance',$work4['rows'][0]['remaining_irr']==='75000'&&$work4['rows'][0]['refunded_irr']==='50000'&&$work4['rows'][0]['reservation_version']===$result['version']);
+ check('restored case keeps partial refund and remaining balance',$work4['rows'][0]['remaining_irr']==='50000'&&$work4['rows'][0]['refunded_irr']==='75000'&&$work4['rows'][0]['reservation_version']===$panelResult['version']);
  check('restored cancelled reservation cannot yield ticket',$c4->retrievePublicTicket($phone,$res,$bookingKey,new TicketKeyring($cfg4['keys'],'initial'),$fourth.'/media')===null);
- check('restored refund exact replay does not duplicate ledger',$c4->recordExternalRefund($actor,'2',$refund)==$result&&(int)$p4->query("SELECT COUNT(*) FROM payment_entries WHERE kind='refund'")->fetchColumn()===1);
+ check('restored refund exact replay does not duplicate ledger',$c4->recordExternalRefund($actor,'2',$refund)==$result&&$c4->recordExternalRefund($actor,'2',$panel)==$panelResult&&(int)$p4->query("SELECT COUNT(*) FROM payment_entries WHERE kind='refund'")->fetchColumn()===2);
  check('post-refund restore leaves all real services closed',(new \SoknaEvents\SmsLab\ProviderSettings($fourth))->status()['recovery_review_required']&&(new \SoknaEvents\SmsLab\ProviderSettings($fourth))->services($cfg4,$c4,new TicketKeyring($cfg4['keys'],'initial'))===null);
+ // Compare real restored state against synthetic external effects occurring after the earlier backup.
+ $oldReview=new \SoknaEvents\SmsLab\ProviderSettings($dest);
+ $oldStatus=$oldReview->recoveryReview($p2,['action'=>'status'],$actor);
+ $newReview=new \SoknaEvents\SmsLab\ProviderSettings($fourth);
+ $newStatus=$newReview->recoveryReview($p4,['action'=>'status'],$actor);
+ check('authenticated snapshot start and sealed archive digest retained on restore',!$oldStatus['full_history_required']&&$oldStatus['source']['snapshot_started_at']<=$oldStatus['source']['snapshot_finished_at']&&$newStatus['source']['archive_sha256']===$capRefund['receipt']['sha256']&&!$newStatus['completed']);
+ $comparePayment=['action'=>'compare','kind'=>'payment','account'=>$gateway->provider(),'reference'=>$auth,'amount_irr'=>'125000','state'=>'credited','receipt'=>'54321','method'=>null];
+ $compareRefund=['action'=>'compare','kind'=>'refund','account'=>$gateway->provider(),'reference'=>'QA-PANEL-REFUND-002','amount_irr'=>'25000','state'=>'completed','receipt'=>'54321','method'=>'online'];
+ $compareSms=['action'=>'compare','kind'=>'sms','account'=>'kavenegar:'.$account,'reference'=>'98765','amount_irr'=>null,'state'=>'delivered','receipt'=>null,'method'=>null];
+ foreach([$comparePayment,$compareRefund,$compareSms] as $case)check('effect after earlier backup is missing '.$case['kind'],$oldReview->recoveryReview($p2,$case,$actor)['result']==='missing');
+ check('exact restored payment and panel refund compare correctly',$newReview->recoveryReview($p4,$comparePayment,$actor)['result']==='matched'&&$newReview->recoveryReview($p4,$compareRefund,$actor)['result']==='matched');
+ check('incorrect external amount and contradicted SMS remain for review',$newReview->recoveryReview($p4,array_replace($comparePayment,['amount_irr'=>'125001']),$actor)['result']==='mismatch'&&$newReview->recoveryReview($p4,$compareSms,$actor)['result']==='mismatch');
+ $page=$newReview->recoveryReview($p4,['action'=>'inventory','kind'=>'payment','after'=>null,'limit'=>1],$actor);
+ check('bounded local inventory exposes stored coordinates only to reconciliation',count($page['rows'])===1&&is_string($page['next'])&&!isset($page['rows'][0]['phone_snapshot'],$page['rows'][0]['api_key']));
+ $base=['action'=>'confirm','source_id'=>$oldStatus['source_id'],'ledger_sha256'=>$oldStatus['ledger_sha256'],'payment_statement_sha256'=>str_repeat('1',64),'sms_statement_sha256'=>str_repeat('2',64),'covered_from'=>$oldStatus['source']['snapshot_started_at'],'covered_through'=>gmdate('c'),'source_stopped'=>true,'all_accounts'=>true,'external_unmatched'=>3,'retain_unknown_sms'=>false,'confirmed'=>true];
+ $rejectRecovery=function($svc,$db,$req,$error)use($actor){try{$svc->recoveryReview($db,$req,$actor);throw new RuntimeException('unexpected recovery completion');}catch(RuntimeException $e){if($e->getMessage()!==$error)throw $e;}};
+ $rejectRecovery($oldReview,$p2,$base,'recovery reconciliation incomplete');
+ check('missing post-backup effects prevent global recovery completion',$oldReview->status()['recovery_review_required']);
+ $base=array_replace($base,['source_id'=>$newStatus['source_id'],'ledger_sha256'=>$newStatus['ledger_sha256'],'covered_from'=>$newStatus['source']['snapshot_started_at'],'external_unmatched'=>0]);
+ $rejectRecovery($newReview,$p4,array_replace($base,['ledger_sha256'=>str_repeat('f',64)]),'stale recovery inventory');
+ $rejectRecovery($newReview,$p4,array_replace($base,['covered_from'=>gmdate('c',strtotime($newStatus['source']['snapshot_started_at'])+1)]),'recovery coverage incomplete');
+ $rejectRecovery($newReview,$p4,$base,'recovery cases unresolved');
+ check('known SMS contradiction cannot silently disappear',$newReview->status()['recovery_review_required']);
+ $complete=$newReview->recoveryReview($p4,array_replace($base,['retain_unknown_sms'=>true]),$actor);
+ check('manager attestation bound to exact local ledger and reports closes only recovery review',$complete['mode']==='manager_attested_statement_comparison'&&$complete['unresolved_sms_retained']===1&&!$newReview->status()['recovery_review_required']&&$newReview->services($cfg4,$c4,new TicketKeyring($cfg4['keys'],'initial'))===null);
+ check('reconciliation does not alter payment, refund or SMS ledger',$newReview->recoveryReview($p4,['action'=>'status'],$actor)['ledger_sha256']===$newStatus['ledger_sha256']);
  echo "DELIVERY_CANDIDATE_QA_PASS\n";
 }
 echo "PAYMENT_PACKAGE_QA_PASS; no production provider or installation\n";

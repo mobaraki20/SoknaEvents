@@ -856,7 +856,7 @@ final class TransactionCore {
   self::fields($b,['event','intent','version','amount_irr','method','reference','reason','key','confirmed','username','password']);
   $event=self::id($b['event']);$id=$b['intent'];self::payId($id);$key=$b['key'];self::payId($key);
   $version=$b['version'];$amount=$b['amount_irr'];$method=$b['method'];$reference=$b['reference'];$reason=$b['reason'];
-  if(!is_int($version)||$version<1||$version>=2147483647||!is_string($amount)||!preg_match('/^[1-9][0-9]{0,17}$/D',$amount)||(int)$amount>100000000000000000||!in_array($method,['card_to_card','pos','cash'],true)||!is_string($reference)||!preg_match('/^[A-Za-z0-9_-]{6,80}$/D',$reference)||!is_string($reason)||!self::privateNote(trim($reason),250)||$b['confirmed']!==true||!is_string($b['username'])||!is_string($b['password']))throw new RuntimeException('invalid fields');
+  if(!is_int($version)||$version<1||$version>=2147483647||!is_string($amount)||!preg_match('/^[1-9][0-9]{0,17}$/D',$amount)||(int)$amount>100000000000000000||!in_array($method,['card_to_card','pos','cash','online'],true)||!is_string($reference)||!preg_match('/^[A-Za-z0-9_-]{6,80}$/D',$reference)||!is_string($reason)||!self::privateNote(trim($reason),250)||$b['confirmed']!==true||!is_string($b['username'])||!is_string($b['password']))throw new RuntimeException('invalid fields');
   // Reuse manager reauthentication and check the hash again under the mutation lock.
   $hash=$this->managerReauth($actor,$epoch,$b['username'],$b['password'],null);$reason=trim($reason);
   return $this->atomic(function()use($actor,$epoch,$event,$id,$key,$version,$amount,$method,$reference,$reason,$hash){
@@ -873,7 +873,9 @@ final class TransactionCore {
    if(!$receipt||(string)$receipt['amount_irr']!==(string)$i['amount_irr']||$receipt['external_ref']!==$i['receipt'])throw new RuntimeException('adjustment unavailable');
    $returned=(int)$this->q("SELECT COALESCE(SUM(amount_irr),0) FROM payment_entries WHERE reservation_id=? AND kind='refund'",[$r['id']])->fetchColumn();
    if((int)$amount>(int)$receipt['amount_irr']-$returned)throw new RuntimeException('refund exceeds balance');
-   if($this->row('SELECT 1 FROM payment_entries WHERE source_key=?',[$source]))throw new RuntimeException('idempotency mismatch');
+   // Same external reference cannot be booked twice by changing the stated transfer method.
+   $refKeys=array_map(fn($m)=>'external-refund:'.hash('sha256',$m.'|'.strtoupper($reference)),['card_to_card','pos','cash','online']);
+   if($this->row('SELECT 1 FROM payment_entries WHERE source_key=? OR (reservation_id=? AND source_key IN(?,?,?,?))',[$source,$r['id'],...$refKeys]))throw new RuntimeException('idempotency mismatch');
    $entry=self::uuid();
    $this->q("INSERT INTO payment_entries(id,reservation_id,kind,amount_irr,method,source_key,actor_id,occurred_at,reason) VALUES(?,?,'refund',?,?,?,?,?,?)",[$entry,$r['id'],$amount,$method,$source,$actor,$moment,$reason]);
    $this->q("INSERT INTO refunds(id,receipt_entry_id,amount_irr,status,idempotency_key,refund_entry_id,reason) VALUES(?,?,?,'verified',?,?,?)",[self::uuid(),$receipt['id'],$amount,$source,$entry,$reason]);

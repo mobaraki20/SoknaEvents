@@ -46,6 +46,7 @@ async function providerRefresh(){
  const names={kavenegar:'کاوه‌نگار',smsir:'SMS.ir',melipayamak:'ملی‌پیامک',faraz:'فراز',zarinpal:'زرین‌پال',zibal:'زیبال',vandar:'وندار'};
  document.querySelector('#provider-status').textContent=(names[s.sms.provider]||'پیامک')+': '+describe('sms')+' · '+(names[s.payment.provider]||'پرداخت')+': '+describe('payment')+(!s.curl?' · افزونه cURL نصب نیست.':'')+(s.recovery_review_required?' · تطبیق پس از بازیابی الزامی است.':'');
  providerFields();
+ if(s.recovery_review_available===true){document.querySelector('#recovery-panel').hidden=false;try{await recoveryRefresh();}catch{document.querySelector('#recovery-summary').textContent='وضعیت تطبیق قابل دریافت نیست.';}}
 }
 pf.elements.kind.onchange=providerFields;pf.elements.action.onchange=providerFields;pf.elements.sms_provider.onchange=providerFields;pf.elements.payment_provider.onchange=providerFields;
 pf.addEventListener('submit',async e=>{
@@ -66,3 +67,59 @@ pf.addEventListener('submit',async e=>{
  finally{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password','sms_username','payment_api_key'])pf.elements[k].value='';button.disabled=false;}
 });
 window.addEventListener('pagehide',()=>{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password','sms_username','payment_api_key'])pf.elements[k].value='';});
+
+const recoveryForm=document.querySelector('#recovery-confirm'),compareForm=document.querySelector('#recovery-compare');
+let recoveryState=null,recoveryPage=null,recoveryNext=null;
+async function recoveryApi(review,username=null,password=null){
+ const r=await post('api/providers/recovery-review',{review,username,password});if(!r.ok)throw Error('recovery');return r.json();
+}
+async function recoveryRefresh(){
+ const s=await recoveryApi({action:'status'});recoveryState=s;
+ const src=s.source,from=s.full_history_required?'کل تاریخچه (زمان آغاز بکاپ قدیمی مشخص نیست)':src.snapshot_started_at;
+ document.querySelector('#recovery-summary').textContent='آغاز بررسی: '+from+' · بازیابی: '+(src.restored_at||'قدیمی؛ تاریخ دقیق نامشخص')+' · پرداخت نیازمند تعیین تکلیف: '+s.unresolved_payments+' · پیامک نیازمند بررسی: '+s.unresolved_sms+(s.completed?' · اظهار تطبیق ثبت شده (فعال‌سازی جداگانه است).':' · فعال‌سازی خدمات خارجی هنوز مسدود است.');
+ document.querySelector('#recovery-work').hidden=s.completed;
+ document.querySelector('#recovery-from').hidden=s.full_history_required;recoveryForm.elements.covered_from.required=!s.full_history_required;
+ if(!s.full_history_required)recoveryForm.elements.covered_from.value=src.snapshot_started_at;
+ recoveryForm.querySelector('button').disabled=s.unresolved_payments!==0;
+}
+async function recoveryInventory(after=null){
+ const kind=document.querySelector('#recovery-kind').value;
+ const r=await recoveryApi({action:'inventory',kind,after,limit:30});
+ recoveryPage=r;recoveryNext=r.next;document.querySelector('#recovery-next').hidden=!r.next;
+ const pre=document.querySelector('#recovery-inventory');pre.hidden=false;pre.textContent=JSON.stringify(r.rows,null,2);document.querySelector('#recovery-copy').hidden=false;
+}
+const recoveryError=()=>{document.querySelector('#recovery-result').textContent='درخواست تأیید نشد. پوشش گزارش، وضعیت موارد باز، رمز مدیر و آخرین فهرست را بررسی کنید.';};
+document.querySelector('#recovery-list').onclick=()=>recoveryInventory().catch(recoveryError);
+document.querySelector('#recovery-next').onclick=()=>recoveryInventory(recoveryNext).catch(recoveryError);
+document.querySelector('#recovery-kind').onchange=()=>{recoveryPage=null;recoveryNext=null;for(const id of ['recovery-next','recovery-copy','recovery-inventory'])document.querySelector('#'+id).hidden=true;};
+document.querySelector('#recovery-copy').onclick=()=>{if(!recoveryPage)return;const u=URL.createObjectURL(new Blob([JSON.stringify(recoveryPage,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='sokna-local-recovery-'+recoveryPage.kind+'.json';a.click();URL.revokeObjectURL(u);};
+const compareStates={payment:[['credited','رسید قطعی'],['failed','ناموفق قطعی'],['pending','در انتظار'],['unknown','نامشخص']],refund:[['completed','برگشت قطعی']],sms:[['accepted','پذیرفته شده'],['sent','ارسال شده'],['delivered','تحویل قطعی'],['failed','ناموفق قطعی'],['unknown','نامشخص']]};
+function compareFields(){
+ const k=compareForm.elements.compare_kind.value,st=compareForm.elements.compare_state;
+ st.replaceChildren(...compareStates[k].map(([value,label])=>new Option(label,value)));
+ document.querySelector('#compare-amount').hidden=k==='sms';compareForm.elements.compare_amount.required=k!=='sms';
+ document.querySelector('#compare-method').hidden=k!=='refund';compareReceipt();
+}
+function compareReceipt(){const k=compareForm.elements.compare_kind.value,need=k==='refund'||k==='payment'&&compareForm.elements.compare_state.value==='credited';document.querySelector('#compare-receipt').hidden=!need;compareForm.elements.compare_receipt.required=need;}
+compareForm.elements.compare_kind.onchange=compareFields;compareForm.elements.compare_state.onchange=compareReceipt;compareFields();
+compareForm.onsubmit=async e=>{
+ e.preventDefault();const f=compareForm.elements,k=f.compare_kind.value,st=f.compare_state.value;
+ try{const r=await recoveryApi({action:'compare',kind:k,account:f.compare_account.value.trim(),reference:f.compare_reference.value.trim(),amount_irr:k==='sms'?null:f.compare_amount.value.trim(),state:st,receipt:k==='refund'||k==='payment'&&st==='credited'?f.compare_receipt.value.trim():null,method:k==='refund'?f.compare_method.value:null});
+ document.querySelector('#recovery-compare-result').textContent=({matched:'رکورد محلی منطبق است.',missing:'رکورد در نسخه بازیابی‌شده نیست. تطبیق نهایی را ثبت نکنید.',mismatch:'وضعیت یا مبلغ/رسید ناسازگار یا نیازمند بررسی است.'})[r.result]||'نتیجه نامشخص';}
+ catch{document.querySelector('#recovery-compare-result').textContent='مقایسه انجام نشد.';}
+};
+async function fileDigest(file){
+ if(!file||file.size<1||file.size>32*1024*1024)throw Error('report file');
+ const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
+}
+recoveryForm.onsubmit=async e=>{
+ e.preventDefault();if(!recoveryState||recoveryState.completed)return;const s=recoveryState,f=recoveryForm.elements,btn=recoveryForm.querySelector('button');btn.disabled=true;
+ try{
+  if(f.external_unmatched.value!=='0'||s.unresolved_payments!==0)throw Error('unresolved');
+  const r=await recoveryApi({action:'confirm',source_id:s.source_id,ledger_sha256:s.ledger_sha256,payment_statement_sha256:await fileDigest(f.payment_report.files[0]),sms_statement_sha256:await fileDigest(f.sms_report.files[0]),covered_from:s.full_history_required?null:f.covered_from.value.trim(),covered_through:f.covered_through.value.trim(),source_stopped:f.source_stopped.checked,all_accounts:f.all_accounts.checked,external_unmatched:Number(f.external_unmatched.value),retain_unknown_sms:f.retain_unknown_sms.checked,confirmed:f.confirmed.checked},f.review_username.value,f.review_password.value);
+  if(r.mode!=='manager_attested_statement_comparison')throw Error('receipt');
+  recoveryForm.reset();await providerRefresh();document.querySelector('#recovery-result').textContent='اظهار تطبیق ثبت شد. هیچ پرداخت یا پیامکی فعال یا ارسال نشد.';
+ }catch{recoveryError();try{await recoveryRefresh();}catch{}}
+ finally{f.review_password.value='';btn.disabled=!!recoveryState?.unresolved_payments;}
+};
+window.addEventListener('pagehide',()=>{recoveryForm.reset();compareForm.reset();recoveryPage=null;recoveryState=null;document.querySelector('#recovery-inventory').textContent='';});

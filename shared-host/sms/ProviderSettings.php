@@ -177,7 +177,7 @@ final class ProviderSettings {
   return $kind!=='payment'||$this->active($v,'sms');
  }
  public function status():array{
-  $v=$this->read();return ['version'=>$v['version'],'curl'=>extension_loaded('curl'),'recovery_review_required'=>$this->restored(),
+  $v=$this->read();return ['version'=>$v['version'],'curl'=>extension_loaded('curl'),'recovery_review_required'=>$this->restored(),'recovery_review_available'=>$this->installationState()['phase']==='restored',
    'sms'=>['provider'=>$v['sms']['credentials']['provider']??'kavenegar','configured'=>$v['sms']!==null,'qualified'=>self::qualified('sms'),'active'=>$this->active($v,'sms')],
    'payment'=>['provider'=>$v['payment']['credentials']['provider']??'zarinpal','configured'=>$v['payment']!==null,'qualified'=>self::qualified('payment'),'active'=>$this->active($v,'payment')]];
  }
