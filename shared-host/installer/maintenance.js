@@ -68,7 +68,7 @@ pf.addEventListener('submit',async e=>{
 });
 window.addEventListener('pagehide',()=>{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password','sms_username','payment_api_key'])pf.elements[k].value='';});
 
-const recoveryForm=document.querySelector('#recovery-confirm'),compareForm=document.querySelector('#recovery-compare');
+const recoveryForm=document.querySelector('#recovery-confirm'),compareForm=document.querySelector('#recovery-compare'),dismissForm=document.querySelector('#recovery-dismiss');
 let recoveryState=null,recoveryPage=null,recoveryNext=null;
 async function recoveryApi(review,username=null,password=null){
  const r=await post('api/providers/recovery-review',{review,username,password});if(!r.ok)throw Error('recovery');return r.json();
@@ -80,7 +80,9 @@ async function recoveryRefresh(){
  document.querySelector('#recovery-work').hidden=s.completed;
  document.querySelector('#recovery-from').hidden=s.full_history_required;recoveryForm.elements.covered_from.required=!s.full_history_required;
  if(!s.full_history_required)recoveryForm.elements.covered_from.value=src.snapshot_started_at;
- recoveryForm.querySelector('button').disabled=s.unresolved_payments!==0;
+ const findings=s.open_findings||[];document.querySelector('#recovery-findings').textContent='مغایرت ثبت‌شده باز: '+findings.length+' · ورودی نامرتبط/اصلاح‌شده: '+s.dismissed_findings;
+ document.querySelector('#recovery-dismiss-panel').hidden=findings.length===0;dismissForm.elements.finding.replaceChildren(...findings.map(f=>new Option(f.kind+' · …'+f.reference_hint+' · '+(f.result==='missing'?'مفقود':'مغایر'),f.id)));
+ recoveryForm.querySelector('button').disabled=s.unresolved_payments!==0||findings.length!==0;
 }
 async function recoveryInventory(after=null){
  const kind=document.querySelector('#recovery-kind').value;
@@ -105,8 +107,13 @@ compareForm.elements.compare_kind.onchange=compareFields;compareForm.elements.co
 compareForm.onsubmit=async e=>{
  e.preventDefault();const f=compareForm.elements,k=f.compare_kind.value,st=f.compare_state.value;
  try{const r=await recoveryApi({action:'compare',kind:k,account:f.compare_account.value.trim(),reference:f.compare_reference.value.trim(),amount_irr:k==='sms'?null:f.compare_amount.value.trim(),state:st,receipt:k==='refund'||k==='payment'&&st==='credited'?f.compare_receipt.value.trim():null,method:k==='refund'?f.compare_method.value:null});
- document.querySelector('#recovery-compare-result').textContent=({matched:'رکورد محلی منطبق است.',missing:'رکورد در نسخه بازیابی‌شده نیست. تطبیق نهایی را ثبت نکنید.',mismatch:'وضعیت یا مبلغ/رسید ناسازگار یا نیازمند بررسی است.'})[r.result]||'نتیجه نامشخص';}
+ document.querySelector('#recovery-compare-result').textContent=({matched:'رکورد محلی منطبق است.',missing:'رکورد در نسخه بازیابی‌شده نیست. تطبیق نهایی را ثبت نکنید.',mismatch:'وضعیت یا مبلغ/رسید ناسازگار است؛ مغایرت ثبت شد.',needs_review:'رکورد محلی وجود دارد ولی علامت بررسی آن حفظ می‌شود.'})[r.result]||'نتیجه نامشخص';await recoveryRefresh();}
  catch{document.querySelector('#recovery-compare-result').textContent='مقایسه انجام نشد.';}
+};
+dismissForm.onsubmit=async e=>{
+ e.preventDefault();const f=dismissForm.elements;
+ try{const r=await recoveryApi({action:'dismiss',finding:f.finding.value,reason:f.dismiss_reason.value.trim(),confirmed:f.dismiss_confirmed.checked},f.dismiss_username.value,f.dismiss_password.value);if(!r.dismissed)throw Error();dismissForm.reset();await recoveryRefresh();document.querySelector('#recovery-result').textContent='اصلاح ورودی ثبت شد؛ هیچ تراکنش یا پیامکی تأیید نشد.';}
+ catch{recoveryError();}finally{f.dismiss_password.value='';}
 };
 async function fileDigest(file){
  if(!file||file.size<1||file.size>32*1024*1024)throw Error('report file');
@@ -115,11 +122,11 @@ async function fileDigest(file){
 recoveryForm.onsubmit=async e=>{
  e.preventDefault();if(!recoveryState||recoveryState.completed)return;const s=recoveryState,f=recoveryForm.elements,btn=recoveryForm.querySelector('button');btn.disabled=true;
  try{
-  if(f.external_unmatched.value!=='0'||s.unresolved_payments!==0)throw Error('unresolved');
+  if(f.external_unmatched.value!=='0'||s.unresolved_payments!==0||s.open_findings.length!==0)throw Error('unresolved');
   const r=await recoveryApi({action:'confirm',source_id:s.source_id,ledger_sha256:s.ledger_sha256,payment_statement_sha256:await fileDigest(f.payment_report.files[0]),sms_statement_sha256:await fileDigest(f.sms_report.files[0]),covered_from:s.full_history_required?null:f.covered_from.value.trim(),covered_through:f.covered_through.value.trim(),source_stopped:f.source_stopped.checked,all_accounts:f.all_accounts.checked,external_unmatched:Number(f.external_unmatched.value),retain_unknown_sms:f.retain_unknown_sms.checked,confirmed:f.confirmed.checked},f.review_username.value,f.review_password.value);
   if(r.mode!=='manager_attested_statement_comparison')throw Error('receipt');
   recoveryForm.reset();await providerRefresh();document.querySelector('#recovery-result').textContent='اظهار تطبیق ثبت شد. هیچ پرداخت یا پیامکی فعال یا ارسال نشد.';
  }catch{recoveryError();try{await recoveryRefresh();}catch{}}
- finally{f.review_password.value='';btn.disabled=!!recoveryState?.unresolved_payments;}
+ finally{f.review_password.value='';btn.disabled=!!recoveryState?.unresolved_payments||!!recoveryState?.open_findings?.length;}
 };
-window.addEventListener('pagehide',()=>{recoveryForm.reset();compareForm.reset();recoveryPage=null;recoveryState=null;document.querySelector('#recovery-inventory').textContent='';});
+window.addEventListener('pagehide',()=>{recoveryForm.reset();compareForm.reset();dismissForm.reset();recoveryPage=null;recoveryState=null;document.querySelector('#recovery-inventory').textContent='';});

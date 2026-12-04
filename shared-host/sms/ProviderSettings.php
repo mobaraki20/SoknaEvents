@@ -82,6 +82,21 @@ final class ProviderSettings {
  }
  /** A read-only local inventory; does not manufacture evidence for post-backup effects.
   * Only installation manager can request these coordinates via PortableWeb. */
+ private static function findings(array $s):array{
+  $v=$s['recovery_findings']??[];if(!is_array($v))throw new RuntimeException('provider configuration');
+  foreach($v as $id=>$row){
+   if(!self::digest($id)||!is_array($row)||!in_array($row['result']??null,['missing','mismatch','dismissed'],true)||!in_array($row['kind']??null,['payment','refund','sms'],true)||!is_string($row['reference_hint']??null)||!self::date($row['checked_at']??null))throw new RuntimeException('provider configuration');
+  }
+  return $v;
+ }
+ private static function openFindings(array $findings):array{
+  $out=[];foreach($findings as $id=>$f)if($f['result']!=='dismissed')$out[]=['id'=>$id]+$f;return $out;
+ }
+ private function writeReviewState(array $s):void{
+  // Use the existing private state file. Never silently drop unresolved cases.
+  if(strlen(json_encode($s,JSON_THROW_ON_ERROR))>60000)throw new RuntimeException('recovery review record limit');
+  Maintenance::writePrivate($this->root.'/install-state.json',$s,true);
+ }
  private static function inventorySql(string $kind):string{
   return match($kind){
    'payment'=>"SELECT i.id,r.event_id,i.reservation_id,i.provider,i.authority,i.receipt,i.amount_irr,i.state,i.review_required,i.updated_at FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id",
@@ -116,10 +131,10 @@ final class ProviderSettings {
  public function recoveryReview(\PDO $p,array $b,string $actor):array{
   $s=$this->installationState();$action=$b['action']??null;
   if($s['phase']!=='restored')throw new RuntimeException('recovery review unavailable');
-  $source=self::recoverySource($s);$sid=self::sourceId($s);
+  $source=self::recoverySource($s);$sid=self::sourceId($s);$findings=self::findings($s);
   if($action==='status'){
    self::fields($b,['action']);
-   return ['source_id'=>$sid,'source'=>$source,'full_history_required'=>$source['snapshot_started_at']===null,'completed'=>self::receiptValid($s),'receipt'=>self::receiptValid($s)?$s['recovery_review']:null]+self::localInventory($p);
+   return ['source_id'=>$sid,'source'=>$source,'full_history_required'=>$source['snapshot_started_at']===null,'completed'=>self::receiptValid($s),'receipt'=>self::receiptValid($s)?$s['recovery_review']:null,'open_findings'=>self::openFindings($findings),'dismissed_findings'=>count($findings)-count(self::openFindings($findings))]+self::localInventory($p);
   }
   if($action==='inventory'){
    self::fields($b,['action','kind','after','limit']);$kind=$b['kind'];$after=$b['after'];$limit=$b['limit'];
@@ -131,6 +146,7 @@ final class ProviderSettings {
    return ['kind'=>$kind,'rows'=>$rows,'next'=>$more?end($rows)['id']:null];
   }
   if($action==='compare'){
+   if(self::receiptValid($s))throw new RuntimeException('recovery review already recorded');
    self::fields($b,['action','kind','account','reference','amount_irr','state','receipt','method']);
    $kind=$b['kind'];$account=$b['account'];$ref=$b['reference'];$amount=$b['amount_irr'];$state=$b['state'];$receipt=$b['receipt'];$method=$b['method'];
    if(!is_string($account)||strlen($account)>128||!is_string($ref)||!preg_match('/^[A-Za-z0-9._:-]{1,128}$/D',$ref)||!is_string($state))throw new RuntimeException('invalid fields');
@@ -138,7 +154,9 @@ final class ProviderSettings {
     if(!preg_match('/^(kavenegar|smsir|melipayamak|faraz):[a-f0-9]{64}$/D',$account)||!preg_match('/^[1-9][0-9]{0,19}$/D',$ref)||!in_array($state,['accepted','sent','delivered','failed','unknown'],true)||$amount!==null||$receipt!==null||$method!==null)throw new RuntimeException('invalid fields');
     [$provider,$revision]=explode(':',$account,2);
     $q=$p->prepare('SELECT id,state,review_required FROM ticket_sms_attempts WHERE provider=? AND account_revision=? AND message_id=?');$q->execute([$provider,$revision,$ref]);$row=$q->fetch(\PDO::FETCH_ASSOC);
-    $match=$row&&$row['state']===$state&&!(bool)$row['review_required'];
+    $match=$row&&$row['state']===$state;
+    // Matching known ambiguous SMS is retained, never silently marked as delivered.
+    $retained=$match&&(bool)$row['review_required'];
    }elseif($kind==='payment'||$kind==='refund'){
     if(!preg_match('/^(zarinpal|zibal|vandar):[a-f0-9]{64}$/D',$account)||!is_string($amount)||!preg_match('/^(?:[1-9][0-9]{0,16}|100000000000000000)$/D',$amount))throw new RuntimeException('invalid fields');
     if($kind==='payment'){
@@ -152,7 +170,25 @@ final class ProviderSettings {
      $match=$row&&$row['provider']===$account&&$row['original_receipt']===$receipt&&(string)$row['amount_irr']===$amount&&$row['method']===$method;
     }
    }else throw new RuntimeException('invalid fields');
-   return ['result'=>!$row?'missing':($match?'matched':'mismatch'),'local_id'=>$row?$row['id']:null];
+   $result=!$row?'missing':($match?(!empty($retained)?'needs_review':'matched'):'mismatch');
+   // Identity, not asserted amount/state, keys the finding: a corrected report
+   // row clears the same discrepancy only when it actually matches.
+   $finding=hash('sha256',json_encode([$kind,$account,$ref],JSON_THROW_ON_ERROR));
+   if(in_array($result,['missing','mismatch'],true)){
+    $findings[$finding]=['kind'=>$kind,'result'=>$result,'reference_hint'=>substr($ref,-6),'checked_at'=>gmdate('c')];
+   }else unset($findings[$finding]);
+   $s['recovery_findings']=$findings;$this->writeReviewState($s);
+   return ['result'=>$result,'local_id'=>$row?$row['id']:null,'finding'=>$finding];
+  }
+  if($action==='dismiss'){
+   if(self::receiptValid($s))throw new RuntimeException('recovery review already recorded');
+   self::fields($b,['action','finding','reason','confirmed']);
+   if(!self::digest($b['finding'])||!isset($findings[$b['finding']])||$findings[$b['finding']]['result']==='dismissed'||!is_string($b['reason'])||strlen(trim($b['reason']))<6||strlen($b['reason'])>250||preg_match('/[\x00-\x1f\x7f]/',$b['reason'])||$b['confirmed']!==true)throw new RuntimeException('invalid fields');
+   // Only a manager's explicit correction of an unrelated/mistyped input;
+   // never a verified receipt, refund, delivery or override of local review.
+   $f=$findings[$b['finding']];$f['previous_result']=$f['result'];$f['result']='dismissed';$f['reason']=trim($b['reason']);$f['actor']=$actor;$f['checked_at']=gmdate('c');
+   $findings[$b['finding']]=$f;$s['recovery_findings']=$findings;$this->writeReviewState($s);
+   return ['dismissed'=>true,'finding'=>$b['finding']];
   }
   if($action!=='confirm')throw new RuntimeException('invalid fields');
   self::fields($b,['action','source_id','ledger_sha256','payment_statement_sha256','sms_statement_sha256','covered_from','covered_through','source_stopped','all_accounts','external_unmatched','retain_unknown_sms','confirmed']);
@@ -160,14 +196,15 @@ final class ProviderSettings {
   if($source['snapshot_started_at']===null?$b['covered_from']!==null:(!self::date($b['covered_from'])||$b['covered_from']>$source['snapshot_started_at']||$b['covered_from']>$b['covered_through']))throw new RuntimeException('recovery coverage incomplete');
   $local=self::localInventory($p);
   if(!hash_equals($local['ledger_sha256'],$b['ledger_sha256']))throw new RuntimeException('stale recovery inventory');
+  if(self::openFindings($findings))throw new RuntimeException('recovery findings unresolved');
   if($local['unresolved_payments']!==0||($local['unresolved_sms']!==0&&!$b['retain_unknown_sms']))throw new RuntimeException('recovery cases unresolved');
   if(self::receiptValid($s)){
    $old=$s['recovery_review'];foreach(['source_id','ledger_sha256','payment_statement_sha256','sms_statement_sha256','covered_from','covered_through','source_stopped','all_accounts','external_unmatched','retain_unknown_sms'] as $k)if($old[$k]!==$b[$k])throw new RuntimeException('recovery review already recorded');
    return $old;
   }
   $r=array_intersect_key($b,array_flip(['source_id','ledger_sha256','payment_statement_sha256','sms_statement_sha256','covered_from','covered_through','source_stopped','all_accounts','external_unmatched','retain_unknown_sms']));
-  $r+=['mode'=>'manager_attested_statement_comparison','actor'=>$actor,'confirmed_at'=>gmdate('c'),'unresolved_sms_retained'=>$local['unresolved_sms']];
-  $s['recovery_review']=$r;Maintenance::writePrivate($this->root.'/install-state.json',$s,true);
+  $r+=['mode'=>'manager_attested_statement_comparison','actor'=>$actor,'confirmed_at'=>gmdate('c'),'unresolved_sms_retained'=>$local['unresolved_sms'],'dismissed_findings'=>count($findings),'findings_sha256'=>hash('sha256',json_encode($findings,JSON_THROW_ON_ERROR))];
+  $s['recovery_review']=$r;$this->writeReviewState($s);
   return $r;
  }
  private function active(array $v,string $kind):bool{

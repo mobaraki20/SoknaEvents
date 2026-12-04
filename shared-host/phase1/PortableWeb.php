@@ -80,7 +80,7 @@ final class PortableWeb {
    }
    if($path==='/api/providers/recovery-review'&&$this->recoveryReview!==null){
     self::fields($b,['review','username','password']);if(!is_array($b['review'])||!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);
-    if(($b['review']['action']??null)==='confirm'){
+    if(in_array($b['review']['action']??null,['confirm','dismiss'],true)){
      if(!is_string($b['username'])||!is_string($b['password']))throw new RuntimeException('invalid fields');
      $c->authorizeBackup($a,$e,$b['username'],$b['password']);
     }elseif($b['username']!==null||$b['password']!==null)throw new RuntimeException('invalid fields');
