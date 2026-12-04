@@ -37,7 +37,7 @@ start=head.index("ini_set('display_errors','0');");end=head.index('function su_f
 assert head.count('__FILE__')==5,head.count('__FILE__')
 head=head.replace('__FILE__','SZ_ENTRY')
 a="if($f->getPathname()===SZ_ENTRY&&!$f->isLink())continue;";assert head.count(a)==1
-head=head.replace(a,"if(in_array($f->getFilename(),SZ_TOP_FILES,true)&&!$f->isLink())continue;")
+head=head.replace(a,"if(in_array($f->getFilename(),SZ_TOP_FILES,true)&&!$f->isLink())continue;\n  if($f->getFilename()==='SOKNA-EVENTS-CLEAN-INSTALL.zip'&&sz_retained_archive())continue;")
 a='$cipher=base64_decode(SU_CIPHERTEXT,true);';assert head.count(a)==1
 head=head.replace(a,"$cipher=file_get_contents(SZ_ROOT.'/setup-package/payload.bin');")
 files={'setup.php':(zdir/'setup.php').read_text().replace('@ZIP_TRUST@',values['PUBLIC_KEY']).encode(),'setup-engine.php':(head+(zdir/'engine-tail.php').read_text()).encode(),'INSTALL-FA.txt':(zdir/'INSTALL-FA.txt').read_bytes(),'setup-assets/tokens.css':(assets/'tokens.css').read_bytes(),'setup-assets/brand-icon.png':(assets/'brand-icon.png').read_bytes(),'setup-assets/setup.css':(zdir/'setup.css').read_bytes(),'setup-assets/setup.js':(zdir/'setup.js').read_bytes(),'setup-package/.htaccess':b'Options -Indexes\nRequire all denied\n','setup-package/payload.bin':payload}

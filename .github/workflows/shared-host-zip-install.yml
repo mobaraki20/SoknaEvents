@@ -147,7 +147,7 @@ jobs:
           from pathlib import Path
           root=Path(os.environ['RUNNER_TEMP'])/'receipts';a=os.environ['GITHUB_RUN_ATTEMPT'];z=root/f'exact-setup-zip-{a}'/'setup.zip';h=hashlib.sha256(z.read_bytes()).hexdigest()
           files={x:root/f'zip-receipt-{x}-{a}'/'receipt.json' for x in ('mysql-8.0','mariadb-10.6','php82')};r={k:json.loads(p.read_text()) for k,p in files.items()}
-          assert all(v['zip_sha256']==h and v['source_commit']==os.environ['GITHUB_SHA'] and v['passed']>=53 and v['production_authorized'] is False for v in r.values())
+          assert all(v['zip_sha256']==h and v['source_commit']==os.environ['GITHUB_SHA'] and v['passed']>=57 and v['production_authorized'] is False for v in r.values())
           assert r['php82']['php_version'].startswith('8.2.') and len(r['php82']['visual']['outputs'])>=33
           for x in r['php82']['visual']['outputs']:assert hashlib.sha256((files['php82'].parent/'visual'/x['name']).read_bytes()).hexdigest()==x['sha256']
           (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'checks':{k:v['passed'] for k,v in r.items()},'production_authorized':False},indent=2))
