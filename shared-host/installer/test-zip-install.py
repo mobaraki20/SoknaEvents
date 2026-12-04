@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Exact extracted ZIP QA via real Apache TLS + PHP backend, disposable DB only.
+Optional browser screenshots use synthetic credentials only. No owner credentials in CI.
+"""
+import hashlib,http.client,json,os,pwd,re,shutil,socket,ssl,subprocess,sys,tempfile,time,urllib.parse,zipfile,uuid,http.cookies
+from pathlib import Path
+package,owner,inventory,deps,report=map(lambda x:Path(x).resolve(),sys.argv[1:]);meta=json.loads(inventory.read_text());digest=lambda b:hashlib.sha256(b).hexdigest();original=digest(package.read_bytes());assert original==meta['package_sha256'];checks=[];visual=[]
+def check(n,v):
+ if not v:raise AssertionError(n)
+ checks.append(n);print('PASS '+n,flush=True)
+def port():
+ with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
+usr=deps/'usr';native=os.getenv('SOKNA_QA_NATIVE_PHP')=='1';external=os.getenv('SOKNA_QA_EXTERNAL_DB')=='1'
+if native:
+ assert os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES' and deps==Path('/')
+ env=os.environ.copy();php=[str(usr/'bin/php')]
+else:
+ ver_requested=os.getenv('SOKNA_QA_OFFLINE_PHP_VERSION','8.4');assert ver_requested in ('8.2','8.4')
+ env=os.environ|{'LD_LIBRARY_PATH':str(usr/'lib/x86_64-linux-gnu')+':'+str(deps/'lib/x86_64-linux-gnu')};mods=usr/'lib/php'/('20220829' if ver_requested=='8.2' else '20240924');php=[str(usr/'bin'/('php'+ver_requested)),'-n']
+ for m in ['ctype','fileinfo','iconv','pdo','mysqlnd','pdo_mysql','zip','gd','mbstring','curl','tokenizer','phar','posix']:php+=['-d','extension='+str(mods/(m+'.so'))]
+php+=['-d','display_errors=0','-d','log_errors=1','-d','upload_max_filesize=32M','-d','post_max_size=34M'];ver=subprocess.check_output(php+['-r','echo PHP_VERSION;'],env=env,text=True);assert ver.startswith(('8.2.','8.3.','8.4.','8.5.'))
+with zipfile.ZipFile(owner) as k:
+ token=k.read('install-token.txt').decode();recovery=k.read('update-recovery-key.txt').decode();sk=k.read('OFFLINE-ONLY/ed25519-secret.key')
+with zipfile.ZipFile(package) as z:
+ entries={n:z.read(n) for n in z.namelist()};assert z.testzip() is None
+ check('outer ZIP matches full inventory and no plaintext token, key, or inner ZIP',set(entries)=={x['path'] for x in meta['outer_files']} and all(digest(entries[x['path']])==x['sha256'] for x in meta['outer_files']) and all(token.encode() not in x and recovery.encode() not in x and sk not in x for x in entries.values()) and not entries['setup-package/payload.bin'].startswith(b'PK\x03\x04'))
+assert set(entries)=={'setup.php','setup-engine.php','INSTALL-FA.txt','setup-assets/tokens.css','setup-assets/brand-icon.png','setup-assets/setup.css','setup-assets/setup.js','setup-package/.htaccess','setup-package/payload.bin','setup-package/manifest.json','setup-package/manifest.sig'}
+u=pwd.getpwnam('www-data');uid,gid=u.pw_uid,u.pw_gid
+with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.TemporaryDirectory(prefix='sokna-zip-qa-',dir='/home') as hname:
+ w=Path(name);w.chmod(0o755);home=Path(hname);os.chown(home,uid,gid);home.chmod(0o700)
+ def mk(p):p.mkdir();os.chown(p,uid,gid);p.chmod(0o755);return p
+ def put(p,data,mode=0o644):p.write_bytes(data);os.chown(p,uid,gid);p.chmod(mode)
+ def extract(p):
+  for n,b in entries.items():
+   x=p/n
+   if not x.parent.exists():mk(x.parent)
+   put(x,b)
+ independent=mk(home/'independent');main=mk(home/'public_html');sub=mk(main/'events');nested=mk(main/'nested');retry=mk(main/'retry');bad=mk(main/'tamper');sigbad=mk(main/'bad-signature');unavailable=mk(main/'no-private');nosodium=mk(main/'no-sodium');collision=mk(main/'collision');ambiguous=mk(main/'ambiguous');limited=mk(main/'limited');restore=mk(main/'restore-target');browser_mobile=mk(main/'browser-mobile');browser_desktop=mk(main/'browser-desktop')
+ site=b'<?php echo "UNCHANGED MAIN SITE";';put(main/'index.php',site);ht=b'RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . index.php [L]\n';put(main/'.htaccess',ht)
+ for p in (independent,sub,nested,retry,bad,sigbad,unavailable,nosodium,collision,ambiguous,limited,restore,browser_mobile,browser_desktop):extract(p)
+ q=bad/'setup-package/payload.bin';b=q.read_bytes();put(q,bytes([b[0]^1])+b[1:]);q=sigbad/'setup-package/manifest.sig';b=q.read_bytes();put(q,(b'A' if b[0]!=65 else b'B')+b[1:]);put(collision/'unrelated.html',b'keep existing');
+ def root(p):return home/('sokna-events-private-'+digest(str(p).encode())[:24])
+ cert=w/'cert.pem';key=w/'tls.key';subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-keyout',str(key),'-out',str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+ dbproc=None;db_log=None;procs=[];logs=[];apache=None
+ if external:
+  assert native and os.environ['SOKNA_DISPOSABLE_DB']=='YES';dbport=int(os.environ['DB_PORT']);dbver='external '+os.environ['DB_ENGINE'];cli=['mysql','--protocol=tcp','-h127.0.0.1','-P'+str(dbport),'-uroot','-pdisposable-root-only','-N','-B'];dbuserhost='%'
+ else:
+  dbver=subprocess.check_output([str(usr/'sbin/mariadbd'),'--version'],env=env,text=True).strip();data=w/'db';data.mkdir();sock=w/'db.sock';dbport=port();dbinit=[str(usr/'bin/mariadb-install-db'),'--no-defaults','--basedir='+str(usr),'--datadir='+str(data),'--auth-root-authentication-method=normal','--skip-test-db','--user=root']
+  rr=subprocess.run(dbinit,env=env,capture_output=True,timeout=60);assert rr.returncode==0,'disposable DB init';db_log=(w/'db.log').open('wb');dbproc=subprocess.Popen([str(usr/'sbin/mariadbd'),'--no-defaults','--user=root','--basedir='+str(usr),'--datadir='+str(data),'--bind-address=127.0.0.1','--port='+str(dbport),'--socket='+str(sock),'--pid-file='+str(w/'db.pid'),'--skip-log-bin','--skip-name-resolve'],env=env,stdout=db_log,stderr=db_log,start_new_session=True);cli=[str(usr/'bin/mariadb'),'--no-defaults','--protocol=socket','--socket='+str(sock),'-uroot','-N','-B'];dbuserhost='127.0.0.1'
+ def sql(q):return subprocess.check_output(cli+['-e',q],env=env,text=True).strip()
+ try:
+  for _ in range(100):
+   if subprocess.run(cli+['-e','SELECT 1'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
+   time.sleep(.15)
+  else:raise RuntimeError('DB startup')
+  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_browser_mobile','sz_browser_desktop','sz_occupied'];sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
+  httpsport=port();httpport=port();vhosts={'root.qa.invalid':independent,'events.qa.invalid':sub,'main.qa.invalid':main,'unsafe.qa.invalid':unavailable,'sodium.qa.invalid':nosodium}
+  router=w/'router.php';router.write_text(r'''<?php
+  $doc=realpath(getenv('QA_DOC'));$path=explode('?',$_SERVER['REQUEST_URI'],2)[0];$file=realpath('/'.ltrim($path,'/'));
+  if(!$file||!str_starts_with($file,$doc.'/')||!str_ends_with($file,'.php')||($_SERVER['REMOTE_ADDR']??'')!=='127.0.0.1'||!preg_match('~^[A-Z]+ (/[^\x00-\x20]*) HTTP/[0-9.]+$~D',$_SERVER['HTTP_X_SOKNA_QA_ORIGINAL']??'',$m)){http_response_code(404);exit;}
+  $_SERVER['DOCUMENT_ROOT']=$doc;$_SERVER['SCRIPT_FILENAME']=$file;$_SERVER['SCRIPT_NAME']=substr($file,strlen($doc));$_SERVER['REQUEST_URI']=$m[1];$_SERVER['SERVER_SOFTWARE']='Apache/2.4 (local fixture)';$_SERVER['HTTPS']=($_SERVER['HTTP_X_SOKNA_QA_TLS']??'')==='on'?'on':'off';require $file;
+  ''');router.chmod(0o644);configs=[]
+  for host,doc in vhosts.items():
+   backend=port();log=(w/(host+'.log')).open('wb');logs.append(log);e=env|{'QA_DOC':str(doc)}
+   if host=='unsafe.qa.invalid':e['SOKNA_PRIVATE_BASE']=str(main)
+   cmd=php+(['-d','disable_functions=sodium_crypto_sign_verify_detached'] if host=='sodium.qa.invalid' else [])
+   proc=subprocess.Popen(['runuser','-u','www-data','--',*cmd,'-S',f'127.0.0.1:{backend}','-t',str(doc),str(router)],env=e,stdout=log,stderr=log,start_new_session=True);procs.append(proc)
+   common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride All\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
+   configs.append(f'<VirtualHost 127.0.0.1:{httpsport}>\n'+common+f'SSLEngine on\nSSLCertificateFile "{cert}"\nSSLCertificateKeyFile "{key}"\nRequestHeader set X-Sokna-QA-TLS "on"\n</VirtualHost>\n<VirtualHost 127.0.0.1:{httpport}>\n'+common+'RequestHeader set X-Sokna-QA-TLS "off"\n</VirtualHost>\n')
+  conf=w/'apache.conf';modules='/usr/lib/apache2/modules/'
+  conf.write_text(f'ServerRoot "{w}"\nPidFile "{w}/apache.pid"\nListen 127.0.0.1:{httpsport}\nListen 127.0.0.1:{httpport}\nServerName localhost\nUser www-data\nGroup www-data\nErrorLog "{w}/apache.log"\nLogLevel warn\n'+''.join(f'LoadModule {m}_module {modules}mod_{m}.so\n' for m in ['mpm_prefork','authz_core','authz_host','dir','mime','rewrite','headers','ssl','env','proxy','proxy_http'])+f'TypesConfig /etc/mime.types\n<Directory />\nAllowOverride None\nRequire all denied\n</Directory>\n'+''.join(configs))
+  subprocess.run(['apache2','-f',str(conf),'-t'],check=True,capture_output=True);apache=subprocess.Popen(['apache2','-f',str(conf),'-DFOREGROUND'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True);ctx=ssl._create_unverified_context()
+  def request(host,path,fields=None,plain=False,extra=None,jsonbody=None,files=None):
+   po=httpport if plain else httpsport;origin=('http' if plain else 'https')+'://'+host+':'+str(po);headers={'Host':host+':'+str(po),'Origin':origin};headers.update(extra or {});body=None
+   if files is not None:
+    bd='sokna-qa-boundary-987';parts=[]
+    for k,v in (fields or {}).items():parts+=[f'--{bd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()]
+    for k,(n,b) in files.items():parts+=[f'--{bd}\r\nContent-Disposition: form-data; name="{k}"; filename="{n}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode()+b+b'\r\n']
+    body=b''.join(parts)+f'--{bd}--\r\n'.encode();headers['Content-Type']='multipart/form-data; boundary='+bd
+   elif jsonbody is not None:body=json.dumps(jsonbody).encode();headers['Content-Type']='application/json'
+   elif fields is not None:body=urllib.parse.urlencode(fields).encode();headers['Content-Type']='application/x-www-form-urlencoded'
+   conn=http.client.HTTPConnection('127.0.0.1',po,timeout=45) if plain else http.client.HTTPSConnection('127.0.0.1',po,context=ctx,timeout=45)
+   try:conn.request('POST' if body is not None else 'GET',path,body=body,headers=headers);r=conn.getresponse();return r.status,r.read(),dict(r.getheaders())
+   finally:conn.close()
+  def fields(db,**kw):return {'mode':'install','token':token,'db_host':'127.0.0.1','db_port':str(dbport),'db_name':db,'db_user':'sz_qa','db_password':'disposable-ci-only','admin_user':'qa-manager','admin_password':'Synthetic manager password 1405!','brand':'رویدادهای آزمایشی سکنا'}|kw
+  def action(host,prefix,db,mode='install',**kw):
+   b=fields(db,mode=mode,**kw)
+   if mode=='test':b={k:v for k,v in b.items() if k not in ('brand','admin_user','admin_password')}
+   st,raw,_=request(host,prefix+'/setup.php',b,extra={'Accept':'application/json'});return st,json.loads(raw)
+  def tablecount(db):return int(sql(f"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='{db}'"))
+  for _ in range(80):
+   try:
+    if request('root.qa.invalid','/setup.php')[0]==200:break
+   except OSError:pass
+   time.sleep(.1)
+  else:
+   st,b,_=request('root.qa.invalid','/setup.php');print('PREFLIGHT',st,b[-500:].decode(errors='replace'));raise RuntimeError('Apache/PHP preflight unavailable')
+  modes=[('root.qa.invalid','',independent,'sz_root'),('events.qa.invalid','',sub,'sz_sub'),('main.qa.invalid','/nested',nested,'sz_nested')]
+  for host,prefix,web,db in modes:
+   st,b,_=request(host,prefix+'/setup.php');check(db+' ZIP preflight has six steps, no writes',st==200 and b'data-ready="1"' in b and len(re.findall(rb'data-step="[0-5]"',b))==6 and not root(web).exists() and tablecount(db)==0)
+   check(db+' extracted sealed files denied by real Apache',all(request(host,prefix+'/'+n)[0] in (403,404) for n in ('setup-package/payload.bin','setup-package/manifest.json','setup-package/manifest.sig','setup-engine.php')))
+  check('HTTP fails with actionable page',request('root.qa.invalid','/setup.php',plain=True)[0]==400 and b'https_required' in request('root.qa.invalid','/setup.php',plain=True)[1] and not root(independent).exists())
+  st,b,_=request('sodium.qa.invalid','/setup.php');check('missing Sodium verification function fails with Persian UI and no writes',st==400 and b'sodium_missing' in b and not root(nosodium).exists())
+  st,b,_=request('unsafe.qa.invalid','/setup.php');check('unsafe private access rejected before writes',st==400 and b'private_unavailable' in b and not root(unavailable).exists())
+  for prefix,p in [('/tamper',bad),('/bad-signature',sigbad)]:
+   st,b,_=request('main.qa.invalid',prefix+'/setup.php');check(prefix+' rejected before any deployment',st==400 and b'invalid_package' in b and not root(p).exists())
+  st,b,_=request('main.qa.invalid','/collision/setup.php');check('nonempty destination protected',st==400 and b'destination_not_empty' in b and (collision/'unrelated.html').read_bytes()==b'keep existing' and not root(collision).exists())
+  st,b=action('root.qa.invalid','','sz_root','test',token='0'*64);check('wrong token rejected before DB read/deployment',st==400 and b['code']=='invalid_token' and not root(independent).exists())
+  st,b,_=request('root.qa.invalid','/setup.php',fields('sz_root'),extra={'Origin':'https://unrelated.invalid','Accept':'application/json'});check('cross origin denied',st==400 and json.loads(b)['code']=='invalid_request' and not root(independent).exists())
+  st,b=action('root.qa.invalid','','sz_root','test',db_password='wrong');check('bad DB password returns meaningful error without writes',st==400 and b['code']=='database_connection' and not root(independent).exists() and tablecount('sz_root')==0)
+  st,b=action('root.qa.invalid','','sz_occupied','test');check('nonempty DB rejected and original data preserved',st==400 and b['code']=='database_not_empty' and sql('SELECT id FROM sz_occupied.keep_data')=='123')
+  st,b=action('root.qa.invalid','','sz_root','test');check('read-only database preflight succeeds without writes',st==200 and b['ok'] and tablecount('sz_root')==0 and not root(independent).exists())
+  st,b=action('main.qa.invalid','/limited','sz_limited','test',db_user='sz_read');check('read-only connection check explicitly defers write privileges',st==200 and b['ok'])
+  st,b=action('main.qa.invalid','/limited','sz_limited','install',db_user='sz_read');check('DDL privilege failure is meaningful, no config or tables',st==400 and b['code']=='database_permission' and not (root(limited)/'config.json').exists() and tablecount('sz_limited')==0)
+  st,b=action('main.qa.invalid','/retry','sz_retry','prepare');check('prepare phase stages verified files only, no DB writes',st==200 and b['ok'] and tablecount('sz_retry')==0 and not (root(retry)/'config.json').exists())
+  rr=root(retry);journal=rr/'.universal-deploy.json';j=json.loads(journal.read_text());j['phase']='deploying';put(journal,json.dumps(j).encode(),0o600);(rr/'core'/'TransactionCore.php').unlink();(retry/'install.php').unlink();put(retry/'install.php',b'<?php // unrelated collision');
+  st,b=action('main.qa.invalid','/retry','sz_retry');check('interrupted file deployment refuses collision',st==400 and b['code']=='file_conflict' and (retry/'install.php').read_bytes()==b'<?php // unrelated collision' and tablecount('sz_retry')==0)
+  (retry/'install.php').unlink();st,b=action('main.qa.invalid','/retry','sz_retry');check('simulated interrupted deployment resumes from exact safe files',st==200 and b['installed'] and tablecount('sz_retry')==31)
+  check('DDL failure persists actual ambiguous intent checkpoint',json.loads((root(limited)/'install-state.json').read_text())['phase']=='ddl_running');sql('CREATE TABLE sz_limited.keep_data (id INT PRIMARY KEY);INSERT INTO sz_limited.keep_data VALUES(456)');st,b=action('main.qa.invalid','/limited','sz_limited',db_user='sz_read');check('ambiguous DDL checkpoint stops, preserves data',st==400 and b['code']=='ambiguous_install' and sql('SELECT id FROM sz_limited.keep_data')=='456' and not (root(limited)/'config.json').exists())
+  for host,prefix,web,db in modes:
+   st,b=action(host,prefix,db,'prepare');check(db+' actual file phase',st==200 and b['ok'] and tablecount(db)==0)
+   st,b=action(host,prefix,db);check(db+' complete exact ZIP install',st==200 and b['installed'] and b['tables']==31)
+   pr=root(web);cfg=json.loads((pr/'config.json').read_text());check(db+' isolated automatic private root and exact origin/prefix',pr.parent==home and cfg['origin']==f'https://{host}:{httpsport}' and cfg['prefix']==prefix and cfg['db']['db_name']==db)
+   check(db+' 31 tables and exact accepted product payload bytes',tablecount(db)==31 and all(digest(((web/x['path'][4:]) if x['path'].startswith('web/') else (pr/x['path'][8:])).read_bytes())==x['sha256'] for x in meta['inner_product_files'] if not x['sha256'].startswith('withheld')))
+   check(db+' private permissions, token consumption, payload cleanup',all(p.stat().st_mode&0o077==0 for p in [pr,*pr.rglob('*')]) and not (pr/'install-token.json').exists() and not (web/'setup-package/payload.bin').exists())
+   check(db+' actual web API, provider gate and product pages',request(host,prefix+'/events.html')[0]==200 and request(host,prefix+'/api/session')[0]==200 and request(host,prefix+'/api/customer/session')[0]==404 and json.loads(request(host,prefix+'/api/public/brand')[1])['display_name']=='رویدادهای آزمایشی سکنا')
+   st,b=action(host,prefix,db);check(db+' installed gate denies repeat even after payload removed',st==409 and b['code']=='already_installed')
+   check(db+' private/download exposure blocked',all(request(host,prefix+'/'+n)[0] in (403,404) for n in ('private/config.json','bootstrap.php','private-location.php','setup-package/manifest.json')))
+  check('independent private roots and existing main site preserved',len({root(x[2]) for x in modes})==3 and (main/'index.php').read_bytes()==site and (main/'.htaccess').read_bytes()==ht)
+  st,b,h=request('main.qa.invalid','/restore-target/setup.php',{'mode':'restore','token':token});check('independent restore option delegates to accepted restore engine',st==303 and h.get('Location')=='restore.php' and not (root(restore)/'config.json').exists() and request('main.qa.invalid','/restore-target/restore.php')[0]==200)
+  # Verify control selector and signed update status in actual installed bundle. Prior exact inner payload bytes were qualified in 7369953.
+  st,b,_=request('events.qa.invalid','/update.php',{'action':'status','recovery_key':recovery});check('accepted control-v2 endpoint reachable after ZIP install',st==200 and b'id="result"' in b)
+  if os.getenv('SOKNA_QA_ZIP_BROWSER')=='1':
+   assert native and os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
+   from zip_browser import exercise
+   visual=exercise(httpsport,fields,report.parent/'visual',check)
+  check('exact ZIP digest unchanged throughout',digest(package.read_bytes())==original)
+ except Exception:
+  if (w/'apache.log').exists():print((w/'apache.log').read_text()[-1800:])
+  for l in logs:
+   l.flush();p=Path(l.name);print(p.name,p.read_text()[-800:])
+  raise
+ finally:
+  if apache:apache.terminate();apache.wait(timeout=10)
+  for proc in procs:
+   try:os.killpg(proc.pid,15);proc.wait(timeout=5)
+   except ProcessLookupError:pass
+  if dbproc:dbproc.terminate();dbproc.wait(timeout=10);db_log.close()
+  for l in logs:l.close()
+report.write_text(json.dumps({'zip_sha256':original,'inner_payload_sha256':meta['inner_payload_sha256'],'inner_wrapper_sha256':meta['inner_wrapper_sha256'],'source_commit':meta['source_commit'],'php_version':ver,'database':dbver,'scope':'Apache HTTPS actual rewrite/authz, matching PHP loopback backend; extracted ZIP in three modes; synthetic data, owner host not tested','checks':checks,'passed':len(checks),'visual':visual,'production_authorized':False,'provider_calls':'none'},ensure_ascii=False,indent=2));print('ALL PASS',len(checks),flush=True)

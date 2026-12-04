@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Factory's alternate transport: split an already verified signed universal wrapper.
+Inner payload bytes and accepted database/install/update/recovery engines do not change.
+The owner key stays offline. Public CI may use only its own disposable key.
+"""
+import base64, hashlib, json, os, re, subprocess, sys, zipfile
+from pathlib import Path
+wrapper,keys,source,out,inventory=map(Path,sys.argv[1:]);ins=source/'shared-host/installer';assets=source/'shared-host/product-ui';zdir=ins/'zip'
+sha=lambda b:hashlib.sha256(b).hexdigest();b64=lambda b:base64.b64encode(b).decode()
+raw=wrapper.read_text();template=(ins/'universal.php').read_text();values={k:re.search(r"const SU_"+k+r"='([^']+)';",raw)[1] for k in ('PUBLIC_KEY','ARCHIVE_SHA','TOKEN_HASH','NONCE','SIGNATURE','CIPHERTEXT')}
+reconstructed=template
+for k,v in values.items():
+ assert reconstructed.count('@'+k+'@')==1;reconstructed=reconstructed.replace('@'+k+'@',v)
+assert raw==reconstructed,'accepted wrapper does not match exact transport template'
+with zipfile.ZipFile(keys) as key:
+ secret=key.read('OFFLINE-ONLY/ed25519-secret.key');token=key.read('install-token.txt');recovery=key.read('update-recovery-key.txt')
+assert sha(token)==values['TOKEN_HASH']
+# Verify inner signature and authenticated archive before generating anything. No credential in argv/logs.
+payload=base64.b64decode(values['CIPHERTEXT'],validate=True)
+php=r'''$v=json_decode(stream_get_contents(STDIN),true,8,JSON_THROW_ON_ERROR);$s=base64_decode($v['secret'],true);$pk=base64_decode($v['PUBLIC_KEY'],true);if(!hash_equals($pk,sodium_crypto_sign_publickey_from_secretkey($s)))exit(4);$n=base64_decode($v['NONCE'],true);$c=base64_decode($v['CIPHERTEXT'],true);if(!sodium_crypto_sign_verify_detached(base64_decode($v['SIGNATURE'],true),"sokna-universal-v1\0".$v['ARCHIVE_SHA']."\0".$v['TOKEN_HASH']."\0".$n.$c,$pk))exit(5);$k=hash('sha256',"sokna-universal-encryption-v1\0".$v['token'],true);$z=sodium_crypto_secretbox_open($c,$n,$k);if(!is_string($z)||hash('sha256',$z)!==$v['ARCHIVE_SHA'])exit(6);echo $z;sodium_memzero($k);sodium_memzero($s);'''
+inner=subprocess.run(['php','-r',php],input=json.dumps(values|{'secret':b64(secret),'token':token.decode()}).encode(),capture_output=True,check=True).stdout
+import io
+with zipfile.ZipFile(io.BytesIO(inner)) as z:
+ m=json.loads(z.read('MANIFEST.json'));assert z.testzip() is None and m['schema_profile']=='allocation-v5' and m['control_profile']=='versioned-v2'
+ assert set(z.namelist())==set(m['files'])|{'MANIFEST.json'}|{x+'/' for x in m['directories']}
+ assert all(len(z.read(n))==v['bytes'] and sha(z.read(n))==v['sha256'] for n,v in m['files'].items())
+ assert z.read('private/release-trust.pub').decode()==values['PUBLIC_KEY'] and json.loads(z.read('private/install-token.json'))['sha256']==sha(token) and json.loads(z.read('private/update-recovery.json'))['sha256']==sha(recovery)
+ # Keep credentials and their verifier files out of the public inventory. All other file paths, sizes and digests can be inspected.
+ inner_inventory=[{'path':n,'bytes':v['bytes'],'sha256':v['sha256'] if n not in ('private/install-token.json','private/update-recovery.json') else 'withheld: credential verifier'} for n,v in sorted(m['files'].items())]
+ schema=z.read('private/core/schema.sql');assert len(re.findall(rb'^CREATE TABLE ',schema,re.M))==31
+ del schema
+# Preserve exact accepted functions, modifying only entry location, encrypted payload read and ZIP-owned destination allowlist.
+head=raw.split("$error='';$req=[];$ready=false;",1)[0];assert len(head)<900000 and 'function su_deploy' in head
+head=head.replace("const SU_CIPHERTEXT='"+values['CIPHERTEXT']+"';","if(!defined('SZ_ENTRY')){http_response_code(404);exit;}")
+start=head.index("ini_set('display_errors','0');");end=head.index('function su_fail',start);head=head[:start]+head[end:]
+assert head.count('__FILE__')==5,head.count('__FILE__')
+head=head.replace('__FILE__','SZ_ENTRY')
+a="if($f->getPathname()===SZ_ENTRY&&!$f->isLink())continue;";assert head.count(a)==1
+head=head.replace(a,"if(in_array($f->getFilename(),SZ_TOP_FILES,true)&&!$f->isLink())continue;")
+a='$cipher=base64_decode(SU_CIPHERTEXT,true);';assert head.count(a)==1
+head=head.replace(a,"$cipher=file_get_contents(SZ_ROOT.'/setup-package/payload.bin');")
+files={'setup.php':(zdir/'setup.php').read_text().replace('@ZIP_TRUST@',values['PUBLIC_KEY']).encode(),'setup-engine.php':(head+(zdir/'engine-tail.php').read_text()).encode(),'INSTALL-FA.txt':(zdir/'INSTALL-FA.txt').read_bytes(),'setup-assets/tokens.css':(assets/'tokens.css').read_bytes(),'setup-assets/brand-icon.png':(assets/'brand-icon.png').read_bytes(),'setup-assets/setup.css':(zdir/'setup.css').read_bytes(),'setup-assets/setup.js':(zdir/'setup.js').read_bytes(),'setup-package/.htaccess':b'Options -Indexes\nRequire all denied\n','setup-package/payload.bin':payload}
+manifest={'format':'sokna-setup-zip-v1','product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':sha(raw.encode()),'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
+mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached("sokna-setup-zip-v1\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
+sig=subprocess.run(['php','-r',sign],input=json.dumps({'sk':b64(secret),'manifest':b64(mraw)}).encode(),capture_output=True,check=True).stdout;del secret,inner
+files.update({'setup-package/manifest.json':mraw,'setup-package/manifest.sig':sig})
+assert all(token not in x and recovery not in x for x in files.values())
+with zipfile.ZipFile(out,'x',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+ for n,b in sorted(files.items()):
+  i=zipfile.ZipInfo(n,date_time=(2026,12,5,0,0,0));i.external_attr=0o100644<<16;i.compress_type=zipfile.ZIP_DEFLATED;z.writestr(i,b,compresslevel=9)
+out.chmod(0o600)
+with zipfile.ZipFile(out) as z:assert z.testzip() is None and set(z.namelist())==set(files)
+inv={'package_sha256':sha(out.read_bytes()),'package_bytes':out.stat().st_size,'source_commit':m['source_commit'],'inner_payload_sha256':manifest['inner_archive_sha256'],'inner_wrapper_sha256':manifest['inner_wrapper_sha256'],'schema_tables':31,'control_profile':'versioned-v2','outer_files':[{'path':n,'bytes':len(b),'sha256':sha(b)} for n,b in sorted(files.items())],'inner_product_files':inner_inventory,'inner_directories':m['directories'],'note':'Private paths describe the product after authenticated deployment; no private plaintext is included in outer ZIP.'}
+inventory.write_text(json.dumps(inv,ensure_ascii=False,indent=2));print(json.dumps({k:inv[k] for k in ('package_sha256','package_bytes','source_commit','inner_payload_sha256','inner_wrapper_sha256','schema_tables')}))
