@@ -2,7 +2,7 @@
 """Exact extracted ZIP QA via real Apache TLS + PHP backend, disposable DB only.
 Optional browser screenshots use synthetic credentials only. No owner credentials in CI.
 """
-import hashlib,http.client,json,os,pwd,re,shutil,socket,ssl,subprocess,sys,tempfile,time,urllib.parse,zipfile,uuid,http.cookies
+import struct,hashlib,http.client,json,os,pwd,re,shutil,socket,ssl,subprocess,sys,tempfile,time,urllib.parse,zipfile,uuid,http.cookies
 from pathlib import Path
 package,owner,inventory,deps,report=map(lambda x:Path(x).resolve(),sys.argv[1:]);meta=json.loads(inventory.read_text());digest=lambda b:hashlib.sha256(b).hexdigest();original=digest(package.read_bytes());assert original==meta['package_sha256'];checks=[];visual=[]
 def check(n,v):
@@ -28,6 +28,10 @@ assert set(entries)=={'setup.php','setup-engine.php','INSTALL-FA.txt','setup-ass
 u=pwd.getpwnam('www-data');uid,gid=u.pw_uid,u.pw_gid
 with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.TemporaryDirectory(prefix='sokna-zip-qa-',dir='/home') as hname:
  w=Path(name);w.chmod(0o755);home=Path(hname);os.chown(home,uid,gid);home.chmod(0o700)
+ # This newly created disposable hosting-account fixture must not inherit runner-wide ACLs.
+ # Test an unsafe default ACL separately, without changing any system/account directory.
+ inherited_acl='system.posix_acl_default' in os.listxattr(home);print('QA inherited default ACL on disposable home:',inherited_acl,flush=True)
+ if inherited_acl:os.removexattr(home,'system.posix_acl_default')
  def mk(p):p.mkdir();os.chown(p,uid,gid);p.chmod(0o755);return p
  def put(p,data,mode=0o644):p.write_bytes(data);os.chown(p,uid,gid);p.chmod(mode)
  def extract(p):
@@ -35,9 +39,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    x=p/n
    if not x.parent.exists():mk(x.parent)
    put(x,b)
- independent=mk(home/'independent');main=mk(home/'public_html');sub=mk(main/'events');nested=mk(main/'nested');retry=mk(main/'retry');bad=mk(main/'tamper');sigbad=mk(main/'bad-signature');unavailable=mk(main/'no-private');nosodium=mk(main/'no-sodium');collision=mk(main/'collision');ambiguous=mk(main/'ambiguous');limited=mk(main/'limited');restore=mk(main/'restore-target');browser_mobile=mk(main/'browser-mobile');browser_desktop=mk(main/'browser-desktop')
+ independent=mk(home/'independent');main=mk(home/'public_html');sub=mk(main/'events');nested=mk(main/'nested');retry=mk(main/'retry');bad=mk(main/'tamper');sigbad=mk(main/'bad-signature');unavailable=mk(main/'no-private');nosodium=mk(main/'no-sodium');collision=mk(main/'collision');ambiguous=mk(main/'ambiguous');limited=mk(main/'limited');restore=mk(main/'restore-target');aclweb=mk(main/'acl-fixture');browser_mobile=mk(main/'browser-mobile');browser_desktop=mk(main/'browser-desktop')
  site=b'<?php echo "UNCHANGED MAIN SITE";';put(main/'index.php',site);ht=b'RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . index.php [L]\n';put(main/'.htaccess',ht)
- for p in (independent,sub,nested,retry,bad,sigbad,unavailable,nosodium,collision,ambiguous,limited,restore,browser_mobile,browser_desktop):extract(p)
+ for p in (independent,sub,nested,retry,bad,sigbad,unavailable,nosodium,collision,ambiguous,limited,restore,aclweb,browser_mobile,browser_desktop):extract(p)
  for p in (independent,sub,nested,browser_mobile,browser_desktop):put(p/'SOKNA-EVENTS-CLEAN-INSTALL.zip',package.read_bytes())
  q=bad/'setup-package/payload.bin';b=q.read_bytes();put(q,bytes([b[0]^1])+b[1:]);q=sigbad/'setup-package/manifest.sig';b=q.read_bytes();put(q,(b'A' if b[0]!=65 else b'B')+b[1:]);put(collision/'unrelated.html',b'keep existing');put(collision/'SOKNA-EVENTS-CLEAN-INSTALL.zip',b'not the released archive');
  def root(p):return home/('sokna-events-private-'+digest(str(p).encode())[:24])
@@ -54,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if subprocess.run(cli+['-e','SELECT 1'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
    time.sleep(.15)
   else:raise RuntimeError('DB startup')
-  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_browser_mobile','sz_browser_desktop','sz_occupied'];sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
+  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied'];sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
   httpsport=port();httpport=port();vhosts={'root.qa.invalid':independent,'events.qa.invalid':sub,'main.qa.invalid':main,'unsafe.qa.invalid':unavailable,'sodium.qa.invalid':nosodium}
   router=w/'router.php';router.write_text(r'''<?php
   $doc=realpath(getenv('QA_DOC'));$path=explode('?',$_SERVER['REQUEST_URI'],2)[0];$file=realpath('/'.ltrim($path,'/'));
@@ -111,6 +115,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   st,b=action('root.qa.invalid','','sz_root','test',db_password='wrong');check('bad DB password returns meaningful error without writes',st==400 and b['code']=='database_connection' and not root(independent).exists() and tablecount('sz_root')==0)
   st,b=action('root.qa.invalid','','sz_occupied','test');check('nonempty DB rejected and original data preserved',st==400 and b['code']=='database_not_empty' and sql('SELECT id FROM sz_occupied.keep_data')=='123')
   st,b=action('root.qa.invalid','','sz_root','test');check('read-only database preflight succeeds without writes',st==200 and b['ok'] and tablecount('sz_root')==0 and not root(independent).exists())
+  # Real filesystem default ACL causes PHP-created files to inherit broad mode despite umask.
+  aclroot=mk(root(aclweb));aclroot.chmod(0o700);acl=struct.pack('<I',2)+b''.join(struct.pack('<HHI',tag,perm,0xffffffff) for tag,perm in [(1,7),(4,5),(32,5)])
+  os.setxattr(aclroot,'system.posix_acl_default',acl);st,b=action('main.qa.invalid','/acl-fixture','sz_acl','prepare');check('unsafe inherited ACL rejected before DDL and no residual probe files',st==400 and b['code']=='private_permissions' and tablecount('sz_acl')==0 and not (aclroot/'config.json').exists() and list(aclroot.iterdir())==[])
   st,b=action('main.qa.invalid','/limited','sz_limited','test',db_user='sz_read');check('read-only connection check explicitly defers write privileges',st==200 and b['ok'])
   st,b=action('main.qa.invalid','/limited','sz_limited','install',db_user='sz_read');check('DDL privilege failure is meaningful, no config or tables',st==400 and b['code']=='database_permission' and not (root(limited)/'config.json').exists() and tablecount('sz_limited')==0)
   st,b=action('main.qa.invalid','/retry','sz_retry','prepare');check('prepare phase stages verified files only, no DB writes',st==200 and b['ok'] and tablecount('sz_retry')==0 and not (root(retry)/'config.json').exists())

@@ -1,6 +1,17 @@
 // Wizard adapter: all writes remain in su_deploy and the accepted Installer::run.
 // File Manager may retain the uploaded archive. Only the exact named, manifest-matching
 // regular archive is permitted. No deletion of arbitrary ZIP files or extra entries.
+// The accepted OTP store needs a private file created with umask 0077 and flock.
+// Detect an incompatible filesystem/default ACL before staging product or changing DB.
+function sz_private_probe(string $root):void{
+ $dir=$root.'/.setup-check-'.bin2hex(random_bytes(12));$path=$dir.'/lock';$h=null;$made=false;
+ try{
+  if(!@mkdir($dir,0700))su_fail('private_permissions');$made=true;
+  if(is_link($dir)||realpath($dir)!==$dir||(fileperms($dir)&0077)!==0)su_fail('private_permissions');
+  $old=umask(0077);try{$h=@fopen($path,'x+b');}finally{umask($old);}
+  if(!$h||!flock($h,LOCK_EX|LOCK_NB)||(fileperms($path)&0077)!==0||realpath($path)!==$path||!fflush($h)||!fsync($h))su_fail('private_permissions');
+ }finally{if(is_resource($h)){flock($h,LOCK_UN);fclose($h);}if($made){if(is_file($path)&&!is_link($path))@unlink($path);@rmdir($dir);}}
+}
 function sz_retained_archive():bool{
  $p=SZ_ROOT.'/SOKNA-EVENTS-CLEAN-INSTALL.zip';if(!is_file($p)||is_link($p)||realpath($p)!==$p||filesize($p)>8388608)return false;
  $z=new ZipArchive();if($z->open($p,ZipArchive::RDONLY)!==true)return false;
@@ -54,10 +65,10 @@ function sz_handle(array $s):array{
   // All remaining setup assets are public, and the same config gate blocks subsequent deployment.
   if(sz_retained_archive())@unlink(SZ_ROOT.'/SOKNA-EVENTS-CLEAN-INSTALL.zip');@unlink(SZ_ROOT.'/setup-package/payload.bin');$s['done']=true;$s['ready']=false;
  }catch(Throwable $e){
-  $safe=['https_required','invalid_destination','requirements','private_unavailable','private_conflict','destination_not_empty','invalid_token','invalid_package','invalid_request','busy','file_conflict','write_failed','already_installed','verification_failed','database_fields','database_connection','database_permission','database_not_empty','unsupported_database','admin_fields','ambiguous_install','schema_changed','different_installation','private_file','private_write','installation_failed'];
+  $safe=['https_required','invalid_destination','requirements','private_unavailable','private_permissions','private_conflict','destination_not_empty','invalid_token','invalid_package','invalid_request','busy','file_conflict','write_failed','already_installed','verification_failed','database_fields','database_connection','database_permission','database_not_empty','unsupported_database','admin_fields','ambiguous_install','schema_changed','different_installation','private_file','private_write','installation_failed'];
   $s['error']=in_array($e->getMessage(),$safe,true)?$e->getMessage():($e instanceof PDOException?(in_array((int)($e->errorInfo[1]??0),[1044,1142,1143,1227],true)?'database_permission':'database_connection'):'installation_failed');
   if($s['error']==='installation_failed')error_log('SOKNA_SETUP_FAILURE '.get_class($e).' '.basename($e->getFile()).':'.$e->getLine());
-  if(in_array($s['error'],['already_installed','verification_failed','invalid_package','destination_not_empty','private_conflict','ambiguous_install','schema_changed','different_installation'],true))$s['ready']=false;
+  if(in_array($s['error'],['already_installed','verification_failed','invalid_package','destination_not_empty','private_permissions','private_conflict','ambiguous_install','schema_changed','different_installation'],true))$s['ready']=false;
  }
  return $s;
 }
