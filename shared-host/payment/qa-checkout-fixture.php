@@ -10,8 +10,8 @@ $i=new \SoknaEvents\Install\Installer($root);$slot=new \SoknaEvents\Update\Slots
 $password=bin2hex(random_bytes(24));
 $b=['db_host'=>'127.0.0.1','db_port'=>getenv('DB_PORT'),'db_name'=>'sokna_checkout_browser','db_user'=>'events_qa','db_password'=>'disposable-ci-only','admin_user'=>'qa-checkout-manager','admin_password'=>$password,'brand'=>'Synthetic checkout'];
 $i->run($b,file_get_contents($tokenFile),$origin,'/events',file_get_contents($dir.'/schema.sql'));
-[$db,$payment]=\SoknaEvents\Install\Installer::installedConnection($i->readPrivate('config.json'),$dir.'/schema.sql');
-$seatMode=getenv('SOKNA_QA_SEAT_CHECKOUT')==='1';$c=new \SoknaEvents\SharedHost\TransactionCore($db,$payment,$seatMode);$actor=$db->query('SELECT id FROM users WHERE enabled=1')->fetchColumn();
+[$db,$payment,$allocated]=\SoknaEvents\Install\Installer::installedConnection($i->readPrivate('config.json'),$dir.'/schema.sql');
+$seatMode=getenv('SOKNA_QA_SEAT_CHECKOUT')==='1';if($allocated!==$seatMode)throw new RuntimeException('actual installed seating profile mismatch');$c=new \SoknaEvents\SharedHost\TransactionCore($db,$payment,$allocated);$actor=$db->query('SELECT id FROM users WHERE enabled=1')->fetchColumn();
 $event='00000000-0000-4000-8000-000000000031';$start=(new DateTimeImmutable('now',new DateTimeZone('Asia/Tehran')))->modify('+1 day');
 $c->saveEvent($actor,'1',['id'=>$event,'version'=>0,'title'=>'ورکشاپ آزمایشی عطرسازی','venue'=>'سالن آزمایشی سکنا','starts_at'=>$start->format('Y-m-d\TH:i'),'ends_at'=>$start->modify('+2 hours')->format('Y-m-d\TH:i'),'capacity'=>12,'slug'=>'qa-checkout-browser','summary'=>'Synthetic','price_irr'=>'125000']);
 $v=1;$places=[];
@@ -21,7 +21,16 @@ if($seatMode){
  $layout=['sections'=>[['id'=>$id(101),'name'=>'سالن اصلی','level'=>'همکف','kind'=>'seated','capacity'=>0,'x'=>0,'y'=>0,'rows'=>[['id'=>$id(102),'label'=>'A','x'=>1,'y'=>2,'seats'=>[$seat(103,1,0),$seat(104,2,1),$seat(105,3,3),$seat(106,4,4,'blocked')]],['id'=>$id(107),'label'=>'B','x'=>1,'y'=>3,'seats'=>[$seat(108,1,0),$seat(109,2,1),$seat(110,3,3),$seat(111,4,4)]]]],['id'=>$id(112),'name'=>'جایگاه آزاد','level'=>'همکف','kind'=>'general','capacity'=>5,'x'=>1,'y'=>5,'rows'=>[]]],'markers'=>[['kind'=>'stage','label'=>'صحنه','level'=>'همکف','x'=>1,'y'=>0,'width'=>5,'height'=>1]]];
  $c->venueSave($actor,'1',['id'=>$id(100),'revision'=>0,'name'=>'سالن آزمایشی سکنا','location'=>'مرکز شهر','layout'=>$layout,'key'=>$key()]);
  $base=$c->tariffList($actor,'1',$event)['tariffs'][0]['id'];$t=$c->saveTariff($actor,'1',$event,$v++,$base,'پایه','75000',true)['type_id'];$low=$c->saveTariff($actor,'1',$event,$v++,null,'اقتصادی','50000',true)['type_id'];
- $c->venueAttach($actor,'1',['event'=>$event,'version'=>$v++,'venue'=>$id(100),'revision'=>1,'base'=>$base,'rules'=>[['target'=>'seat:'.$id(103),'type'=>$low]],'key'=>$key()]);$places=['seat:'.$id(103),'seat:'.$id(104),'seat:'.$id(105)];
+ $c->venueAttach($actor,'1',['event'=>$event,'version'=>$v++,'venue'=>$id(100),'revision'=>1,'base'=>$base,'rules'=>[['target'=>'seat:'.$id(103),'type'=>$low]],'key'=>$key()]);$places=['seat:'.$id(103),'seat:'.$id(104),'seat:'.$id(105),'seat:'.$id(108),'seat:'.$id(109)];
 }
 foreach(['schedule','open','publish'] as $action)$c->eventAction($actor,'1',$event,$v++,$action);
-echo json_encode(['username'=>$b['admin_user'],'password'=>$password,'event'=>$event,'places'=>$places],JSON_THROW_ON_ERROR);
+$large=null;$largePlaces=[];
+if($seatMode){
+ $large=$id(200);$rows=[];
+ for($r=0;$r<30;$r++){$ss=[];for($j=0;$j<40;$j++){$sid=$id(1000+$r*40+$j);$ss[]=['id'=>$sid,'number'=>(string)($j+1),'offset'=>$j+intdiv($j,10),'state'=>'available'];$largePlaces[]=['place'=>'seat:'.$sid,'quantity'=>1];}$rows[]=['id'=>$id(300+$r),'label'=>'R'.($r+1),'x'=>1,'y'=>$r+2,'seats'=>$ss];}
+ $layout=['sections'=>[['id'=>$id(201),'name'=>'سالن بزرگ','level'=>'همکف','kind'=>'seated','capacity'=>0,'x'=>0,'y'=>0,'rows'=>$rows]],'markers'=>[['kind'=>'stage','label'=>'صحنه','level'=>'همکف','x'=>10,'y'=>0,'width'=>24,'height'=>1]]];
+ $c->venueSave($actor,'1',['id'=>$id(202),'revision'=>0,'name'=>'سالن ۱۲۰۰ صندلی آزمایشی','location'=>'مرکز','layout'=>$layout,'key'=>$key()]);
+ $c->saveEvent($actor,'1',['id'=>$large,'version'=>0,'title'=>'رویداد آزمایشی سالن بزرگ','venue'=>'سالن بزرگ','starts_at'=>$start->format('Y-m-d\TH:i'),'ends_at'=>$start->modify('+2 hours')->format('Y-m-d\TH:i'),'capacity'=>1200,'slug'=>'qa-large-hall','summary'=>'Synthetic','price_irr'=>'1000']);
+ $base=$c->tariffList($actor,'1',$large)['tariffs'][0]['id'];$c->venueAttach($actor,'1',['event'=>$large,'version'=>1,'venue'=>$id(202),'revision'=>1,'base'=>$base,'rules'=>[],'key'=>$key()]);$lv=2;foreach(['schedule','open','publish'] as $action)$c->eventAction($actor,'1',$large,$lv++,$action);
+}
+echo json_encode(['large_event'=>$large,'large_places'=>$largePlaces,'username' =>$b['admin_user'],'password'=>$password,'event'=>$event,'places'=>$places],JSON_THROW_ON_ERROR);

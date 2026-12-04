@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """Separate disposable loopback browser fixture, exact package UI and business classes.
 All provider calls are in-process fixtures. Browser external navigation is intercepted."""
-import hashlib,http.client,http.server,json,os,socket,ssl,subprocess,tempfile,threading,time
+import hashlib,http.client,http.server,json,os,socket,ssl,subprocess,tempfile,threading,time,shlex,re
 from pathlib import Path
 from playwright.sync_api import sync_playwright,expect
 here=Path(__file__).resolve().parent
 def check(n,v):
  if not v:raise AssertionError(n)
- print("PASS",n,flush=True)
+ checks.append(n);print("PASS",n,flush=True)
 def port():
  with socket.socket() as s:s.bind(("127.0.0.1",0));return s.getsockname()[1]
 root=Path(os.environ["CHECKOUT_PRIVATE"]).resolve()
 evidence=Path(os.environ["RUNNER_TEMP"])/"buyer-visual"
 assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("SOKNA_DISPOSABLE_DB")=="YES"
 evidence.mkdir(exist_ok=True)
-outputs=[]
+outputs=[];checks=[]
+php_cmd=shlex.split(os.environ.get("SOKNA_QA_PHP","php8.3"));php_version=subprocess.check_output([*php_cmd,"-r","echo PHP_VERSION;"],text=True)
+if os.environ.get("SOKNA_QA_EXPECT_PHP"):assert php_version.startswith(os.environ["SOKNA_QA_EXPECT_PHP"]+".")
 seat_mode=os.environ.get("SOKNA_QA_SEAT_CHECKOUT")=="1"
 def capture(page,name):
  for width in (1440,390):
@@ -23,7 +25,7 @@ def capture(page,name):
   # Resize triggers the mobile drawer's CSS transition. Wait for the actual stable layout.
   page.wait_for_function("!document.body.classList.contains('product-menu-open')")
   page.evaluate("Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{})))")
-  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture"}.get(name)
+  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
   if selector: page.locator(selector).scroll_into_view_if_needed()
   fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
  page.set_viewport_size({"width":1440,"height":1000})
@@ -50,9 +52,9 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
  # A fixture-only override points the actual bootstrap at its private sibling.
  web=root.parent/"web";assert web.is_dir()
  (web/"private-location.php").write_text("<?php return "+json.dumps(str(root))+";")
- manager=json.loads(subprocess.check_output(["php8.3",str(here/"qa-checkout-fixture.php"),str(root),os.environ["CHECKOUT_TOKEN_FILE"],origin],env=env))
+ manager=json.loads(subprocess.check_output([*php_cmd,str(here/"qa-checkout-fixture.php"),str(root),os.environ["CHECKOUT_TOKEN_FILE"],origin],env=env))
  with (fixture/"php.log").open("w+") as log:
-  php=subprocess.Popen(["php8.3","-d","display_errors=0","-S",f"127.0.0.1:{backend}",str(here/"qa-checkout-router.php")],env=env,stdout=log,stderr=log)
+  php=subprocess.Popen([*php_cmd,"-d","display_errors=0","-S",f"127.0.0.1:{backend}",str(here/"qa-checkout-router.php")],env=env,stdout=log,stderr=log)
   thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
   try:
    for _ in range(100):
@@ -60,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      with socket.create_connection(("127.0.0.1",backend),timeout=.1):break
     except OSError:time.sleep(.02)
    with sync_playwright() as p:
-    browser=p.chromium.launch(headless=True)
+    browser=p.chromium.launch(headless=True,executable_path=os.environ.get("SOKNA_CHROMIUM") or None,args=["--no-sandbox","--no-proxy-server"])
     ctx=browser.new_context(ignore_https_errors=True,accept_downloads=True)
     external=[]
     def route(r):
@@ -106,6 +108,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     found=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"]);res=found["reservation_id"]
     if seat_mode:check("verified buyer has two allocated seats",len(found["seats"])==2)
     mgr=browser.new_context(ignore_https_errors=True,accept_downloads=True);st=api(mgr,"session");st=api(mgr,"login",{"username":manager["username"],"password":manager["password"]},st["csrf"]);csrf=st["csrf"]
+    if seat_mode:check("official installed schema enables seating through unchanged staff dispatcher",api(mgr,"venues/event",{"event":manager["event"]},csrf)["sales_enabled"] is True)
     check("exact package financial report confirms one online credit",found["status"]=="confirmed" and api(mgr,"report/summary",{"event":manager["event"]},csrf)["online_payments"]["receipts_irr"]=="125000")
     f={"event":manager["event"],"reservation":res,"before":None,"before_id":None,"limit":20}
     report=api(mgr,"sms/report",f,csrf);link=json.loads((fixture/"send.json").read_text())["link"]
@@ -129,7 +132,43 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      with manager_page.expect_download() as dl:manager_page.locator("#ticket-full").click()
      png=Path(dl.value.path()).read_bytes();check("staff downloads real PNG with seat label",png.startswith(b"\x89PNG\r\n\x1a\n") and manager_page.locator('#ticket-details').inner_text().find('سالن اصلی')>=0)
      (evidence/'staff-ticket.png').write_bytes(png);outputs.append('staff-ticket.png');capture(manager_page,"staff-ticket")
-     manager_page.goto(base+"/reports.html");expect(manager_page.locator("#seat-report")).to_be_visible(timeout=15000);capture(manager_page,"seating-report");capture(manager_page,"seating-groups");manager_page.close()
+     old=api(mgr,"ticket/retrieve",{"event":manager["event"],"reservation":staff_row["id"]},csrf)
+     manager_page.locator("#ticket-close").click();row.locator(".reissue-open").click();expect(manager_page.locator("#reissue-seat-map")).to_be_visible(timeout=15000)
+     manager_page.locator(f'#reissue-seat-map [data-place="{manager["places"][2]}"]').click();manager_page.locator(f'#reissue-seat-map [data-place="{manager["places"][3]}"]').click();capture(manager_page,"staff-seat-change")
+     manager_page.locator("#reissue-reason").fill("آزمون تغییر صندلی هم‌تعرفه");manager_page.locator("#reissue-user").fill(manager["username"]);manager_page.locator("#reissue-password").fill(manager["password"]);manager_page.locator("#reissue-ack").check();manager_page.locator("#reissue-submit").click()
+     expect(manager_page.locator("#note")).to_contain_text("بلیت جدید صادر",timeout=15000)
+     fresh=api(mgr,"ticket/retrieve",{"event":manager["event"],"reservation":staff_row["id"]},csrf)
+     check("actual browser seat change reissues and invalidates prior QR",fresh["token"]!=old["token"] and fresh["display"]["seats"][0]["label"].endswith("B / 1") and api(mgr,"qr/preview",{"event":manager["event"],"token":old["token"]},csrf)=={"status":"invalid"})
+     valid=api(mgr,"qr/preview",{"event":manager["event"],"token":fresh["token"]},csrf);check("replacement QR resolves new seat and same group size",valid["quantity"]==1 and valid["seats"]==fresh["display"]["seats"])
+     row.locator(".ticket-open").click();expect(manager_page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000);capture(manager_page,"staff-reissued-ticket");manager_page.locator("#ticket-close").click()
+     manager_page.goto(base+"/reports.html");expect(manager_page.locator("#seat-report")).to_be_visible(timeout=15000);capture(manager_page,"seating-report");capture(manager_page,"seating-groups")
+     # Actual 1,200-seat persisted venue, not a client-injected mock. Check scrolling, zoom and keyboard in the ordinary staff UI.
+     manager_page.goto(base+"/registration.html");expect(manager_page.locator("#event")).to_be_visible(timeout=15000);manager_page.locator("#event").select_option(manager["large_event"]);expect(manager_page.locator("#seat-selection .seat-place")).to_have_count(1200,timeout=20000)
+     viewport=manager_page.locator("#seat-selection .seat-viewport");zoom=manager_page.locator('#seat-selection select[aria-label="بزرگ‌نمایی نقشه"]')
+     for width in (1440,390,320,430):
+      manager_page.set_viewport_size({"width":width,"height":900});viewport.scroll_into_view_if_needed();zoom.select_option('64');geo=viewport.evaluate("e=>{e.scrollLeft=500;e.scrollTop=500;return {x:e.scrollLeft,y:e.scrollTop,sw:e.scrollWidth,cw:e.clientWidth,sh:e.scrollHeight,ch:e.clientHeight,doc:document.documentElement.scrollWidth,w:innerWidth}}")
+      check("large map local pan and bounded document "+str(width),geo['x']>0 and geo['y']>0 and geo['sw']>geo['cw'] and geo['sh']>geo['ch'] and geo['doc']<=geo['w']+1);zoom.select_option('36');zoom.select_option('48')
+      if width in (1440,390):fn=f'large-map-{width}.png';viewport.screenshot(path=str(evidence/fn));outputs.append(fn)
+     viewport.focus();check("large map keyboard focus",viewport.evaluate("e=>document.activeElement===e"));manager_page.set_viewport_size({"width":1440,"height":1000})
+     # Staff bulk booking at the full supported maximum. Public online purchase limit remains ten.
+     import uuid
+     key=lambda:uuid.uuid4().hex
+     group=api(mgr,"hold",{"event":manager["large_event"],"places":manager["large_places"],"quantity":1200,"first":"گروه","last":"آزمایشی بزرگ","phone":None,"source":"in_person","key":key()},csrf)
+     check("full 1200-seat group reserved by official staff endpoint",group['quantity']==1200 and group['amount_irr']=='1200000')
+     api(mgr,"confirm",{"event":manager["large_event"],"reservation":group['reservation_id'],"amount_irr":group['amount_irr'],"method":"cash","reference":None,"key":key()},csrf)
+     material=api(mgr,"ticket/retrieve",{"event":manager["large_event"],"reservation":group['reservation_id']},csrf)
+     check("full large group has 1200 exact historical labels",len(material['display']['seats'])==1200 and sum(x['quantity'] for x in material['display']['seats'])==1200)
+     manager_page.locator("#first-page").click();large_row=manager_page.locator('.reservation-row').filter(has_text='گروه آزمایشی بزرگ');expect(large_row).to_be_visible(timeout=15000);large_row.locator('.ticket-open').click();expect(manager_page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=30000);expect(manager_page.locator('#ticket-pages')).to_be_visible();pages=manager_page.locator('#ticket-page option').count();check("large group paginated image output",1<pages<=1200)
+     capture(manager_page,"large-ticket")
+     for idx in (0,pages-1):
+      manager_page.locator('#ticket-page').select_option(str(idx));expect(manager_page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
+      with manager_page.expect_download() as dl:manager_page.locator('#ticket-full').click()
+      raw=Path(dl.value.path()).read_bytes();check("large ticket page real PNG and bounded canvas "+str(idx),raw.startswith(b'\x89PNG\r\n\x1a\n') and int.from_bytes(raw[20:24],'big')<=6400 and dl.value.suggested_filename==f'sokna-ticket-{idx+1}-of-{pages}.png')
+      fn=f'large-ticket-page-{idx+1}.png';(evidence/fn).write_bytes(raw);outputs.append(fn)
+     with manager_page.expect_download() as dl:manager_page.locator('#ticket-text-file').click()
+     txt=Path(dl.value.path()).read_text(encoding='utf-8-sig');check("complete group text contains every seat and same QR",dl.value.suggested_filename=='sokna-ticket-complete.txt' and all(x['label'] in txt for x in material['display']['seats']) and material['token'] in txt)
+     # Do not publish the text with the token. Synthetic PNG/JPG already contain QR by design.
+     manager_page.close()
     other=browser.new_context(ignore_https_errors=True);other.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
     op=other.new_page();op.goto(link);login_customer(op,"09120000001")
     expect(op.locator("#customer-note")).to_contain_text("در دسترس نیست")
@@ -143,7 +182,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.locator("#customer-logout").click();expect(page.locator("#customer-login")).to_be_visible()
     check("logout drops payment pointer and ticket proof",not api(ctx,"customer/session")["payment_return"] and page.locator("#customer-lookup-key").input_value()=="")
     pkg=Path(os.environ["CHECKOUT_TOKEN_FILE"]).parent/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
-    (evidence/"buyer-receipt.json").write_text(json.dumps({"source_commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"zip_sha256":hashlib.sha256(pkg.read_bytes()).hexdigest(),"synthetic_data":True,"provider_calls":"in-process synthetic only","jpeg":"PASS","outputs":{n:hashlib.sha256((evidence/n).read_bytes()).hexdigest() for n in outputs},"production_authorized":False},indent=2))
+    (evidence/"buyer-receipt.json").write_text(json.dumps({"source_commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"zip_sha256":hashlib.sha256(pkg.read_bytes()).hexdigest(),"synthetic_data":True,"provider_calls":"in-process synthetic only","jpeg":"PASS","php_version":php_version,"seat_profile":seat_mode,"checks":checks,"outputs":{n:hashlib.sha256((evidence/n).read_bytes()).hexdigest() for n in outputs},"production_authorized":False},indent=2))
     browser.close()
   finally:
    server.shutdown();server.server_close();php.terminate();php.wait(timeout=5);thread.join(timeout=5)

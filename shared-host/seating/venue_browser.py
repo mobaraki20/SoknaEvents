@@ -4,7 +4,7 @@ from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from playwright.sync_api import sync_playwright,expect
 
-def exercise(port,form,out,check):
+def exercise(port,form,out,check,sales_enabled=False):
  origin=f'https://root.qa.invalid:{port}'
  with sync_playwright() as p:
   browser=p.chromium.launch(headless=True,executable_path=os.environ.get('SOKNA_CHROMIUM') or None,args=['--no-sandbox','--no-proxy-server','--host-resolver-rules=MAP root.qa.invalid 127.0.0.1'])
@@ -32,7 +32,7 @@ def exercise(port,form,out,check):
   # See exact tariff endpoint contract in PortableWeb::manage.
   api('manage/action',{'id':event,'version':1,'action':'tariff_save','type_id':None,'name':'ردیف ویژه','price_irr':'3500000','enabled':True},csrf)
   page.reload();page.get_by_role('button',name='نقشه و جایگاه',exact=True).click();expect(page.locator('#venue-panel')).to_be_visible();page.locator('#venue-picker').select_option(index=1);expect(page.locator('.venue-seat')).to_have_count(40)
-  page.locator('#venue-price-type').select_option(value=page.locator('#venue-price-type option').filter(has_text='ردیف ویژه').get_attribute('value'));page.locator('#venue-rule-target').select_option(index=2);click('rule-apply');click('save');expect(page.locator('#note')).to_contain_text('نقشه و تعرفه ذخیره شد');st=api('venues/event',{'event':event},csrf);check('actual UI persists existing tariff assignment and capacity',st['venue']['capacity']==59 and len(st['rules'])==1 and st['sales_enabled'] is False)
+  page.locator('#venue-price-type').select_option(value=page.locator('#venue-price-type option').filter(has_text='ردیف ویژه').get_attribute('value'));page.locator('#venue-rule-target').select_option(index=2);click('rule-apply');click('save');expect(page.locator('#note')).to_contain_text('نقشه و تعرفه ذخیره شد');st=api('venues/event',{'event':event},csrf);check('actual UI persists existing tariff assignment and capacity',st['venue']['capacity']==59 and len(st['rules'])==1 and st['sales_enabled'] is sales_enabled)
   for w in (1440,390):
    page.set_viewport_size({'width':w,'height':1000 if w==1440 else 844});page.wait_for_timeout(150);page.locator('#venue-price-panel').scroll_into_view_if_needed();page.screenshot(path=str(out/f'venue-tariff-{w}.png'),full_page=True)
-  check('browser no script errors',not errors);(out/'venue-visual-metrics.json').write_text(json.dumps({'measurements':findings,'errors':errors,'synthetic':True,'seat_sales_enabled':False},indent=2));browser.close()
+  check('browser no script errors',not errors);(out/'venue-visual-metrics.json').write_text(json.dumps({'measurements':findings,'errors':errors,'synthetic':True,'seat_sales_enabled':sales_enabled},indent=2));browser.close()

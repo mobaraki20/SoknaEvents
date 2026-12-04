@@ -53,7 +53,7 @@ final class TransactionCore {
   return $r!==null&&(string)$r['auth_epoch']===$epoch;
  }
  /** The constructor opt-in is trusted PHP composition only, not a request option.
-  * Ordinary installed dispatch never passes it until the release is qualified. */
+  * Installed dispatch derives it solely from the verified active schema and exact DB catalog. */
  private function seatSalesEnabled():bool{return $this->seatingSalesCandidate&&$this->paymentCandidate&&$this->venueSchema()&&$this->allocationSchema();}
  private function allocationSchema():bool{return (int)$this->q("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='seat_allocations' AND ENGINE='InnoDB'")->fetchColumn()===1;}
  private function staffSeatInput(array &$b):?array{

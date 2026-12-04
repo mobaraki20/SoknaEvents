@@ -15,12 +15,14 @@ if os.environ.get('SOKNA_QA_NATIVE_PHP')=='1':
  assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and deps.resolve()==Path('/')
  env=os.environ.copy();php=[str(usr/'bin/php')]
 else:
- libs=usr/'lib/x86_64-linux-gnu';env=os.environ|{'LD_LIBRARY_PATH':str(libs)+':'+str(deps/'lib/x86_64-linux-gnu')};mods=usr/'lib/php/20240924';php=[str(usr/'bin/php8.4'),'-n']
+ ver_requested=os.environ.get('SOKNA_QA_OFFLINE_PHP_VERSION','8.4');assert ver_requested in ('8.2','8.4')
+ libs=usr/'lib/x86_64-linux-gnu';env=os.environ|{'LD_LIBRARY_PATH':str(libs)+':'+str(deps/'lib/x86_64-linux-gnu')};mods=usr/'lib/php'/('20220829' if ver_requested=='8.2' else '20240924');php=[str(usr/'bin'/('php'+ver_requested)),'-n']
  for m in ['ctype','fileinfo','iconv','pdo','mysqlnd','pdo_mysql','zip','gd','mbstring','curl','tokenizer','phar','posix']:php+=['-d','extension='+str(mods/(m+'.so'))]
 php+=['-d','display_errors=0','-d','log_errors=1','-d','upload_max_filesize=32M','-d','post_max_size=34M']
 ver=subprocess.check_output(php+['-r','echo PHP_VERSION;'],env=env,text=True);dbver=subprocess.check_output([str(usr/'sbin/mariadbd'),'--version'],env=env,text=True).strip()
 if os.environ.get('SOKNA_QA_NATIVE_PHP')=='1':
  assert ver.startswith('8.2.'), 'expected actual PHP 8.2 runtime'
+else:assert ver.startswith(ver_requested+'.'), 'offline runtime version mismatch'
 with zipfile.ZipFile(owner) as k:
  token=k.read('install-token.txt').decode();recovery=k.read('update-recovery-key.txt').decode();sk=k.read('OFFLINE-ONLY/ed25519-secret.key')
 with zipfile.ZipFile(base_zip) as z:
@@ -139,8 +141,33 @@ with tempfile.TemporaryDirectory(prefix='sokna-universal-') as name, tempfile.Te
   if os.environ.get('SOKNA_QA_VENUE_BROWSER')=='1':
    assert table_count in ('30','31') and os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and meta.get('factory_profile')=='disposable-ci-v1'
    sys.path.insert(0,str(source/'shared-host/seating'));from venue_browser import exercise
-   exercise(httpsport,fields('su_root'),Path(report).parent,check)
+   exercise(httpsport,fields('su_root'),Path(report).parent,check,table_count=='31')
   host='events.qa.invalid';private=root(sub)
+  historic=None
+  if table_count=='31':
+   import uuid,datetime,zoneinfo,http.cookies
+   def apiclient(host,prefix=''):
+    cookies=http.cookies.SimpleCookie();csrf=None
+    def api(name,body=None):
+     nonlocal csrf
+     headers={'Cookie':'; '.join(f'{k}={m.value}' for k,m in cookies.items())}
+     if csrf:headers['X-CSRF-Token']=csrf
+     status,raw,h=request(host,prefix+'/api/'+name,extra=headers,jsonbody=body)
+     if h.get('Set-Cookie'):cookies.load(h['Set-Cookie'])
+     assert status==200,(name,status,raw[:100]);d=json.loads(raw)
+     if 'csrf' in d:csrf=d['csrf']
+     return d
+    api('session');assert api('login',{'username':'qa-manager','password':'Synthetic manager password 1405!'})['authenticated'];return api
+   api=apiclient(host);eid,vid,section,row,seat=[str(uuid.uuid4()) for _ in range(5)];key=lambda:uuid.uuid4().hex
+   start=datetime.datetime.now(zoneinfo.ZoneInfo('Asia/Tehran'))+datetime.timedelta(days=2)
+   api('manage/save',{'id':eid,'version':0,'title':'آزمون واقعی نصاب صندلی','venue':'سالن آزمایشی','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+datetime.timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':1,'slug':'exact-private-seating','summary':'داده مصنوعی','price_irr':'10000'})
+   layout={'sections':[{'id':section,'name':'اصلی','level':'همکف','kind':'seated','capacity':0,'x':0,'y':0,'rows':[{'id':row,'label':'A','x':0,'y':2,'seats':[{'id':seat,'number':'1','offset':0,'state':'available'}]}]}],'markers':[{'kind':'stage','label':'صحنه','level':'همکف','x':0,'y':0,'width':2,'height':1}]}
+   api('venues/save',{'id':vid,'revision':0,'name':'سالن نصاب','location':'آزمون','layout':layout,'key':key()});base=api('venues/event',{'event':eid})['tariffs'][0]['id'];api('venues/attach',{'event':eid,'version':1,'venue':vid,'revision':1,'base':base,'rules':[],'key':key()})
+   check('exact wrapper official seating enabled by installed schema',api('venues/event',{'event':eid})['sales_enabled'] is True)
+   for v,a in enumerate(('schedule','open','publish'),2):api('manage/action',{'id':eid,'version':v,'action':a})
+   h=api('hold',{'event':eid,'places':[{'place':'seat:'+seat,'quantity':1}],'first':'آزمایشی','last':'نصاب','phone':None,'source':'in_person','quantity':1,'key':key()});rid=h['reservation_id'];api('confirm',{'event':eid,'reservation':rid,'amount_irr':h['amount_irr'],'method':'cash','reference':None,'key':key()});t=api('ticket/retrieve',{'event':eid,'reservation':rid});historic=(eid,rid,t)
+   check('exact wrapper ordinary staff sale and ticket through Apache HTTP',t['display']['seats']==[{'label':'اصلی / A / 1','quantity':1}] and api('report/summary',{'event':eid})['finance']['sales_irr']=='10000')
+
   st,b,_=request(host,'/update.php',{'action':'status','recovery_key':recovery});check('existing update control resolves auto private path',st==200 and b'id="result"' in b)
   keypath=w/'owner-offline.key';keypath.write_bytes(sk);keypath.chmod(0o600);upd=w/'fixture-update.zip'
   subprocess.run([*php,str(source/'shared-host/update/build-code.php'),str(private/'core'),'baseline','qa-universal-fixture','1',str(keypath),str(upd)],env=env|{'SOKNA_COMPONENT_ROOT':str(private)},capture_output=True,check=True);keypath.unlink()
@@ -156,7 +183,10 @@ with tempfile.TemporaryDirectory(prefix='sokna-universal-') as name, tempfile.Te
   params={'token':token,'backup_password':bp,'db_host':'127.0.0.1','db_port':str(dbport),'db_name':'su_restore','db_user':'su_qa','db_password':'disposable-ci-only'}
   st,b,h=request('main.qa.invalid','/restore-target/restore.php',params,files={'archive':('fixture.skb',archive)});check('existing restore via auto private path creates '+table_count+' tables',st==200 and b'id="restored"' in b and sql("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='su_restore'")==table_count)
   check('restored brand and provider gate preserved',json.loads(request('main.qa.invalid','/restore-target/api/public/brand')[1])['display_name']=='QA su_sub' and request('main.qa.invalid','/restore-target/api/customer/session')[0]==404)
-  check('restored wrapper denies repeat deployment',request('main.qa.invalid','/restore-target/sokna-install.php',{'mode':'restore','token':token})[0]==409)
+  if historic is not None:
+   eid,rid,t=historic;restored=apiclient('main.qa.invalid','/restore-target')
+   check('exact wrapper restores original allocated ticket and amount',restored('ticket/retrieve',{'event':eid,'reservation':rid})==t and restored('report/summary',{'event':eid})['finance']['sales_irr']=='10000')
+  check('restored wrapper denies repeat deployment' ,request('main.qa.invalid','/restore-target/sokna-install.php',{'mode':'restore','token':token})[0]==409)
   check('same original installer byte digest unchanged',sha(installer.read_bytes())==original)
  except Exception:
   if (w/'apache.log').exists():print((w/'apache.log').read_text()[-2500:])

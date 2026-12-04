@@ -13,6 +13,12 @@ if qa_commit:
   raise RuntimeError("disposable CI source binding")
  if not os.environ.get("SOKNA_UPDATE_PUBLIC_KEY"):raise RuntimeError("disposable CI signer required")
 def fixture_token(kind):
+ if private_commit and os.environ.get("SOKNA_FACTORY_OWNER_TOKENS_DIR"):
+  d=Path(os.environ["SOKNA_FACTORY_OWNER_TOKENS_DIR"]).resolve();p=d/("install-token.txt" if kind=="install" else "update-recovery-key.txt")
+  if d.stat().st_mode&0o077 or p.is_symlink() or p.stat().st_mode&0o077:raise RuntimeError("private token permissions")
+  token=p.read_text();
+  if not re.fullmatch(r"[a-f0-9]{64}",token):raise RuntimeError("private token contract")
+  return token
  return hashlib.sha256(("sokna-events-disposable-ci-v1:"+kind+":"+qa_commit).encode()).hexdigest() if qa_commit else secrets.token_hex(32)
 out=Path(sys.argv[1]).resolve();out.mkdir(mode=0o700,parents=True,exist_ok=False)
 root=out/"payload";web=root/"web";private=root/"private";core=private/"core"
@@ -39,7 +45,7 @@ shutil.copyfile(ins/"Installer.php",core/"Installer.php")
 schema_profile=os.environ.get("SOKNA_FACTORY_SCHEMA","legacy-v1")
 if schema_profile not in ("legacy-v1","payment-v2","delivery-v3","venue-v4","allocation-v5"):raise RuntimeError("schema profile")
 if schema_profile in ("payment-v2","delivery-v3","venue-v4","allocation-v5"):
- if not qa_commit and not (private_commit and schema_profile=="delivery-v3"):raise RuntimeError("candidate schema requires explicit QA or private owner test profile")
+ if not qa_commit and not (private_commit and schema_profile in ("delivery-v3","allocation-v5")):raise RuntimeError("candidate schema requires explicit QA or private owner test profile")
  schema=subprocess.check_output(["php","-r",r'require $argv[1];echo \SoknaEvents\Install\Installer::canonicalPaymentSchema(file_get_contents($argv[2]),file_get_contents($argv[3]));',str(ins/"Installer.php"),str(src/"schema.sql"),"shared-host/payment/candidate.sql"])
  (core/"schema.sql").write_bytes(schema)
  for name in ["CheckoutRequest.php","CustomerIdentity.php","CustomerRuntime.php","CustomerWeb.php","FileOtpStore.php","OtpLab.php","OtpSmsSender.php","SmsContract.php"]:shutil.copyfile(Path("shared-host/public-identity")/name,core/name)
@@ -48,10 +54,13 @@ if schema_profile in ("delivery-v3","venue-v4","allocation-v5"):
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/sms/candidate.sql").read_bytes())
  for name in ["TicketSmsService.php","KavenegarTicketGateway.php","ProviderSettings.php"]:shutil.copyfile(Path("shared-host/sms")/name,core/name)
 if schema_profile in ("venue-v4","allocation-v5"):
- if not qa_commit:raise RuntimeError("venue planning candidate is CI only until release qualified")
+ if not qa_commit and not (private_commit and schema_profile=="allocation-v5"):raise RuntimeError("venue planning candidate is CI only until release qualified")
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/seating/candidate.sql").read_bytes())
 if schema_profile=="allocation-v5":
- if not qa_commit:raise RuntimeError("allocation candidate is CI only until release qualified")
+ if not qa_commit:
+  if not private_commit or not os.environ.get("SOKNA_FACTORY_OWNER_TOKENS_DIR"):raise RuntimeError("qualified private allocation build required")
+  decision=json.loads(Path(os.environ["SOKNA_FACTORY_SEAT_DECISION"]).read_text())
+  if decision.get("classification")!="ALLOCATION_V5_EXACT_QA_ACCEPTED_NOT_PRODUCTION" or decision.get("source_commit")!=private_commit or decision.get("production_authorized") is not False or set(decision.get("checks",{}))!={"mysql-8.0","mariadb-10.6","php-8.2"} or set(decision["checks"].values())!={"PASS"} or not re.fullmatch(r"[a-f0-9]{64}",decision.get("zip_sha256","")):raise RuntimeError("allocation exact qualification required")
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/seating/allocation-candidate.sql").read_bytes())
 for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php","BackupWorker.php","backup-worker.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
 (web/".htaccess").write_text("""Options -Indexes -MultiViews
@@ -105,6 +114,9 @@ if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"dispo
 if private_commit:manifest.update({"source_commit":private_commit,"factory_profile":"owner-private-test-v1","schema_profile":schema_profile,"status":"PRIVATE_INTEGRATED_TEST_INSTALL_NOT_PRODUCTION"})
 for f in sorted(root.rglob("*")):
  if f.is_file():manifest["files"][f.relative_to(root).as_posix()]={"bytes":f.stat().st_size,"sha256":hashlib.sha256(f.read_bytes()).hexdigest()}
+if private_commit and schema_profile=="allocation-v5":
+ private_differences={"private/release-trust.pub","private/install-token.json","private/update-recovery.json"}
+ if decision.get("payload")!={n:v for n,v in manifest["files"].items() if n not in private_differences} or decision.get("schema_sha256")!=manifest["files"]["private/core/schema.sql"]["sha256"] or decision.get("wrapper_template_sha256")!=hashlib.sha256((ins/"universal.php").read_bytes()).hexdigest():raise RuntimeError("private payload does not match exact accepted QA composition")
 (root/"MANIFEST.json").write_text(json.dumps(manifest,indent=2))
 zip_path=out/("SOKNA-EVENTS-PRIVATE-INTEGRATED-TEST.zip" if private_commit else "SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip")
 with zipfile.ZipFile(zip_path,"w",compression=zipfile.ZIP_DEFLATED) as z:

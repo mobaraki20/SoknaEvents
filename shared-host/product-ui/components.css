@@ -30,3 +30,6 @@ html{scrollbar-gutter:stable}body{min-width:0}a{color:var(--sc-brand);text-under
 
 /* Keep row identity visible at every zoom; full location remains in accessible name. */
 .seat-place{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;line-height:1}.seat-row-label{font-size:.64rem;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.15}.seat-number{font-size:.9rem;line-height:1.1}.product-public .seat-toolbar select,.product-admin .seat-toolbar select{width:auto;flex:1 1 105px;min-width:0;max-width:100%}
+
+/* Large hall: keep row labels legible, scrolling local to the map and all controls reachable. */
+.seat-place .seat-row-label{color:inherit;font-weight:600}.seat-place.chosen .seat-row-label{color:#fff}.seat-viewport:focus-visible{outline:2px solid var(--sc-focus);outline-offset:2px}.seat-number{font-variant-numeric:tabular-nums}.seat-board{justify-content:start}.seat-viewport .seat-zone{overflow:auto}.ticket-page-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.ticket-page-controls select{max-width:100%;min-height:44px}.ticket-page-controls[hidden]{display:none!important}.ticket-seat-list{max-height:12rem;overflow:auto;overflow-wrap:anywhere;white-space:pre-line}

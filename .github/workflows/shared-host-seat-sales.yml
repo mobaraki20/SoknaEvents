@@ -1,8 +1,8 @@
-name: Shared hosting assigned-seat sales candidate
+name: Shared hosting assigned-seat exact release acceptance
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/seating/**','shared-host/phase1/**','shared-host/product-ui/**','shared-host/installer/**','shared-host/payment/**','shared-host/public-identity/**','shared-host/sms/**','.github/workflows/shared-host-seat-sales.yml']
+    paths: ['shared-host/seating/**','shared-host/phase1/**','shared-host/product-ui/**','shared-host/installer/**','shared-host/payment/**','shared-host/public-identity/**','shared-host/sms/**','shared-host/recovery/**','shared-host/update/**','shared-host/factory/seat_release_receipt.py','.github/workflows/shared-host-seat-sales.yml']
 permissions:
   contents: read
 jobs:
@@ -10,9 +10,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [mysql:8.0, mariadb:10.6]
+        include:
+          - engine: mysql-8.0
+            image: mysql:8.0
+          - engine: mariadb-10.6
+            image: mariadb:10.6
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     services:
       db:
         image: ${{ matrix.image }}
@@ -39,12 +43,14 @@ jobs:
           DB_CONTAINER: ${{ job.services.db.id }}
           DB_PORT: ${{ job.services.db.ports[3306] }}
         run: |
+          set -euo pipefail
           docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_venue_restore; CREATE DATABASE sokna_venue_migrate; CREATE DATABASE sokna_allocation_restore; GRANT ALL ON sokna_venue_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_venue_migrate.* TO 'events_qa'@'%'; GRANT ALL ON sokna_allocation_restore.* TO 'events_qa'@'%';"
-          php8.3 shared-host/seating/test-sales.php
-      - name: Exact synthetic candidate checkout browser
+          php8.3 shared-host/seating/test-sales.php | tee "$RUNNER_TEMP/seat-core.log"
+      - name: Exact candidate installed with normal HTTP composition and synthetic providers
         env:
           SOKNA_DISPOSABLE_DB: 'YES'
           SOKNA_QA_SEAT_CHECKOUT: '1'
+          SOKNA_QA_EXPECT_PHP: '8.3'
           SOKNA_FACTORY_SCHEMA: allocation-v5
           DB_CONTAINER: ${{ job.services.db.id }}
           DB_PORT: ${{ job.services.db.ports[3306] }}
@@ -55,24 +61,118 @@ jobs:
           export SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA"
           python shared-host/installer/build.py "$RUNNER_TEMP/seat-package"
           archive="$RUNNER_TEMP/seat-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+          python shared-host/factory/receipt.py inspect "$archive" "$GITHUB_SHA"
           sha256sum "$archive" > "$RUNNER_TEMP/seat-package.sha"
           python -m pip install --user playwright
           python -m playwright install chromium --with-deps
           python - <<'PY'
           import os,zipfile
           from pathlib import Path
-          t=Path(os.environ["RUNNER_TEMP"]);p=t/"checkout-browser"
-          with zipfile.ZipFile(t/"seat-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip") as archive:archive.extractall(p)
-          private=p/"private";private.chmod(0o700)
-          for x in private.rglob("*"):x.chmod(0o700 if x.is_dir() else 0o600)
+          t=Path(os.environ['RUNNER_TEMP']);p=t/'checkout-browser'
+          with zipfile.ZipFile(t/'seat-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip') as archive:archive.extractall(p)
+          private=p/'private';private.chmod(0o700)
+          for x in private.rglob('*'):x.chmod(0o700 if x.is_dir() else 0o600)
           PY
           export CHECKOUT_PRIVATE="$RUNNER_TEMP/checkout-browser/private"
           export CHECKOUT_TOKEN_FILE="$RUNNER_TEMP/seat-package/install-token.txt"
           python shared-host/payment/test-checkout-browser.py
           sha256sum -c "$RUNNER_TEMP/seat-package.sha"
+          python shared-host/factory/seat_release_receipt.py emit "$archive" "$RUNNER_TEMP/buyer-visual" "$RUNNER_TEMP/seat-core.log" '${{ matrix.engine }}' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" shared-host/installer/universal.php > "$RUNNER_TEMP/seat-receipt.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: events-seat-sales-${{ strategy.job-index }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/buyer-visual/
+          name: events-seat-sales-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/buyer-visual/
+            ${{ runner.temp }}/seat-core.log
           if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: events-seat-receipt-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seat-receipt.json
+          if-no-files-found: error
+  php82-sales:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Real Debian PHP 8.2 universal installer, core lifecycle and actual browser checkout
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/seat82"
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_SEAT_CHECKOUT=1 -e SOKNA_QA_PHP=php8.2 -e SOKNA_QA_EXPECT_PHP=8.2 -e GITHUB_SHA="$GITHUB_SHA" -e GITHUB_RUN_ID="$GITHUB_RUN_ID" -e GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/seat82:/evidence" debian:bookworm-slim bash -euc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 python3-venv git ca-certificates media-types chromium libatomic1
+            php -r "if(PHP_VERSION_ID<80200 || PHP_VERSION_ID>=80300 || !extension_loaded(\"sodium\"))exit(1); echo PHP_VERSION,PHP_EOL;"
+            python3 -m venv /tmp/venv
+            /tmp/venv/bin/pip install --disable-pip-version-check playwright
+            cp -a /source /work;cd /work;git config --global --add safe.directory /work
+            umask 077
+            trap '"'"'find /evidence -type d -exec chmod 755 {} +; find /evidence -type f -exec chmod 644 {} +'"'"' EXIT
+            export SOKNA_CHROMIUM=/usr/bin/chromium RUNNER_TEMP=/evidence
+            php -r '\''$p=sodium_crypto_sign_seed_keypair(hash("sha256","sokna-events-disposable-ci-v1:signer:".$argv[1],true));file_put_contents("/tmp/qa.key",sodium_crypto_sign_secretkey($p));echo base64_encode(sodium_crypto_sign_publickey($p));'\'' "$GITHUB_SHA" >/tmp/qa.pub
+            export SOKNA_UPDATE_PUBLIC_KEY="$(cat /tmp/qa.pub)" SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA" SOKNA_FACTORY_SCHEMA=allocation-v5
+            python3 shared-host/installer/build.py /tmp/seat-package
+            archive=/tmp/seat-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip
+            sha256sum "$archive" >/tmp/seat.sha
+            python3 -c "import zipfile; z=zipfile.ZipFile(\"/tmp/qa-owner.zip\",\"w\"); z.write(\"/tmp/qa.key\",\"OFFLINE-ONLY/ed25519-secret.key\"); z.write(\"/tmp/seat-package/install-token.txt\",\"install-token.txt\"); z.write(\"/tmp/seat-package/update-recovery-key.txt\",\"update-recovery-key.txt\"); z.close()"
+            python3 shared-host/installer/wrap.py "$archive" /tmp/qa-owner.zip shared-host/installer/universal.php /tmp/sokna-install.php >/evidence/fixture-build.json
+            /tmp/venv/bin/python shared-host/installer/test-universal.py /tmp/sokna-install.php "$archive" /tmp/qa-owner.zip / /work /evidence/universal-receipt.json
+            service mariadb start
+            mariadb -uroot -e "CREATE USER '\''events_qa'\''@'\''127.0.0.1'\'' IDENTIFIED BY '\''disposable-ci-only'\'';"
+            for db in sokna_venue_qa sokna_venue_restore sokna_venue_migrate sokna_allocation_restore sokna_checkout_browser; do mariadb -uroot -e "CREATE DATABASE $db; GRANT ALL ON $db.* TO '\''events_qa'\''@'\''127.0.0.1'\'';"; done
+            export DB_PORT=3306
+            set -o pipefail;php8.2 shared-host/seating/test-sales.php | tee /evidence/seat-core.log
+            python3 -c "import zipfile,os; from pathlib import Path; p=Path(\"/tmp/checkout-browser\"); zipfile.ZipFile(\"/tmp/seat-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip\").extractall(p); q=p/\"private\"; q.chmod(0o700); [(x.chmod(0o700 if x.is_dir() else 0o600)) for x in q.rglob(\"*\")]"
+            export CHECKOUT_PRIVATE=/tmp/checkout-browser/private CHECKOUT_TOKEN_FILE=/tmp/seat-package/install-token.txt
+            /tmp/venv/bin/python shared-host/payment/test-checkout-browser.py
+            sha256sum -c /tmp/seat.sha
+            python3 shared-host/factory/seat_release_receipt.py emit "$archive" /evidence/buyer-visual /evidence/seat-core.log php-8.2 "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" shared-host/installer/universal.php --universal /evidence/universal-receipt.json >/evidence/seat-receipt.json
+            # Only public Debian dependencies, for offline testing of the exact owner wrapper outside CI.
+            mkdir -p /evidence/public-runtime;cd /evidence/public-runtime
+            apt-get download php8.2-cli php8.2-common php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl libonig5 libzip4 libxml2 libssl3 libcurl4 libgd3 libmagic1 libpcre2-8-0 libargon2-1 libsodium23
+            sha256sum *.deb > SHA256SUMS
+          '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: events-seat-php82-visual-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/seat82/buyer-visual/
+            ${{ runner.temp }}/seat82/universal-receipt.json
+            ${{ runner.temp }}/seat82/seat-core.log
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: events-seat-receipt-php-8.2-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seat82/seat-receipt.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: events-public-php82-runtime-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seat82/public-runtime/
+          if-no-files-found: error
+          retention-days: 1
+  exact-allocation-decision:
+    needs: [synthetic-sales, php82-sales]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: events-seat-receipt-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seat-receipts
+      - name: Require identical exact allocation ZIP, same commit, run and attempt
+        run: |
+          set -euo pipefail
+          python shared-host/factory/seat_release_receipt.py aggregate "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP"/seat-receipts/*/seat-receipt.json > "$RUNNER_TEMP/seat-factory-decision.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: events-seat-factory-decision-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seat-factory-decision.json
+          if-no-files-found: error
