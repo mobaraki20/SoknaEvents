@@ -79,6 +79,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     check("installed asset entrypoint release stamp",response.headers.get("x-sokna-ui-release")=="baseline" and page.locator('meta[name="sokna-ui-release"]').get_attribute("content")=="baseline")
     stale=ctx.request.get(base+"/api/customer/session",headers={"X-Sokna-UI-Release":"stale"})
     check("installed customer dispatcher rejects stale client before composition",stale.status==409 and stale.headers.get("x-sokna-reload")=="required" and not (fixture/"otp.json").exists())
+    expect(page.locator("#public-events")).to_contain_text("تعرفه‌های بلیت")
+    expect(page.locator("#public-events")).to_contain_text("ورکشاپ آزمایشی عطرسازی")
     capture(page,"buyer-detail")
     login_customer(page,"09120000000")
     cs=api(ctx,"customer/session");check("exact package UI authenticates customer through fake provider",cs["authenticated"] and cs["payment_ready"] and cs["sms_ready"])

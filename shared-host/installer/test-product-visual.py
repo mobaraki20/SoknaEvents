@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Actual installed 28-table delivery-clean UI. Disposable CI data only, no provider calls."""
-import hashlib,json,os,secrets,uuid
+import hashlib,json,os,secrets,subprocess,uuid
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -55,17 +55,25 @@ try:
    if name=="events":
     page.set_viewport_size({"width":390,"height":844});page.locator(".shell-toggle").click();expect(page.locator(".product-sidebar")).to_be_visible();page.wait_for_function("()=>{const r=document.querySelector('.product-sidebar').getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&r.right>=innerWidth-16}");page.screenshot(path=str(out/"mobile-menu.png"));outputs.append("mobile-menu.png");page.keyboard.press("Escape");expect(page.locator(".shell-toggle")).to_have_attribute("aria-expanded","false")
     page.set_viewport_size({"width":1440,"height":1000})
+    page.get_by_role("button",name="ویرایش",exact=True).first.click();expect(page.locator("#editor")).to_be_visible()
+    for width in (1440,390):
+     page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844});fn=f"event-editor-{width}.png";page.locator("#editor").screenshot(path=str(out/fn));outputs.append(fn)
+    page.locator("#cancel").click();page.set_viewport_size({"width":1440,"height":1000})
    if name=="registration":
     page.locator(".ticket-open").first.click();expect(page.locator("#ticket-full")).to_have_attribute("data-ready","true")
     with page.expect_download() as dl:page.locator("#ticket-full").click()
     fn="staff-ticket.png";dl.value.save_as(out/fn);png=(out/fn).read_bytes();check("real staff ticket download PNG",dl.value.suggested_filename=="sokna-ticket.png" and png.startswith(b"\x89PNG\r\n\x1a\n") and png.endswith(b"IEND\xaeB\x60\x82"));outputs.append(fn)
    if name=="reports":
     page.evaluate("window.print=()=>{window.__qaPrint=true}");page.locator("#report-print").click();page.wait_for_function("window.__qaPrint===true")
-    fn="sample-report.pdf";page.pdf(path=str(out/fn),format="A4",print_background=True,prefer_css_page_size=True);check("authorized print PDF",(out/fn).read_bytes().startswith(b"%PDF"));outputs.append(fn)
+    page.emulate_media(media="print");snap=page.locator("#report-print-snapshot");expect(snap).to_be_visible();expect(snap).to_contain_text("ورکشاپ آزمایشی عطرسازی");check("authorized print snapshot contains live metrics",snap.locator(".report-metric").count()>=14)
+    fn="sample-report.pdf";page.pdf(path=str(out/fn),format="A4",print_background=True,prefer_css_page_size=True)
+    data=(out/fn).read_bytes();pdftext=subprocess.check_output(["pdftotext","-layout",str(out/fn),"-"],text=True);fonts=subprocess.check_output(["pdffonts",str(out/fn)],text=True)
+    check("authorized print PDF contains real Persian text and embedded font",data.startswith(b"%PDF") and len(data)>8000 and sum("\u0600"<=c<="\u06ff" for c in pdftext)>100 and "Vazirmatn" in fonts and ("۶" in pdftext or "6" in pdftext))
+    outputs.append(fn);page.emulate_media(media="screen")
    if name=="events-public":
-    page.locator("#public-events a").first.click();expect(page.locator("#public-events")).to_contain_text("ورکشاپ آزمایشی عطرسازی");expect(page.locator("#public-events a.catalog-cta")).to_have_count(0)
+    page.locator("#public-events a").first.click();expect(page.locator("#public-events")).to_contain_text("تعرفه‌های بلیت");expect(page.locator("#public-events")).to_contain_text("ورکشاپ آزمایشی عطرسازی");expect(page.locator("#public-events a.catalog-cta")).to_have_count(0)
     for width in (1440,390):
-     page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844});fn=f"public-detail-{width}.png";page.screenshot(path=str(out/fn));outputs.append(fn)
+     page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844});page.evaluate("document.fonts.ready");fn=f"public-detail-{width}.png";page.screenshot(path=str(out/fn));outputs.append(fn)
    write_receipt()
   browser.close()
  check("no browser errors",not errors);check("no document overflow or wrong direction",not findings)

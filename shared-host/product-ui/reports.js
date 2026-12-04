@@ -3,7 +3,10 @@ const $=id=>document.getElementById(id),show=(id,v)=>$(id).hidden=!v,fa=n=>n.toL
 let smsPollReady=false;let csrf='',auth=false,busy=false;
 const statusLabels={draft:'پیش‌نویس',scheduled:'برنامه‌ریزی‌شده',active:'فعال',completed:'پایان‌یافته',cancelled:'لغوشده'};
 function note(msg,error=false){$('note').textContent=msg;$('note').classList.toggle('error',error);}
-function clear(){window.SoknaPaymentWorklist?.clear();const brand=$('report-brand');if(brand)brand.replaceChildren();smsHistory?.clear();show('online-payments',false);$('online-payment-metrics').replaceChildren();show('finance-panel',true);show('report',false);for(const id of ['capacity','categories','bookings','attendance','finance'])$(id).replaceChildren();$('event-title').textContent=$('as-of').textContent=$('finance-note').textContent='';}
+function clearPrintSnapshot(){document.getElementById('report-print-snapshot')?.remove();document.body.classList.remove('report-print-active');}
+window.addEventListener('afterprint',clearPrintSnapshot);
+window.addEventListener('pagehide',clearPrintSnapshot);
+function clear(){clearPrintSnapshot();window.SoknaPaymentWorklist?.clear();const brand=$('report-brand');if(brand)brand.replaceChildren();smsHistory?.clear();show('online-payments',false);$('online-payment-metrics').replaceChildren();show('finance-panel',true);show('report',false);for(const id of ['capacity','categories','bookings','attendance','finance'])$(id).replaceChildren();$('event-title').textContent=$('as-of').textContent=$('finance-note').textContent='';}
 function lock(v){busy=v;for(const el of document.querySelectorAll('button,select,input'))el.disabled=v||el.id==='event'&&!el.options.length;}
 async function request(path,b){const r=await fetch('api/'+path,{method:b===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',...(b===undefined?{}:{headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(b)})});if(!r.ok){if(r.status===401){auth=false;window.SoknaShell?.session({authenticated:false});clear();$('event').replaceChildren();show('work',false);show('logout',false);show('login',true);}const error=Error(r.status===403?'مجوز مشاهده این گزارش را ندارید.':r.status===401?'لطفاً دوباره وارد شوید.':'دریافت گزارش ممکن نیست؛ دوباره تلاش کنید.');error.status=r.status;throw error;}return r.json();}
 async function run(fn){if(busy)return;lock(true);try{await fn();}catch(e){clear();note(e.message||'خطا در دریافت گزارش',true);}finally{lock(false);}}
@@ -30,7 +33,28 @@ function reportCsv(r){
 }
 function downloadSummary(r){const blob=new Blob([reportCsv(r)],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='event-summary.csv';try{document.body.append(a);a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}}
 $('report-csv').onclick=()=>run(async()=>{if(!auth||$('report').hidden)return;const r=await loadReport();if(r)downloadSummary(r);});
-$('report-print').onclick=()=>run(async()=>{if(!auth||$('report').hidden)return;const r=await loadReport();if(r)window.print();});
+// Print only the freshly authorized, visible summary. Keep its rendering out of
+// the application shell/grid; never clone hidden panels or interactive records.
+async function printSummary(r){
+ clearPrintSnapshot();
+ if(!auth||document.hidden||$('report').hidden)return;
+ const snapshot=document.createElement('section');snapshot.id='report-print-snapshot';snapshot.className='report-print-snapshot';snapshot.setAttribute('aria-hidden','true');
+ for(const panel of $('report').querySelectorAll(':scope > .panel:not([hidden]):not(#sms-history), :scope > .report-print-foot')){
+  if(panel.id==='finance-panel'&&r.finance===null)continue;
+  const copy=panel.cloneNode(true);
+  for(const node of copy.querySelectorAll('[hidden],#payment-worklist,#payment-detail,#external-refund-form,button,input,select,textarea,form'))node.remove();
+  copy.removeAttribute('id');for(const node of copy.querySelectorAll('[id]'))node.removeAttribute('id');
+  snapshot.append(copy);
+ }
+ if(!snapshot.querySelector('.report-metric'))throw Error('محتوای گزارش برای چاپ آماده نیست.');
+ document.body.append(snapshot);document.body.classList.add('report-print-active');
+ try{
+  await document.fonts.ready;
+  if(!auth||document.hidden||$('report').hidden||!snapshot.isConnected){clearPrintSnapshot();return;}
+  window.print();
+ }catch(e){clearPrintSnapshot();throw e;}
+}
+$('report-print').onclick=()=>run(async()=>{if(!auth||$('report').hidden)return;const r=await loadReport();if(r)await printSummary(r);});
 $('login').onsubmit=e=>{e.preventDefault();run(async()=>{try{const s=await request('login',{username:$('username').value,password:$('password').value});csrf=s.csrf;await session();}finally{$('password').value='';}});};$('logout').onclick=()=>run(async()=>{clear();$('event').replaceChildren();await request('logout',{});await session();});$('refresh').onclick=()=>run(session);$('event').onchange=()=>run(loadReport);run(session);
 
 // Uses the existing report session and request boundary.
