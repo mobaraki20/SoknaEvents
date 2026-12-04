@@ -30,8 +30,9 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
  schema=z.read('private/core/schema.sql');assert len(re.findall(rb'^CREATE TABLE ',schema,re.M))==31
  del schema
 # Preserve exact accepted functions, modifying only entry location, encrypted payload read and ZIP-owned destination allowlist.
-head=raw.split("$error='';$req=[];$ready=false;",1)[0];assert len(head)<900000 and 'function su_deploy' in head
+head=raw.split("$error='';$req=[];$ready=false;",1)[0];assert len(head)<12000000 and 'function su_deploy' in head
 head=head.replace("const SU_CIPHERTEXT='"+values['CIPHERTEXT']+"';","if(!defined('SZ_ENTRY')){http_response_code(404);exit;}")
+assert len(head)<100000
 start=head.index("ini_set('display_errors','0');");end=head.index('function su_fail',start);head=head[:start]+head[end:]
 assert head.count('__FILE__')==5,head.count('__FILE__')
 head=head.replace('__FILE__','SZ_ENTRY')
