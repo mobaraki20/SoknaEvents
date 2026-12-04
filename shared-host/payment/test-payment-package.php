@@ -340,6 +340,17 @@ if($delivery){
  $complete=$newReview->recoveryReview($p4,array_replace($base,['retain_unknown_sms'=>true]),$actor);
  check('manager attestation bound to exact local ledger and reports closes only recovery review',$complete['mode']==='manager_attested_statement_comparison'&&$complete['unresolved_sms_retained']===1&&!$newReview->status()['recovery_review_required']&&$newReview->services($cfg4,$c4,new TicketKeyring($cfg4['keys'],'initial'))===null);
  check('reconciliation does not alter payment, refund or SMS ledger',$newReview->recoveryReview($p4,['action'=>'status'],$actor)['ledger_sha256']===$newStatus['ledger_sha256']);
+ $statePath=$fourth.'/install-state.json';$state=json_decode(file_get_contents($statePath),true,32,JSON_THROW_ON_ERROR);
+ $broken=$state;$broken['recovery_review']['findings_sha256']=str_repeat('0',64);Maintenance::writePrivate($statePath,$broken,true);
+ check('damaged reconciliation receipt fails closed',$newReview->status()['recovery_review_required']);
+ Maintenance::writePrivate($statePath,$state,true);
+ $legacy=$state;unset($legacy['recovery_source'],$legacy['recovery_review'],$legacy['recovery_findings']);Maintenance::writePrivate($statePath,$legacy,true);
+ $legacyStatus=$newReview->recoveryReview($p4,['action'=>'status'],$actor);
+ check('legacy backup requires whole external history, not guessed cutoff',$legacyStatus['full_history_required']&&$legacyStatus['source']['snapshot_started_at']===null&&$newReview->status()['recovery_review_required']);
+ $legacyReq=array_replace($base,['source_id'=>$legacyStatus['source_id'],'ledger_sha256'=>$legacyStatus['ledger_sha256'],'retain_unknown_sms'=>true]);
+ $rejectRecovery($newReview,$p4,$legacyReq,'recovery coverage incomplete');
+ check('legacy partial coverage cannot close existing gate',$newReview->status()['recovery_review_required']);
+ Maintenance::writePrivate($statePath,$state,true);
  echo "DELIVERY_CANDIDATE_QA_PASS\n";
 }
 echo "PAYMENT_PACKAGE_QA_PASS; no production provider or installation\n";

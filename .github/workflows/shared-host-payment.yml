@@ -138,3 +138,40 @@ jobs:
           export CHECKOUT_TOKEN_FILE="$RUNNER_TEMP/delivery-package/install-token.txt"
           python shared-host/payment/test-checkout-browser.py
           sha256sum -c "$RUNNER_TEMP/delivery-package.sha"
+
+      # One-time public dependency export for offline exact OWNER ZIP QA.
+      # No source secrets, owner ZIP, or project credentials are inputs or outputs.
+      # This is not a release gate; it runs only on the explicit development marker.
+      - name: Obtain public Debian packages for isolated local private-package QA
+        if: matrix.engine == 'MariaDB 10.6' && contains(github.event.head_commit.message, '[private-local-qa-deps]')
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sokna-private-deps/php" "$RUNNER_TEMP/sokna-private-deps/db"
+          docker run --rm -v "$RUNNER_TEMP/sokna-private-deps:/out" debian:trixie-slim sh -euxc '
+            apt-get update
+            cd /out/php
+            apt-get download php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl libonig5
+            sha256sum *.deb > SHA256SUMS
+            cd /out/db
+            apt-get download mariadb-server-core mariadb-client-core mariadb-server mariadb-client libaio1t64 liburing2 libnuma1
+            sha256sum *.deb > SHA256SUMS
+          '
+      - name: Export public PHP dependency packages only
+        if: matrix.engine == 'MariaDB 10.6' && contains(github.event.head_commit.message, '[private-local-qa-deps]')
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sokna-public-php-deps
+          path: ${{ runner.temp }}/sokna-private-deps/php
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Export public DB dependency packages only
+        if: matrix.engine == 'MariaDB 10.6' && contains(github.event.head_commit.message, '[private-local-qa-deps]')
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sokna-public-db-deps
+          path: ${{ runner.temp }}/sokna-private-deps/db
+          if-no-files-found: warn
+          retention-days: 1

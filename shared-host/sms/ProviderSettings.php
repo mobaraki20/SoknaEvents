@@ -73,7 +73,8 @@ final class ProviderSettings {
  private static function receiptValid(array $state):bool{
   $r=$state['recovery_review']??null;
   if(!is_array($r)||($r['mode']??null)!=='manager_attested_statement_comparison'||($r['source_id']??null)!==self::sourceId($state))return false;
-  foreach(['ledger_sha256','payment_statement_sha256','sms_statement_sha256'] as $k)if(!self::digest($r[$k]??null))return false;
+  foreach(['ledger_sha256','payment_statement_sha256','sms_statement_sha256','findings_sha256'] as $k)if(!self::digest($r[$k]??null))return false;
+  $findings=self::findings($state);if(self::openFindings($findings)||!hash_equals($r['findings_sha256'],hash('sha256',json_encode($findings,JSON_THROW_ON_ERROR))))return false;
   return self::date($r['confirmed_at']??null)&&self::date($r['covered_through']??null)&&is_string($r['actor']??null)&&($r['external_unmatched']??null)===0&&($r['source_stopped']??null)===true&&($r['all_accounts']??null)===true;
  }
  private function restored():bool{
