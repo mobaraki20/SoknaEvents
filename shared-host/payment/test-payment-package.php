@@ -10,14 +10,15 @@ use SoknaEvents\OtpLab\{CustomerRuntime,OtpSmsSender,OtpLab,FileOtpStore,Custome
 use SoknaEvents\Install\Installer;use SoknaEvents\SharedHost\TransactionCore as C;
 use SoknaEvents\Recovery\{BackupWorker,Maintenance};use SoknaEvents\Update\Slots;use SoknaEvents\TicketKeyring;
 function check(string $n,bool $v):void{if(!$v)throw new RuntimeException($n);echo "PASS $n\n";}
-function db(string $name):array{return ['db_host'=>'127.0.0.1','db_port'=>getenv('DB_PORT'),'db_name'=>$name,'db_user'=>'events_qa','db_password'=>'disposable-ci-only'];}
+function db(string $name):array{if(getenv('SOKNA_FACTORY_SCHEMA')==='delivery-v3')$name=str_replace('sokna_pay_package','sokna_delivery_package',$name);return ['db_host'=>'127.0.0.1','db_port'=>getenv('DB_PORT'),'db_name'=>$name,'db_user'=>'events_qa','db_password'=>'disposable-ci-only'];}
+$delivery=getenv('SOKNA_FACTORY_SCHEMA')==='delivery-v3';$tableCount=$delivery?28:27;
 $token=file_get_contents($tokenPath);$schema=file_get_contents($root.'/core/schema.sql');
 check('exact packaged canonical schema recognized',Installer::schemaHasPayment($schema));
 $slots=new Slots($root);check('fixed loader verifies 27-table package core before install',$slots->activeCore()===$root.'/core');
 $i=new Installer($root);$fields=db('sokna_pay_package')+['admin_user'=>'qa-manager','admin_password'=>bin2hex(random_bytes(20)),'brand'=>'Package QA'];
 $installed=$i->run($fields,$token,'https://source.invalid','',$schema);
 $cfg=$i->readPrivate('config.json');[$p,$payment]=Installer::installedConnection($cfg,$root.'/core/schema.sql');$c=new C($p,$payment);
-check('actual packaged installer and installed runtime use 27 tables',$installed['tables']===27&&$payment&&$c->publishedBrand()['display_name']==='Package QA');
+check('actual packaged installer and installed runtime use 27 tables',$installed['tables']===$tableCount&&$payment&&$c->publishedBrand()['display_name']==='Package QA');
 check('installed customer storage provisioned and provider off by default',is_file($root.'/customer/otp/challenges.json')&&is_dir($root.'/customer/sessions')&&CustomerRuntime::configuration($root)===null);
 $senderCalls=0;$otpCode=null;
 $sender=new OtpSmsSender(str_repeat('A',32),'qa-template',function($url,$body)use(&$senderCalls,&$otpCode){
@@ -45,7 +46,7 @@ try{
  check('restored installation provisions fresh customer state with no provider credentials',is_file($dest.'/customer/otp/challenges.json')&&json_decode(file_get_contents($dest.'/customer/otp/challenges.json'),true)['rows']===[]&&count(scandir($dest.'/customer/sessions'))===2&&CustomerRuntime::configuration($dest)===null);
  $out=$rest->readPrivate('config.json');[$p2,$payment2]=Installer::installedConnection($out,$dest.'/core/schema.sql');$c2=new C($p2,$payment2);
  $r2=new TicketKeyring($out['keys'],'initial');
- check('actual 27-table package restores portable automatic backup',$payment2&&$out['keys']===$cfg['keys']&&$out['rate']!==$cfg['rate']&&$out['prefix']==='/events'&&$out['db']['db_name']==='sokna_pay_package_restore');
+ check('actual 27-table package restores portable automatic backup',$payment2&&$out['keys']===$cfg['keys']&&$out['rate']!==$cfg['rate']&&$out['prefix']==='/events'&&$out['db']['db_name']===($delivery?'sokna_delivery_package_restore':'sokna_pay_package_restore'));
  check('package recovery preserves QR and ledger while rotating human session epoch',$c2->retrieveTicket($actor,'2',$event,$h['reservation_id'],$r2,null,$dest.'/media')===$ticket&&!$c2->valid($actor,'1')&&(int)$p2->query("SELECT SUM(amount_irr) FROM payment_entries WHERE kind='receipt'")->fetchColumn()===125000);
  check('payment tables remain empty without provider activation',(int)$p2->query('SELECT COUNT(*) FROM payment_intents')->fetchColumn()===0&&(int)$p2->query('SELECT COUNT(*) FROM payment_observations')->fetchColumn()===0);
 }finally{Maintenance::clean($export['work']);}
@@ -80,4 +81,28 @@ check('unknown verification leaves no ticket and no online receipt',$pay->refres
 $outcome='verified';$credited=$pay->refresh($phone,$res,$bookingKey);
 check('server verification creates exact ledger and owner ticket in installed package',$credited['state']==='credited'&&strlen($c->retrievePublicTicket($phone,$res,$bookingKey,$ring,$root.'/media')['token'])===64&&(int)$p->query("SELECT SUM(amount_irr) FROM payment_entries WHERE method='online'")->fetchColumn()===125000);
 check('credited refresh never contacts provider again and never duplicates receipt',$pay->refresh($phone,$res,$bookingKey)===$credited&&count($calls)===3&&(int)$p->query("SELECT COUNT(*) FROM payment_entries WHERE method='online'")->fetchColumn()===1);
+
+if($delivery){
+ require_once $root.'/core/TicketSmsService.php';
+ $account=hash('sha256','qa-account');$template=hash('sha256','qa-template');$sendCalls=0;
+ $sms=new \SoknaEvents\SmsLab\TicketSmsService($c,'kavenegar',$account,$template,'https://source.invalid/events-public.html',function($to,$link)use(&$sendCalls,$phone,$bookingKey){$sendCalls++;if($to!==$phone||$link!=='https://source.invalid/events-public.html#ticket='.$bookingKey)throw new RuntimeException('fixture link');return \SoknaEvents\SmsLab\SmsContract::result('kavenegar','accepted','98765','1');});
+ try{$sms->request('+989120000001',$res,$bookingKey);throw new RuntimeException('wrong owner');}catch(RuntimeException $e){if($e->getMessage()!=='sms unavailable')throw $e;}
+ check('wrong owner cannot dispatch ticket SMS',$sendCalls===0);
+ check('one durable ticket SMS claim and no repeated dispatch',$sms->request($phone,$res,$bookingKey)['state']==='accepted'&&$sms->request($phone,$res,$bookingKey)['state']==='accepted'&&$sendCalls===1);
+ $row=$p->query('SELECT * FROM ticket_sms_attempts')->fetch(PDO::FETCH_ASSOC);
+ $accepted=$c->observeTicketSms($row['id'],(int)$row['version'],$account,$template,\SoknaEvents\SmsLab\SmsContract::result('kavenegar','delivered','98765','10'));
+ $final=$c->observeTicketSms($row['id'],$accepted['version'],$account,$template,\SoknaEvents\SmsLab\SmsContract::result('kavenegar','failed','98765','6'));
+ check('delivery contradiction requires review without downgrading',$final['state']==='delivered'&&$final['review']);
+ $filter=['event'=>$event,'reservation'=>$res,'before'=>null,'before_id'=>null,'limit'=>20];
+ $report=$c->smsReport($actor,'1',$filter);
+ check('event-scoped SMS report masks recipient and omits provider IDs',$report['counts']['delivered']===1&&$report['counts']['review']===1&&$report['rows'][0]['recipient_mask']==='0912*****00'&&!isset($report['rows'][0]['message_id'],$report['rows'][0]['account_revision']));
+ $third=dirname($dest,2).'/delivery-final-restore/private';
+ $cap=Maintenance::capture($p,$root,$cfg,$pw);
+ check('nonempty delivery evidence captured by business snapshot',is_file($cap['path'])&&$cap['receipt']['verified']);
+ $rest3=new Installer($third);$rest3->restore(db('sokna_sms_restore'),$token,'https://delivery-restore.invalid','/events',$schema,$cap['path'],$pw);
+ $cfg3=$rest3->readPrivate('config.json');[$p3,$payment3]=Installer::installedConnection($cfg3,$third.'/core/schema.sql');$c3=new C($p3,$payment3);
+ check('fresh restore preserves delivered evidence and review flag',$c3->smsReport($actor,'2',$filter)===$report);
+ check('restored ticket link remains deduplicated and provider off',$c3->claimTicketSms($phone,$res,$bookingKey,'kavenegar',$account,$template)['claimed']===false&&CustomerRuntime::configuration($third)===null);
+ echo "DELIVERY_CANDIDATE_QA_PASS\n";
+}
 echo "PAYMENT_PACKAGE_QA_PASS; no production provider or installation\n";

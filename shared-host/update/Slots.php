@@ -15,9 +15,10 @@ final class Slots {
  public const RESCUE_FILES=['BusinessSnapshot.php','Maintenance.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php'];
  public const CORE_FILES=['Appearance.php','AutomaticOffers.php','BackupPolicy.php','BackupWorker.php','BusinessSnapshot.php','EventCatalog.php','ImageCodec.php','Installer.php','Maintenance.php','PortableWeb.php','ReadBoundary.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php','TransactionCore.php','VisualSnapshot.php','backup-worker.php','schema.sql'];
  public const CUSTOMER_FILES=['CheckoutRequest.php','CustomerIdentity.php','CustomerRuntime.php','CustomerWeb.php','FileOtpStore.php','OtpLab.php','OtpSmsSender.php','SmsContract.php','PaymentDecision.php','PaymentCoordinator.php','CustomerPayment.php','ZarinpalGateway.php'];
+ public const DELIVERY_FILES=['TicketSmsService.php'];
  public static function coreCatalog(array $names):array{
   sort($names);$legacy=self::CORE_FILES;sort($legacy);$complete=[...self::CORE_FILES,...self::CUSTOMER_FILES];sort($complete);
-  if($names!==$legacy&&$names!==$complete)self::fail('core catalog');return $names;
+  $delivery=[...$complete,...self::DELIVERY_FILES];sort($delivery);if($names!==$legacy&&$names!==$complete&&$names!==$delivery)self::fail('core catalog');return $names;
  }
  public const UI_FILES=['brand-display.js','brand-icon.png','brand.html','brand.js','camera.js','components.css','events-public.html','events-public.js','events.css','events.html','events.js','maintenance.html','maintenance.js','qr-code.js','registration.css','registration.html','registration.js','reports.css','reports.html','reports.js','sms-report.js','staff.css','staff.html','staff.js','ticket-delivery.js','tokens.css','users.html','users.js','visual-snapshot.js'];
  public const ENGINE_FILES=['Control.php','MigrationControl.php'];
@@ -194,7 +195,7 @@ final class Slots {
    self::put($work.'/manifest.json',$raw);self::put($work.'/manifest.sig',$sig);$this->verifyFiles($work.'/core',$m['files']);
    if(!rename($work,$dest))self::fail('stage publish');$work=null;
    $s['candidate']=$m['release'];$s['phase']='staged';$s['high_water']=$m['sequence'];$this->writeState($s);return $s;
-  }finally{$z->close();if($work!==null&&is_dir($work)){foreach([...self::CORE_FILES,...self::CUSTOMER_FILES] as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');foreach(['ui'=>self::UI_FILES,'engine'=>self::ENGINE_FILES] as $kind=>$names){if(is_dir($work.'/'.$kind)){foreach($names as $n)if(is_file($work.'/'.$kind.'/'.$n))unlink($work.'/'.$kind.'/'.$n);rmdir($work.'/'.$kind);}}rmdir($work);}}
+  }finally{$z->close();if($work!==null&&is_dir($work)){foreach([...self::CORE_FILES,...self::CUSTOMER_FILES,...self::DELIVERY_FILES] as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');foreach(['ui'=>self::UI_FILES,'engine'=>self::ENGINE_FILES] as $kind=>$names){if(is_dir($work.'/'.$kind)){foreach($names as $n)if(is_file($work.'/'.$kind.'/'.$n))unlink($work.'/'.$kind.'/'.$n);rmdir($work.'/'.$kind);}}rmdir($work);}}
  }
  /** Record the actual verified recovery artifact before any candidate is allowed to execute. */
  public function beginProbe(array $receipt):array{

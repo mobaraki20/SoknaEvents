@@ -24,14 +24,15 @@ for name,source in sources.items():
  if name.endswith(".html"):
   data=data.replace("</head>",'<script defer src="brand-display.js"></script></head>')
   if name=="registration.html": data=data.replace('<script defer src="ticket-delivery.js">','<script defer src="visual-snapshot.js"></script><script defer src="ticket-delivery.js">')
-  data=data.replace('<script defer src="sms-report.js"></script>','')
+  # SMS report renderer remains hidden until the installed capability is confirmed.
  if name=="registration.html":
   panel=Path(__file__).with_name("ticket-management.html").read_text()
   data=data.replace('<section id="ticket-card"',panel+'<section id="ticket-card"')
  if name=="registration.js":
-  data=data.replace("let csrf='',auth=false,","let ticketManage=false,reissueDraft=null;\nlet csrf='',auth=false,")
+  data=data.replace("let csrf='',auth=false,","let smsReady=false,ticketManage=false,reissueDraft=null;\nlet csrf='',auth=false,")
   data=data.replace("function clear(){","function clear(){clearReissue();").replace("async function page(after=null){","async function page(after=null){clearReissue();")
-  data=data.replace("csrf=d.csrf;view(d.authenticated);","csrf=d.csrf;ticketManage=d.ticket_management===true;view(d.authenticated);")
+  data=data.replace("csrf=d.csrf;view(d.authenticated);","csrf=d.csrf;ticketManage=d.ticket_management===true;smsReady=d.sms_report===true;view(d.authenticated);")
+  data=data.replace("if(smsHistory&&","if(smsReady&&smsHistory&&")
   data=data.replace("return el;});if(!nodes.length)","if(ticketManage&&x.status==='confirmed'){const b=document.createElement('button');b.type='button';b.className='btn reissue-open';b.textContent='مدیریت بلیت';b.onclick=()=>openReissue(x);el.append(b);}return el;});if(!nodes.length)")
   data=data.replace("||!!adjustDraft","||!!adjustDraft||!!reissueDraft").replace("||adjustDraft","||adjustDraft||reissueDraft")
   data=data.replace("function dirty(){return !!confirmDraft","function dirty(){return !!reissueDraft||!!confirmDraft")
@@ -40,6 +41,8 @@ for name,source in sources.items():
  if name=="reports.html":
   data=data.replace('<p id="finance-note" class="muted"></p>','<p id="finance-note" class="muted"></p><section id="online-payments" class="stack" hidden><h3>وضعیت پرداخت آنلاین</h3><div id="online-payment-metrics" class="report-grid"></div><p class="muted">موارد نیازمند بررسی ممکن است هم‌زمان در یکی از وضعیت‌ها شمرده شوند. مبلغ درخواست، دریافتی قطعی نیست.</p></section>')
  if name=="reports.js":
+  data=data.replace("show('sms-open',true);","show('sms-open',false);")
+  data=data.replace("auth=s.authenticated;show('work',auth);","auth=s.authenticated;show('sms-open',auth&&s.sms_report===true);show('work',auth);")
   data=data.replace("smsHistory?.clear();","smsHistory?.clear();show('online-payments',false);$('online-payment-metrics').replaceChildren();")
   data=data.replace("function metric(root,label,value)", "function onlineRows(r){if(r.finance===null||r.online_payments===undefined)return [];const o=r.online_payments;const rows=[];for(const [k,l] of Object.entries({total:'کل درخواست‌ها',prepared:'آماده ارسال',dispatching:'ارسال نامشخص',pending:'در انتظار',unknown:'نتیجه نامشخص',credited:'ثبت قطعی',review:'متوقف برای بررسی',failed:'ناموفق',review_required:'نیازمند بررسی'})){if(!Number.isSafeInteger(o[k])||o[k]<0)throw Error('آمار پرداخت نامعتبر است.');rows.push([l,String(o[k]),'درخواست']);}for(const [k,l] of [['receipts_irr','دریافتی آنلاین قطعی'],['refunds_irr','برگشت آنلاین قطعی']]){if(typeof o[k]!=='string'||! /^\\d+$/.test(o[k]))throw Error('مبلغ پرداخت نامعتبر است.');rows.push([l,o[k],'ریال']);}return rows;}\nfunction metric(root,label,value)")
   data=data.replace("show('report',true);}","const online=onlineRows(r);if(online.length){for(const [label,value,unit] of online)metric('online-payment-metrics',label,unit==='ریال'?money(value)+' تومان':fa(Number(value)));show('online-payments',true);}show('report',true);}")

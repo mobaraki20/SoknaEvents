@@ -450,6 +450,66 @@ final class TransactionCore {
    return $this->ticketMaterial($ev,$actor,$event,$res,$ring,null,$mediaRoot,'public.ticket.material_requested');
   });
  }
+
+ /** Durable one-attempt-per-ticket claim. No network or raw recipient/payload in the ledger. */
+ public function claimTicketSms(string $phone,string $res,string $key,string $provider,string $account,string $template):array{
+  self::id($res);self::payId($key);
+  if(!preg_match('/^\+989[0-9]{9}$/D',$phone)||!in_array($provider,\SoknaEvents\SmsLab\SmsContract::PROVIDERS,true)||!preg_match('/^[a-f0-9]{64}$/D',$account)||!preg_match('/^[a-f0-9]{64}$/D',$template))throw new RuntimeException('sms unavailable');
+  return $this->atomic(function()use($phone,$res,$key,$provider,$account,$template){
+   $actor=self::PUBLIC_AUDIT_ACTOR;$u=$this->paymentActor();
+   $i=$this->row("SELECT response_safe_json FROM idempotency_records WHERE scope='public-hold' AND actor_key=? AND idem_key=? AND status='completed'",[$actor,$key]);
+   if(!$i||(json_decode($i['response_safe_json'],true,16,JSON_THROW_ON_ERROR)['reservation_id']??null)!==$res)throw new RuntimeException('sms unavailable');
+   $link=$this->row("SELECT event_id FROM reservations WHERE id=? AND source='web' AND created_by IS NULL",[$res]);
+   if(!$link)throw new RuntimeException('sms unavailable');
+   $event=$link['event_id'];$ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$event]);
+   $r=$this->row("SELECT * FROM reservations WHERE id=? AND event_id=? AND source='web' AND created_by IS NULL FOR UPDATE",[$res,$event]);$m=$this->moment();
+   if(!$ev||$ev['org_id']!==$u['org_id']||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$m||!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']>=(int)$r['quantity']||!is_string($r['phone_snapshot'])||!hash_equals($r['phone_snapshot'],$phone))throw new RuntimeException('sms unavailable');
+   $t=$this->row("SELECT id FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);if(!$t)throw new RuntimeException('sms unavailable');
+   $old=$this->row('SELECT * FROM ticket_sms_attempts WHERE ticket_id=? FOR UPDATE',[$t['id']]);
+   if($old)return ['id'=>$old['id'],'claimed'=>false,'state'=>$old['state'],'review'=>(bool)$old['review_required'],'version'=>(int)$old['version']];
+   $id=self::uuid();$local='0'.substr($phone,3);$mask=substr($local,0,4).'*****'.substr($local,-2);
+   $this->q("INSERT INTO ticket_sms_attempts(id,event_id,reservation_id,ticket_id,actor_id,provider,account_revision,template_revision,recipient_mask,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,'requesting',?)",[$id,$event,$res,$t['id'],$actor,$provider,$account,$template,$mask,$m]);
+   return ['id'=>$id,'claimed'=>true,'state'=>'requesting','review'=>false,'version'=>1];
+  });
+ }
+ /** Internal provider observation only, never a browser assertion. */
+ public function observeTicketSms(string $id,int $version,string $account,string $template,array $receipt):array{
+  self::id($id);$norm=\SoknaEvents\SmsLab\SmsContract::result($receipt['provider']??'',$receipt['state']??'',$receipt['message_id']??null,$receipt['provider_code']??null);
+  if($receipt!==$norm||!in_array($receipt['state'],['accepted','sent','delivered','failed','unknown'],true))throw new RuntimeException('sms receipt');
+  return $this->atomic(function()use($id,$version,$account,$template,$receipt){
+   $u=$this->paymentActor();$link=$this->row('SELECT event_id FROM ticket_sms_attempts WHERE id=?',[$id]);if(!$link)throw new RuntimeException('sms unavailable');
+   $ev=$this->row('SELECT org_id FROM events WHERE id=? FOR UPDATE',[$link['event_id']]);if(!$ev||$ev['org_id']!==$u['org_id'])throw new RuntimeException('sms unavailable');
+   $a=$this->row('SELECT * FROM ticket_sms_attempts WHERE id=? FOR UPDATE',[$id]);
+   if(!$a||$a['provider']!==$receipt['provider']||$a['account_revision']!==$account||$a['template_revision']!==$template||($a['message_id']!==null&&$a['message_id']!==$receipt['message_id'])||($a['state']==='failed'&&$a['message_id']!==$receipt['message_id']))throw new RuntimeException('sms receipt mismatch');
+   if((int)$a['version']!==$version)throw new RuntimeException('stale sms observation');
+   $r=$receipt;$review=(bool)$a['review_required'];
+   if($a['message_id']!==null){
+    $prev=\SoknaEvents\SmsLab\SmsContract::result($a['provider'],$a['state'],$a['message_id'],$a['provider_code']);
+    $out=\SoknaEvents\SmsLab\SmsContract::reconcile($prev,$receipt);$r=$out['receipt'];$review=$review||$out['review'];
+   }elseif($a['state']==='failed'){$r=\SoknaEvents\SmsLab\SmsContract::result($a['provider'],'failed',null,$a['provider_code']);}
+   if($r['message_id']!==null&&$this->row('SELECT 1 FROM ticket_sms_attempts WHERE provider=? AND account_revision=? AND message_id=? AND id<>?',[$a['provider'],$account,$r['message_id'],$id]))throw new RuntimeException('sms receipt collision');
+   $m=$this->moment();$delivered=$r['state']==='delivered'?($a['delivered_at']??$m):null;
+   $this->q('UPDATE ticket_sms_attempts SET state=?,message_id=?,provider_code=?,checked_at=?,delivered_at=?,review_required=?,version=version+1 WHERE id=?',[$r['state'],$r['message_id'],$r['provider_code'],$m,$delivered,$review?1:0,$id]);
+   return ['id'=>$id,'state'=>$r['state'],'review'=>$review,'version'=>$version+1];
+  });
+ }
+ /** Event-scoped report: never returns account, provider message ID or full number. */
+ public function smsReport(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','reservation','before','before_id','limit']);$event=$b['event'];$res=$b['reservation'];$before=$b['before'];$id=$b['before_id'];$limit=$b['limit'];
+  self::id($event);if($res!==null)self::id($res);
+  if(($before===null)!==($id===null)||!is_int($limit)||$limit<1||$limit>100)throw new RuntimeException('invalid fields');
+  if($before!==null){self::id($id);if(!is_string($before)||!preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/D',$before))throw new RuntimeException('invalid fields');$before=str_replace('T',' ',substr($before,0,-6));}
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$before,$id,$limit){
+   $this->lockScope($actor,$epoch,$event,'reports.read');
+   if($res!==null&&!$this->row('SELECT id FROM reservations WHERE id=? AND event_id=?',[$res,$event]))throw new RuntimeException('reservation unavailable');
+   $where='event_id=?'.($res===null?'':' AND reservation_id=?');$args=$res===null?[$event]:[$event,$res];
+   $counts=$this->row("SELECT COUNT(*) attempts,COUNT(CASE WHEN state='requesting' THEN 1 END) requesting,COUNT(CASE WHEN state='accepted' THEN 1 END) accepted,COUNT(CASE WHEN state='sent' THEN 1 END) sent,COUNT(CASE WHEN state='delivered' THEN 1 END) delivered,COUNT(CASE WHEN state='failed' THEN 1 END) failed,COUNT(CASE WHEN state='unknown' THEN 1 END) unknown,COUNT(DISTINCT CASE WHEN state='delivered' THEN ticket_id END) delivered_tickets,COUNT(CASE WHEN review_required=1 THEN 1 END) review FROM ticket_sms_attempts WHERE ".$where,$args);
+   $rows=$this->q('SELECT id,reservation_id,ticket_id,provider,recipient_mask,state,created_at,checked_at,delivered_at,review_required FROM ticket_sms_attempts WHERE '.$where.($before===null?'':' AND (created_at<? OR (created_at=? AND id<?))').' ORDER BY created_at DESC,id DESC LIMIT '.$limit,$before===null?$args:[...$args,$before,$before,$id])->fetchAll(PDO::FETCH_ASSOC);
+   foreach($rows as &$r){foreach(['created_at','checked_at','delivered_at'] as $k)$r[$k]=$r[$k]===null?null:(new \DateTimeImmutable($r[$k],new \DateTimeZone('UTC')))->format('Y-m-d\TH:i:s.uP');$r['review_required']=(bool)$r['review_required'];$r['attempt_no']=1;$r['resend_of']=null;}unset($r);
+   $ticket=null;if($res!==null)$ticket=$this->row("SELECT 1 FROM tickets WHERE reservation_id=? AND status='active'",[$res])?'active':($this->row('SELECT 1 FROM tickets WHERE reservation_id=?',[$res])?'revoked':'not_issued');
+   return ['event'=>$event,'reservation'=>$res,'ticket_state'=>$ticket,'counts'=>array_map('intval',$counts),'rows'=>$rows];
+  });
+ }
  /** Safe, event-scoped management detail. No token, key or financial data. */
  public function ticketManagement(string $actor,string $epoch,string $event,string $res):array{
   self::id($res);

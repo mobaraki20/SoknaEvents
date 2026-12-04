@@ -20,13 +20,16 @@ for name in ["bootstrap.php","install.php","api.php","index.php","install.css","
 for name in ["TransactionCore.php","AutomaticOffers.php","EventCatalog.php","Appearance.php","ImageCodec.php","VisualSnapshot.php","TicketKeyring.php","TicketCrypto.php","ReadBoundary.php","PortableWeb.php","schema.sql"]:shutil.copyfile(src/name,core/name)
 shutil.copyfile(ins/"Installer.php",core/"Installer.php")
 schema_profile=os.environ.get("SOKNA_FACTORY_SCHEMA","legacy-v1")
-if schema_profile not in ("legacy-v1","payment-v2"):raise RuntimeError("schema profile")
-if schema_profile=="payment-v2":
+if schema_profile not in ("legacy-v1","payment-v2","delivery-v3"):raise RuntimeError("schema profile")
+if schema_profile in ("payment-v2","delivery-v3"):
  if not qa_commit:raise RuntimeError("payment schema is QA only until publication qualification")
  schema=subprocess.check_output(["php","-r",r'require $argv[1];echo \SoknaEvents\Install\Installer::canonicalPaymentSchema(file_get_contents($argv[2]),file_get_contents($argv[3]));',str(ins/"Installer.php"),str(src/"schema.sql"),"shared-host/payment/candidate.sql"])
  (core/"schema.sql").write_bytes(schema)
  for name in ["CheckoutRequest.php","CustomerIdentity.php","CustomerRuntime.php","CustomerWeb.php","FileOtpStore.php","OtpLab.php","OtpSmsSender.php","SmsContract.php"]:shutil.copyfile(Path("shared-host/public-identity")/name,core/name)
  for name in ["PaymentDecision.php","PaymentCoordinator.php","CustomerPayment.php","ZarinpalGateway.php"]:shutil.copyfile(Path("shared-host/payment")/name,core/name)
+if schema_profile=="delivery-v3":
+ (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/sms/candidate.sql").read_bytes())
+ shutil.copyfile(Path("shared-host/sms/TicketSmsService.php"),core/"TicketSmsService.php")
 for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php","BackupWorker.php","backup-worker.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
 p=web/"events.html";p.write_text(p.read_text().replace('<button class="btn" id="logout"','<a class="btn" id="maintenance-link" href="maintenance.html" hidden>پشتیبان‌گیری</a><button class="btn" id="logout"'))
 p=web/"events.js";p.write_text(p.read_text().replace("show('iam-link',false);","show('maintenance-link',false);show('iam-link',false);").replace("show('brand-link',authenticated&&s.brand_settings===true);","show('brand-link',authenticated&&s.brand_settings===true);show('maintenance-link',authenticated&&s.maintenance===true);"))
