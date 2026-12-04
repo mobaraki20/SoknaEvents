@@ -125,6 +125,14 @@ function sz_complete(array $c,string $root):array{
   if(!$payment||!$allocated||(int)$db->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchColumn()!==31)su_fail('verification_failed');
   // Publish original product entry before cleaning the old wizard, so interruption cannot remove the only entry.
   sz_replace_known($root,SZ_ROOT.'/index.php',$plan['stub'],$plan['index'],0644);
+  // Atomic replacement does not invalidate cached PHP bytecode. Invalidate this entry
+  // before reporting success or removing the wizard; never reset unrelated sites' cache.
+  if(function_exists('opcache_invalidate')){
+   $active=function_exists('opcache_is_script_cached')&&@opcache_is_script_cached(SZ_ROOT.'/index.php');
+   $invalidated=@opcache_invalidate(SZ_ROOT.'/index.php',true);
+   if($active&&!$invalidated)sz_block('index.php','حافظه OPcache ورودی قبلی را نگه داشته است؛ میزبان باید امکان پاک‌سازی cache همین فایل را فراهم کند.','verification_failed');
+  }
+  clearstatcache(true,SZ_ROOT.'/index.php');
   if(sz_retained_archive())@unlink(SZ_ROOT.'/SOKNA-EVENTS-CLEAN-INSTALL.zip');
   if(sz_legacy(SZ_ROOT.'/sokna-install.php'))@unlink(SZ_ROOT.'/sokna-install.php');
   // Publish first. Keep a verified cleanup entry until nonessential owned files are removed.

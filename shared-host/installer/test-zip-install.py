@@ -13,7 +13,7 @@ def port():
 usr=deps/'usr';native=os.getenv('SOKNA_QA_NATIVE_PHP')=='1';external=os.getenv('SOKNA_QA_EXTERNAL_DB')=='1'
 if native:
  assert os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES' and deps==Path('/')
- env=os.environ.copy();php=[str(usr/'bin/php')]
+ env=os.environ.copy();php=[str(usr/'bin/php'),'-d','opcache.enable=1','-d','opcache.enable_cli=1','-d','opcache.file_update_protection=0','-d','opcache.revalidate_freq=60']
 else:
  ver_requested=os.getenv('SOKNA_QA_OFFLINE_PHP_VERSION','8.4');assert ver_requested in ('8.2','8.4')
  env=os.environ|{'LD_LIBRARY_PATH':str(usr/'lib/x86_64-linux-gnu')+':'+str(deps/'lib/x86_64-linux-gnu')};mods=usr/'lib/php'/('20220829' if ver_requested=='8.2' else '20240924');php=[str(usr/'bin'/('php'+ver_requested)),'-n']
@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   router=w/'router.php';router.write_text(r'''<?php
   $doc=realpath(getenv('QA_DOC'));$path=explode('?',$_SERVER['REQUEST_URI'],2)[0];$file=realpath('/'.ltrim($path,'/'));
   if(!$file||!str_starts_with($file,$doc.'/')||!str_ends_with($file,'.php')||($_SERVER['REMOTE_ADDR']??'')!=='127.0.0.1'||!preg_match('~^[A-Z]+ (/[^\x00-\x20]*) HTTP/[0-9.]+$~D',$_SERVER['HTTP_X_SOKNA_QA_ORIGINAL']??'',$m)){http_response_code(404);exit;}
-  $_SERVER['DOCUMENT_ROOT']=$doc;$_SERVER['SCRIPT_FILENAME']=$file;$_SERVER['SCRIPT_NAME']=substr($file,strlen($doc));$_SERVER['REQUEST_URI']=$m[1];$_SERVER['SERVER_SOFTWARE']='Apache/2.4 (local fixture)';$_SERVER['HTTPS']=($_SERVER['HTTP_X_SOKNA_QA_TLS']??'')==='on'?'on':'off';require $file;
+  $_SERVER['DOCUMENT_ROOT']=$doc;$_SERVER['SCRIPT_FILENAME']=$file;$_SERVER['SCRIPT_NAME']=substr($file,strlen($doc));$_SERVER['REQUEST_URI']=$m[1];$_SERVER['SERVER_SOFTWARE']='Apache/2.4 (local fixture)';$_SERVER['HTTPS']=($_SERVER['HTTP_X_SOKNA_QA_TLS']??'')==='on'?'on':'off';header('X-Sokna-QA-Cached: '.((function_exists('opcache_is_script_cached')&&opcache_is_script_cached($file))?'yes':'no'));require $file;
   ''');router.chmod(0o644);configs=[]
   for host,doc in vhosts.items():
    backend=port();log=(w/(host+'.log')).open('wb');logs.append(log);e=env|{'QA_DOC':str(doc)}
@@ -174,7 +174,10 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   bp='Synthetic recovery password 1405!';st,archive,h=request('events.qa.invalid','/emergency.php',{'recovery_key':recovery,'backup_password':bp,'mode':'pinned'});check('independent encrypted emergency export from exact ZIP install',st==200 and archive.startswith(b'SOKNA-SKB1\n'))
   params={'token':token,'backup_password':bp,'db_host':'127.0.0.1','db_port':str(dbport),'db_name':'sz_restore','db_user':'sz_qa','db_password':'disposable-ci-only'}
   st,b,h=request('main.qa.invalid','/restore-target/restore.php',params,files={'archive':('fixture.skb',archive)});check('actual restore in independently prepared ZIP destination',st==200 and b'id="restored"' in b and tablecount('sz_restore')==31 and json.loads(request('main.qa.invalid','/restore-target/api/public/brand')[1])['display_name']=='رویدادهای آزمایشی سکنا')
-  st,b,h=request('main.qa.invalid','/restore-target/');check('restored destination root starts safe finalization',st==303 and h.get('Location')=='setup.php');st,b,h=request('main.qa.invalid','/restore-target/setup.php');print('RESTORE FINISH',st,h.get('Location'),'setup-present',(restore/'setup.php').exists(),'root-location',request('main.qa.invalid','/restore-target/')[2].get('Location'),'error',re.findall(rb'<small dir="ltr">([^<]+)</small>',b),'remaining',sorted(x.name for x in restore.iterdir()),flush=True);check('restored destination finalizes original product entry and cleans exact wizard',st==303 and h.get('Location')=='events.html' and not (restore/'setup.php').exists() and request('main.qa.invalid','/restore-target/')[2].get('Location')=='events.html' and (restore/'.user.ini').read_bytes()==ini)
+  st,b,h=request('main.qa.invalid','/restore-target/');check('restored destination root starts safe finalization',st==303 and h.get('Location')=='setup.php');
+  if native:
+   st,b,h=request('main.qa.invalid','/restore-target/');check('native PHP old entry actually cached before finalization',st==303 and h.get('Location')=='setup.php' and h.get('X-Sokna-QA-Cached')=='yes')
+  st,b,h=request('main.qa.invalid','/restore-target/setup.php');print('RESTORE FINISH',st,h.get('Location'),'setup-present',(restore/'setup.php').exists(),'root-location',request('main.qa.invalid','/restore-target/')[2].get('Location'),'error',re.findall(rb'<small dir="ltr">([^<]+)</small>',b),'remaining',sorted(x.name for x in restore.iterdir()),flush=True);check('restored destination finalizes original product entry and cleans exact wizard',st==303 and h.get('Location')=='events.html' and not (restore/'setup.php').exists() and request('main.qa.invalid','/restore-target/')[2].get('Location')=='events.html' and (restore/'.user.ini').read_bytes()==ini)
   # Verify control selector and signed update status in actual installed bundle. Prior exact inner payload bytes were qualified in 7369953.
   st,b,_=request('events.qa.invalid','/update.php',{'action':'status','recovery_key':recovery});check('accepted control-v2 endpoint reachable after ZIP install',st==200 and b'id="result"' in b)
   if os.getenv('SOKNA_QA_ZIP_BROWSER')=='1':
