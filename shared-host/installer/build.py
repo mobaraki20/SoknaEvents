@@ -26,7 +26,7 @@ if schema_profile=="payment-v2":
  schema=subprocess.check_output(["php","-r",r'require $argv[1];echo \SoknaEvents\Install\Installer::canonicalPaymentSchema(file_get_contents($argv[2]),file_get_contents($argv[3]));',str(ins/"Installer.php"),str(src/"schema.sql"),"shared-host/payment/candidate.sql"])
  (core/"schema.sql").write_bytes(schema)
  for name in ["CheckoutRequest.php","CustomerIdentity.php","CustomerRuntime.php","CustomerWeb.php","FileOtpStore.php","OtpLab.php","OtpSmsSender.php","SmsContract.php"]:shutil.copyfile(Path("shared-host/public-identity")/name,core/name)
- for name in ["PaymentDecision.php","PaymentCoordinator.php"]:shutil.copyfile(Path("shared-host/payment")/name,core/name)
+ for name in ["PaymentDecision.php","PaymentCoordinator.php","CustomerPayment.php","ZarinpalGateway.php"]:shutil.copyfile(Path("shared-host/payment")/name,core/name)
 for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php","BackupWorker.php","backup-worker.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
 p=web/"events.html";p.write_text(p.read_text().replace('<button class="btn" id="logout"','<a class="btn" id="maintenance-link" href="maintenance.html" hidden>پشتیبان‌گیری</a><button class="btn" id="logout"'))
 p=web/"events.js";p.write_text(p.read_text().replace("show('iam-link',false);","show('maintenance-link',false);show('iam-link',false);").replace("show('brand-link',authenticated&&s.brand_settings===true);","show('brand-link',authenticated&&s.brand_settings===true);show('maintenance-link',authenticated&&s.maintenance===true);"))

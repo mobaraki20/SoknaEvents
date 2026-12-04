@@ -346,6 +346,15 @@ final class TransactionCore {
    return $this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
   });
  }
+ /** Read an existing intent only after checking the same private ownership proof.
+  * A status refresh must never create a new intent or change a provider. */
+ public function ownedPayment(string $phone,string $res,string $key,string $provider):?array{
+  if(!$this->paymentCandidate||!class_exists(\SoknaEvents\Payment\PaymentDecision::class))throw new RuntimeException('payment disabled');
+  if($this->publicReservation($phone,$res,$key)===null)return null;
+  $i=$this->row('SELECT * FROM payment_intents WHERE reservation_id=?',[$res]);
+  if($i===null)return null;if($i['provider']!==$provider)throw new RuntimeException('payment provider locked');
+  return $this->paySafe($i);
+ }
  /** Claim before any network call. No automatic resend after an ambiguous dispatch. */
  public function claimPaymentDispatch(string $id):bool{
   self::payId($id);return $this->atomic(function()use($id){
