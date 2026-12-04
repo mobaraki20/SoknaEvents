@@ -11,6 +11,7 @@ final class BusinessSnapshot {
  public const PAYMENT_FORMAT='sokna-events-business-v2';
  public const DELIVERY_FORMAT='sokna-events-business-v3';
  public const VENUE_FORMAT='sokna-events-business-venue-v4';
+ public const ALLOCATION_FORMAT='sokna-events-business-allocation-v5';
  /** Only two explicitly reviewed catalogs. The schema must be the trusted local contract,
   * never the schema supplied by the uploaded archive. */
  private static function catalog(string $schema):array{
@@ -19,7 +20,9 @@ final class BusinessSnapshot {
   $sms=preg_match('/^CREATE TABLE ticket_sms_attempts \(/m',$schema)===1;
   if($a!==$b||($sms&&!$a))self::fail('schema mismatch');
   $v=preg_match('/^CREATE TABLE venue_layouts \(/m',$schema)===1;$e=preg_match('/^CREATE TABLE event_seating \(/m',$schema)===1;
-  if($v!==$e||($v&&!$sms))self::fail('schema mismatch');
+  $allocation=preg_match('/^CREATE TABLE seat_allocations \(/m',$schema)===1;
+  if($v!==$e||($v&&!$sms)||($allocation&&!$v))self::fail('schema mismatch');
+  if($allocation)return [self::ALLOCATION_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating','seat_allocations']];
   if($v)return [self::VENUE_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating']];
   if($sms)return [self::DELIVERY_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts']];
   return $a?[self::PAYMENT_FORMAT,[...self::TABLES,'payment_intents','payment_observations']]:[self::FORMAT,self::TABLES];
@@ -142,12 +145,13 @@ final class BusinessSnapshot {
   $actor='00000000-0000-4000-8000-ffffffffffff';
   $u=$p->query("SELECT id,username,enabled,auth_epoch FROM users WHERE id='$actor' OR username='__sokna_public_audit__'")->fetchAll(PDO::FETCH_ASSOC);
   if(count($u)>1||($u&&($u[0]['id']!==$actor||$u[0]['username']!=='__sokna_public_audit__'||(int)$u[0]['enabled']!==0||(string)$u[0]['auth_epoch']!=='1'||(int)$p->query("SELECT COUNT(*) FROM user_roles WHERE user_id='$actor'")->fetchColumn()!==0||(int)$p->query("SELECT COUNT(*) FROM event_access WHERE user_id='$actor'")->fetchColumn()!==0)))self::fail('public audit principal mismatch');
-  if(!in_array($format,[self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT],true))return;
+  if(!in_array($format,[self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT],true))return;
   if($format===self::VENUE_FORMAT){
    // This is a draft-only planning profile. Recovery must not reopen sales or accept a previously sold layout.
    if((int)$p->query("SELECT COUNT(*) FROM event_seating s JOIN events e ON e.id=s.event_id JOIN ticket_types t ON t.id=s.base_type_id WHERE s.org_id<>e.org_id OR t.event_id<>e.id OR t.enabled<>1 OR e.status NOT IN('draft','cancelled') OR e.registration_status<>'closed' OR EXISTS(SELECT 1 FROM reservations r WHERE r.event_id=e.id)")->fetchColumn()!==0)self::fail('venue planning boundary mismatch');
   }
-  if(in_array($format,[self::DELIVERY_FORMAT,self::VENUE_FORMAT],true)){
+  if($format===self::ALLOCATION_FORMAT)self::validateAllocations($p);
+  if(in_array($format,[self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT],true)){
    if((int)$p->query("SELECT COUNT(*) FROM ticket_sms_attempts a JOIN reservations r ON r.id=a.reservation_id WHERE a.actor_id<>'00000000-0000-4000-8000-ffffffffffff' OR r.source<>'web' OR r.created_by IS NOT NULL OR r.phone_snapshot IS NULL OR a.recipient_mask<>CONCAT('0',SUBSTRING(r.phone_snapshot,4,3),'*****',RIGHT(r.phone_snapshot,2)) OR (a.state='requesting' AND (a.message_id IS NOT NULL OR a.checked_at IS NOT NULL)) OR (a.state<>'requesting' AND a.checked_at IS NULL)")->fetchColumn()!==0)self::fail('sms evidence mismatch');
   }
   if(!$u)self::fail('public audit principal missing');
@@ -167,6 +171,24 @@ final class BusinessSnapshot {
    // the original claimed identifier to reproduce that digest (see candidate schema).
    $args[0]=$o['proof_intent'];
    if(!hash_equals($o['proof_sha256'],hash('sha256',json_encode($args,JSON_THROW_ON_ERROR))))self::fail('payment evidence mismatch');
+  }
+ }
+ /** Validate historical place identity, quantities and ledger linkage on both capture and restore.
+  * Emergency export only uses inspect() and needs no business core or DB. */
+ private static function validateAllocations(PDO $p):void{
+  if(!class_exists(\SoknaEvents\SharedHost\VenueLayout::class))self::fail('venue validator unavailable');
+  $bad=$p->query("SELECT COUNT(*) FROM reservations r JOIN event_seating s ON s.event_id=r.event_id WHERE r.quantity<>(SELECT COALESCE(SUM(x.quantity),0) FROM seat_allocations x WHERE x.reservation_id=r.id AND x.event_id=r.event_id) OR r.quantity<>(SELECT COALESCE(SUM(i.quantity),0) FROM reservation_items i WHERE i.reservation_id=r.id AND i.event_id=r.event_id)")->fetchColumn();if((int)$bad!==0)self::fail('allocation quantity mismatch');
+  $bad=$p->query("SELECT COUNT(*) FROM (SELECT x.reservation_id,x.event_id,x.ticket_type_id,SUM(x.quantity) AS qty FROM seat_allocations x GROUP BY x.reservation_id,x.event_id,x.ticket_type_id) a WHERE a.qty<>(SELECT COALESCE(SUM(i.quantity),0) FROM reservation_items i WHERE i.reservation_id=a.reservation_id AND i.event_id=a.event_id AND i.ticket_type_id=a.ticket_type_id)")->fetchColumn();if((int)$bad!==0)self::fail('allocation financial line mismatch');
+  foreach($p->query('SELECT v.layout_json FROM venue_layouts v') as $v)\SoknaEvents\SharedHost\VenueLayout::inspect(self::decode($v['layout_json']));
+  $events=$p->query('SELECT s.*,e.org_id AS event_org,e.capacity AS event_capacity,v.layout_json FROM event_seating s JOIN events e ON e.id=s.event_id JOIN venue_layouts v ON v.venue_id=s.venue_id AND v.revision=s.layout_revision AND v.org_id=s.org_id')->fetchAll(PDO::FETCH_ASSOC);
+  $types=$p->prepare('SELECT id,price_irr FROM ticket_types WHERE event_id=? AND enabled=1');
+  $rows=$p->prepare('SELECT DISTINCT place_key,ticket_type_id,label_snapshot,quantity FROM seat_allocations WHERE event_id=?');
+  $live=$p->prepare("SELECT x.place_key,SUM(x.quantity) qty FROM seat_allocations x JOIN reservations r ON r.id=x.reservation_id WHERE x.event_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>UTC_TIMESTAMP(6))) GROUP BY x.place_key");
+  foreach($events as $e){
+   $info=\SoknaEvents\SharedHost\VenueLayout::inspect(self::decode($e['layout_json']));if($e['event_org']!==$e['org_id']||(int)$e['event_capacity']!==$info['capacity'])self::fail('allocation venue mismatch');
+   $types->execute([$e['event_id']]);$tariffs=[];foreach($types as $t)$tariffs[$t['id']]=(string)$t['price_irr'];$resolved=\SoknaEvents\SharedHost\VenueLayout::prices($info,$e['base_type_id'],self::decode($e['rules_json']),$tariffs)['resolved'];
+   $rows->execute([$e['event_id']]);foreach($rows as $r){$k=$r['place_key'];$place=$info['places'][$k]??null;if(!$place||$place['state']!=='available'||(int)$r['quantity']<1||(int)$r['quantity']>$place['capacity']||$place['label']!==$r['label_snapshot']||$resolved[$k]['type']!==$r['ticket_type_id'])self::fail('allocation historical identity mismatch');}
+   $live->execute([$e['event_id']]);foreach($live as $r)if((int)$r['qty']>($info['places'][$r['place_key']]['capacity']??0))self::fail('allocation active capacity mismatch');
   }
  }
  /** Applies only to a newly provisioned empty schema and empty media directory.

@@ -24,7 +24,7 @@ if os.environ.get('SOKNA_QA_NATIVE_PHP')=='1':
 with zipfile.ZipFile(owner) as k:
  token=k.read('install-token.txt').decode();recovery=k.read('update-recovery-key.txt').decode();sk=k.read('OFFLINE-ONLY/ed25519-secret.key')
 with zipfile.ZipFile(base_zip) as z:
- meta=json.loads(z.read('MANIFEST.json'));manifest=meta['files'];table_count='30' if meta.get('schema_profile')=='venue-v4' else '28';trust=z.read('private/release-trust.pub');schema=sha(z.read('private/core/schema.sql'))
+ meta=json.loads(z.read('MANIFEST.json'));manifest=meta['files'];table_count={'allocation-v5':'31','venue-v4':'30'}.get(meta.get('schema_profile'),'28');trust=z.read('private/release-trust.pub');schema=sha(z.read('private/core/schema.sql'))
 check('encrypted wrapper excludes plaintext owner keys/token and ZIP',all(x not in installer.read_bytes() for x in [token.encode(),recovery.encode(),sk,b'PK\x03\x04']))
 u=pwd.getpwnam('www-data');uid,gid=u.pw_uid,u.pw_gid
 with tempfile.TemporaryDirectory(prefix='sokna-universal-') as name, tempfile.TemporaryDirectory(prefix='sokna-universal-qa-',dir='/home') as hname:
@@ -137,7 +137,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-universal-') as name, tempfile.Te
   check('main site index and rewrite not altered by nested/subdomain install',(main/'index.php').read_bytes()==site and (main/'.htaccess').read_bytes()==ht and request('main.qa.invalid','/index.php')[1]==b'UNCHANGED MAIN SITE')
   check('subdomain private path is not inside main public_html',not root(sub).is_relative_to(main) and request('main.qa.invalid','/events/private/config.json')[0] in (403,404))
   if os.environ.get('SOKNA_QA_VENUE_BROWSER')=='1':
-   assert table_count=='30' and os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and meta.get('factory_profile')=='disposable-ci-v1'
+   assert table_count in ('30','31') and os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and meta.get('factory_profile')=='disposable-ci-v1'
    sys.path.insert(0,str(source/'shared-host/seating'));from venue_browser import exercise
    exercise(httpsport,fields('su_root'),Path(report).parent,check)
   host='events.qa.invalid';private=root(sub)

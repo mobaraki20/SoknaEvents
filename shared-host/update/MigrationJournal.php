@@ -10,6 +10,22 @@ final class MigrationJournal {
  public const PAYMENT_FORMAT='sokna-events-payment-migration-v2';
  public const DELIVERY_FORMAT='sokna-events-delivery-migration-v3';
  public const VENUE_FORMAT='sokna-events-venue-planning-migration-v4';
+ public const ALLOCATION_FORMAT='sokna-events-seat-allocation-migration-v5';
+ public const ALLOCATION_SQL=<<<'SQL'
+CREATE TABLE seat_allocations (
+ reservation_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ place_key VARCHAR(44) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ ticket_type_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ quantity INT NOT NULL CHECK(quantity BETWEEN 1 AND 100000),
+ label_snapshot VARCHAR(160) NOT NULL,
+ PRIMARY KEY(reservation_id,place_key), INDEX place_history(event_id,place_key),
+ CHECK((LEFT(place_key,5)='seat:' AND quantity=1) OR LEFT(place_key,8)='section:'),
+ FOREIGN KEY(reservation_id,event_id) REFERENCES reservations(id,event_id),
+ FOREIGN KEY(ticket_type_id,event_id) REFERENCES ticket_types(id,event_id),
+ FOREIGN KEY(event_id) REFERENCES event_seating(event_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+SQL;
  public const VENUE_TABLES=[
  <<<'SQL'
 CREATE TABLE venue_layouts (
@@ -162,9 +178,10 @@ SQL
   $key=$this->root.'/release-trust.pub';if(!is_file($key)||is_link($key)||filesize($key)>256)throw new RuntimeException('migration trust');
   $pk=base64_decode(trim(file_get_contents($key)),true);if(!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,$raw,$pk))throw new RuntimeException('migration signature');
   $m=json_decode($raw,true,16,JSON_THROW_ON_ERROR);
-  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
+  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
   $payment=$m['format']===self::PAYMENT_FORMAT;
-  $delivery=$m['format']===self::DELIVERY_FORMAT;$venue=$m['format']===self::VENUE_FORMAT;
+  $delivery=$m['format']===self::DELIVERY_FORMAT;$venue=$m['format']===self::VENUE_FORMAT;$allocation=$m['format']===self::ALLOCATION_FORMAT;
+  if($allocation&&count($m['steps'])!==count(self::VENUE_TABLES)+1)throw new RuntimeException('migration contract');
   if($venue&&count($m['steps'])!==count(self::VENUE_TABLES))throw new RuntimeException('migration contract');
   if($delivery&&count($m['steps'])!==1)throw new RuntimeException('migration contract');
   if($payment&&count($m['steps'])!==3)throw new RuntimeException('migration contract');
@@ -172,7 +189,8 @@ SQL
   foreach($m['steps'] as $index=>$step){
    if(!is_array($step)||!self::digest($step['before']??null)||!self::digest($step['after']??null)||$step['before']===$step['after']||($prior!==null&&$prior!==$step['before'])||!is_string($step['sql']??null)||strlen($step['sql'])>8192)throw new RuntimeException('migration step');
    // Narrow initial gate: factory-approved additive DDL only. Not a general SQL sanitizer.
-   if($venue){if($step['sql']!==self::VENUE_TABLES[$index])throw new RuntimeException('unsupported DDL');}
+   if($allocation){$expected=[...self::VENUE_TABLES,self::ALLOCATION_SQL];if($step['sql']!==$expected[$index])throw new RuntimeException('unsupported DDL');}
+   elseif($venue){if($step['sql']!==self::VENUE_TABLES[$index])throw new RuntimeException('unsupported DDL');}
    elseif($delivery){if($step['sql']!==self::DELIVERY_SQL)throw new RuntimeException('unsupported DDL');}
    elseif($payment){
     if($index===0){

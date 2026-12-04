@@ -2,12 +2,12 @@
 declare(strict_types=1);
 // The planner's real DB test prepares all ordinary-account fixtures. This follow-on adds an isolated internal table, not a supported install profile.
 require __DIR__.'/test-venue.php';
-use SoknaEvents\SharedHost\TransactionCore;use SoknaEvents\SharedHost\AutomaticOffers;use SoknaEvents\TicketKeyring;
+use SoknaEvents\SharedHost\TransactionCore;use SoknaEvents\SharedHost\AutomaticOffers;use SoknaEvents\TicketKeyring;use SoknaEvents\Recovery\BusinessSnapshot;use SoknaEvents\Install\Installer;use SoknaEvents\Update\MigrationJournal;
 function execute(PDO $p,string $sql,array $args=[]):void{$s=$p->prepare($sql);$s->execute($args);}
 function seatBody(string $event,array $places,?string $key=null):array{return ['event'=>$event,'first'=>'مهمان','last'=>'آزمایشی','phone'=>null,'source'=>'in_person','places'=>$places,'key'=>$key??key16()];}
 function place(string $id,int $n=1):array{return ['place'=>$id,'quantity'=>$n];}
 // Deliberate state setup in disposable QA DB only; production API still rejects opening or selling a planned event.
-$p->exec(file_get_contents(__DIR__.'/allocation-candidate.sql'));execute($p,"UPDATE events SET status='scheduled',registration_status='open',group_min=2,group_percent=10 WHERE id=?",[$event]);
+$gaReservation=$h['reservation_id'];$p->exec(file_get_contents(__DIR__.'/allocation-candidate.sql'));execute($p,"UPDATE events SET status='scheduled',registration_status='open',group_min=2,group_percent=10 WHERE id=?",[$event]);
 $one='seat:'.id(3);$two='seat:'.id(4);$three='seat:'.id(7);$blocked='seat:'.id(5);$gaPlace='section:'.id(9);
 check('same integer offers engine supports mixed prices and cheapest gift',AutomaticOffers::calculateLines([['quantity'=>1,'price'=>400000],['quantity'=>1,'price'=>100000]],2,10,1,1)['discount_irr']==='100000');
 $giftLines=['z'=>['quantity'=>1,'price'=>400000],'a'=>['quantity'=>1,'price'=>100000]];$gift=AutomaticOffers::calculateLines($giftLines,2,10,1,1);check('gift allocated to cheapest historical tariff',AutomaticOffers::lineDiscounts($giftLines,$gift)===['z'=>0,'a'=>100000]);
@@ -33,7 +33,7 @@ execute($p,"UPDATE reservations SET source='web',created_by=NULL,expires_at=UTC_
 execute($p,"INSERT INTO payment_intents(id,reservation_id,provider,amount_irr,state,authority,review_required,created_at,updated_at) VALUES(?,?, 'synthetic',300000,'unknown','fixture-unknown',1,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))",[key16(),$h3['reservation_id']]);
 reject(fn()=>$g->holdAssigned($actor,$a,seatBody($event,[place($two)])),'place unavailable','expired unknown payment never releases place');
 // Two independent actors compete for one place, using the same event lock (not a browser lock or a shared-user lock).
-$actor2=id(333);execute($p,"INSERT INTO users(id,org_id,username,password_hash,enabled,auth_epoch,created_at) SELECT ?,'installation','qa-allocation-second',password_hash,1,1,UTC_TIMESTAMP(6) FROM users WHERE id=?",[$actor2,$actor]);execute($p,'INSERT INTO user_roles(user_id,role_id) SELECT ?,role_id FROM user_roles WHERE user_id=?',[$actor2,$actor]);execute($p,'INSERT INTO event_access(user_id,event_id) VALUES(?,?)',[$actor2,$event]);
+$actor2=id(333);execute($p,"INSERT INTO users(id,org_id,username,password_hash,enabled,auth_epoch,created_at) SELECT ?,'installation','qa-allocation-second',password_hash,1,1,UTC_TIMESTAMP(6) FROM users WHERE id=?",[$actor2,$actor]);execute($p,"INSERT INTO roles(id,name) VALUES(?,'qa-seat-writer')",[id(334)]);execute($p,"INSERT INTO role_permissions(role_id,permission) VALUES(?,'reservations.write')",[id(334)]);execute($p,'INSERT INTO user_roles(user_id,role_id) VALUES(?,?)',[$actor2,id(334)]);execute($p,'INSERT INTO event_access(user_id,event_id) VALUES(?,?)',[$actor2,$event]);
 if(!function_exists('pcntl_fork'))throw new RuntimeException('actual concurrent test requires pcntl');
 $race=sys_get_temp_dir().'/sokna-seat-race-'.key16();mkdir($race,0700);$children=[];
 // Close all inherited connections before fork: independent PDO sessions, no shared DB connection.
@@ -43,4 +43,14 @@ foreach([$actor,$actor2] as $idx=>$who){$pid=pcntl_fork();if($pid<0)throw new Ru
 touch($race.'/start');$ok=true;foreach($children as $pid){pcntl_waitpid($pid,$status);$ok=$ok&&pcntl_wifexited($status)&&pcntl_wexitstatus($status)===0;}$out=[file_get_contents($race.'/0'),file_get_contents($race.'/1')];sort($out);check('different actors and real concurrent transactions cannot double-sell',$ok&&$out===['capacity','held']);
 $p=fresh();$count=$p->prepare('SELECT COUNT(*) FROM seat_allocations WHERE event_id=? AND place_key=?');$count->execute([$event,$three]);check('only one winner persisted',(int)$count->fetchColumn()===1);
 foreach(['0','1','start'] as $f)unlink($race.'/'.$f);rmdir($race);
-echo "INTERNAL_ALLOCATION_QA_PASS; HTTP SALES, BACKUP AND MIGRATION NOT QUALIFIED\n";
+$full=$schema."\n".file_get_contents(__DIR__.'/allocation-candidate.sql');$work=root();$sealed=BusinessSnapshot::capture($p,$r.'/media',$cfg['keys'],$full,Installer::RELEASE,$work,$pass);
+// Restore confirmed, expired, unknown-payment and competing allocations into a fresh 31-table target.
+$dest3=root();$b['db_name']='sokna_allocation_restore';$restore=new Installer($dest3);$restore->restore($b,token($dest3),'https://allocation-restore.invalid','',$full,$sealed['path'],$pass);$new3=$restore->readPrivate('config.json');file_put_contents($dest3.'/schema.sql',$full);[$p3]=Installer::installedConnection($new3,$dest3.'/schema.sql');$g3=new TransactionCore($p3,true);
+check('encrypted 31-table restore retains full allocation history and original keys',(int)$p3->query('SELECT COUNT(*) FROM seat_allocations')->fetchColumn()===(int)$p->query('SELECT COUNT(*) FROM seat_allocations')->fetchColumn()&&$new3['keys']===$cfg['keys']);
+reject(fn()=>$g3->holdAssigned($actor,'2',seatBody($event,[place($two)])),'place unavailable','restored unknown payment still blocks seat');
+$ring3=new TicketKeyring($new3['keys'],'initial');$seatTicket=$g3->retrieveTicket($actor,'2',$event,$h2['reservation_id'],$ring3,null,$dest3.'/media');check('restored confirmed seat ticket remains authentic',is_string($seatTicket['token'])&&strlen($seatTicket['token'])===64);
+$historic=$g3->retrieveTicket($actor,'2',$ga,$gaReservation,$ring3,null,$dest3.'/media');check('historical GA ticket unchanged in allocation restore',$historic===$ticket);
+// Mutating historical labels without changing the map must block backup; do not silently restore a wrong seat.
+execute($p,"UPDATE seat_allocations SET label_snapshot='invalid historical seat' WHERE reservation_id=?",[$h2['reservation_id']]);$badWork=root();reject(fn()=>BusinessSnapshot::capture($p,$r.'/media',$cfg['keys'],$full,Installer::RELEASE,$badWork,$pass),'allocation historical identity mismatch','inconsistent allocation backup rejected');
+echo "INTERNAL_ALLOCATION_QA_PASS; RECOVERY QA PASS; HTTP SALES AND SIGNED UPGRADE NOT QUALIFIED\n";
+

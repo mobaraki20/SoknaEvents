@@ -41,7 +41,7 @@ jobs:
           DB_CONTAINER: ${{ job.services.db.id }}
           SOKNA_DISPOSABLE_DB: 'YES'
         run: |
-          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_venue_restore; CREATE DATABASE sokna_venue_migrate; GRANT ALL ON sokna_venue_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_venue_migrate.* TO 'events_qa'@'%';"
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_allocation_restore; GRANT ALL ON sokna_allocation_restore.* TO 'events_qa'@'%'; CREATE DATABASE sokna_venue_restore; CREATE DATABASE sokna_venue_migrate; GRANT ALL ON sokna_venue_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_venue_migrate.* TO 'events_qa'@'%';"
           php8.3 shared-host/seating/test-allocation.php
   php82-visual:
     runs-on: ubuntu-24.04
@@ -67,7 +67,7 @@ jobs:
             umask 077
             trap '"'"'find /evidence -maxdepth 1 -type f -exec chmod 644 {} + '"'"' EXIT
             php -r "\$k=sodium_crypto_sign_keypair();file_put_contents(\"/tmp/qa.key\",sodium_crypto_sign_secretkey(\$k));echo base64_encode(sodium_crypto_sign_publickey(\$k));" >/tmp/qa.pub
-            export SOKNA_UPDATE_PUBLIC_KEY="$(cat /tmp/qa.pub)" SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA" SOKNA_FACTORY_SCHEMA=venue-v4
+            export SOKNA_UPDATE_PUBLIC_KEY="$(cat /tmp/qa.pub)" SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA" SOKNA_FACTORY_SCHEMA=allocation-v5
             python3 shared-host/installer/build.py /tmp/venue
             python3 -c "import zipfile; z=zipfile.ZipFile(\"/tmp/qa-owner.zip\",\"w\"); z.write(\"/tmp/qa.key\",\"OFFLINE-ONLY/ed25519-secret.key\"); z.write(\"/tmp/venue/install-token.txt\",\"install-token.txt\"); z.write(\"/tmp/venue/update-recovery-key.txt\",\"update-recovery-key.txt\"); z.close()"
             python3 shared-host/installer/wrap.py /tmp/venue/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip shared-host/installer/universal.php /tmp/sokna-install.php >/evidence/fixture-build.json

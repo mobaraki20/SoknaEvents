@@ -37,19 +37,22 @@ for name in ["bootstrap.php","install.php","api.php","index.php","install.css","
 for name in ["TransactionCore.php","AutomaticOffers.php","EventCatalog.php","Appearance.php","ImageCodec.php","VisualSnapshot.php","TicketKeyring.php","TicketCrypto.php","ReadBoundary.php","PortableWeb.php","schema.sql"]:shutil.copyfile(src/name,core/name)
 shutil.copyfile(ins/"Installer.php",core/"Installer.php")
 schema_profile=os.environ.get("SOKNA_FACTORY_SCHEMA","legacy-v1")
-if schema_profile not in ("legacy-v1","payment-v2","delivery-v3","venue-v4"):raise RuntimeError("schema profile")
-if schema_profile in ("payment-v2","delivery-v3","venue-v4"):
+if schema_profile not in ("legacy-v1","payment-v2","delivery-v3","venue-v4","allocation-v5"):raise RuntimeError("schema profile")
+if schema_profile in ("payment-v2","delivery-v3","venue-v4","allocation-v5"):
  if not qa_commit and not (private_commit and schema_profile=="delivery-v3"):raise RuntimeError("candidate schema requires explicit QA or private owner test profile")
  schema=subprocess.check_output(["php","-r",r'require $argv[1];echo \SoknaEvents\Install\Installer::canonicalPaymentSchema(file_get_contents($argv[2]),file_get_contents($argv[3]));',str(ins/"Installer.php"),str(src/"schema.sql"),"shared-host/payment/candidate.sql"])
  (core/"schema.sql").write_bytes(schema)
  for name in ["CheckoutRequest.php","CustomerIdentity.php","CustomerRuntime.php","CustomerWeb.php","FileOtpStore.php","OtpLab.php","OtpSmsSender.php","SmsContract.php"]:shutil.copyfile(Path("shared-host/public-identity")/name,core/name)
  for name in ["PaymentDecision.php","PaymentCoordinator.php","CustomerPayment.php","ZarinpalGateway.php"]:shutil.copyfile(Path("shared-host/payment")/name,core/name)
-if schema_profile in ("delivery-v3","venue-v4"):
+if schema_profile in ("delivery-v3","venue-v4","allocation-v5"):
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/sms/candidate.sql").read_bytes())
  for name in ["TicketSmsService.php","KavenegarTicketGateway.php","ProviderSettings.php"]:shutil.copyfile(Path("shared-host/sms")/name,core/name)
-if schema_profile=="venue-v4":
+if schema_profile in ("venue-v4","allocation-v5"):
  if not qa_commit:raise RuntimeError("venue planning candidate is CI only until release qualified")
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/seating/candidate.sql").read_bytes())
+if schema_profile=="allocation-v5":
+ if not qa_commit:raise RuntimeError("allocation candidate is CI only until release qualified")
+ (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/seating/allocation-candidate.sql").read_bytes())
 for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php","BackupWorker.php","backup-worker.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
 (web/".htaccess").write_text("""Options -Indexes -MultiViews
 DirectoryIndex index.php
