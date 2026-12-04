@@ -2,7 +2,7 @@ name: Shared hosting extracted ZIP installer acceptance
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','.github/workflows/shared-host-zip-install.yml']
+    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','.github/workflows/shared-host-zip-install.yml']
 permissions:
   contents: read
 jobs:
@@ -20,6 +20,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends php8.3-cli
+          php shared-host/installer/test-host-policy.php
           python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture" build
           mkdir "$RUNNER_TEMP/zip-input"
           cp "$RUNNER_TEMP/fixture/setup.zip" "$RUNNER_TEMP/fixture/inventory.json" "$RUNNER_TEMP/fixture/fixture.php" "$RUNNER_TEMP/zip-input/"

@@ -8,35 +8,120 @@ function sz_read_host(string $p,int $max=65536):string{
  $s=file_get_contents($p);if(!is_string($s)||str_contains($s,"\0"))sz_block(basename($p),'ساختار فایل قابل بررسی نیست.');return $s;
 }
 function sz_ini_safe(string $file,string $raw):void{
- // Never rewrite INI settings. Reject directives capable of injecting code into the application.
- foreach(preg_split('/\r?\n/',$raw) as $line)if(preg_match('/^\s*(?:auto_prepend_file|auto_append_file)\s*=\s*(.*?)\s*(?:;.*)?$/i',$line,$m)&&!in_array(strtolower(trim($m[1]," \t\"'")),['','none'],true))sz_block($file,'تنظیم اجرای خودکار فایل PHP با نصب مستقل سازگار نیست؛ تنظیم را با میزبان بررسی کنید.');
+ // Preserve raw INI bytes; reject automatic PHP execution, including quoted values.
+ foreach(preg_split('/\r\n|\n|\r/',$raw) as $i=>$line){
+  if(preg_match('/^\s*(auto_prepend_file|auto_append_file)\s*=\s*(.*)$/iD',$line,$m)&&!preg_match('/^\s*(?:none|"(?:none)?"|\'(?:none)?\')?\s*(?:;.*)?$/iD',$m[2]))sz_block($file,'خط '.($i+1).' — '.$m[1].': اجرای خودکار فایل PHP با نصب مستقل سازگار نیست.');
+ }
 }
-function sz_ht_safe(string $raw):void{
- $stack=[];$ssl=false;$lineNo=0;
- foreach(preg_split('/\r\n|\n|\r/',$raw) as $line){++$lineNo;$s=trim($line);if($s===''||str_starts_with($s,'#'))continue;
-  $bad=fn()=>sz_block('.htaccess','قاعده ناشناخته یا متعارض در خط '.$lineNo.'؛ تنظیم موجود محفوظ است. از میزبان بخواهید فقط همین قاعده را بررسی کند.');
-  if(strlen($s)>2048||preg_match('/[\x00-\x1f]/',$s)&&str_contains($s,"\0")||str_ends_with($s,'\\'))$bad();
-  if(preg_match('/^<IfModule\s+(!?(?:mime_module|mod_mime\.c|php[0-9_]*_module|mod_php[0-9]*\.c|lsapi_module|mod_lsapi\.c|mod_suphp\.c|suphp_module|mod_rewrite\.c|rewrite_module|mod_fcgid\.c|fcgid_module))>$/iD',$s,$m)){if(count($stack)>3||$ssl)$bad();$stack[]='ifmodule';continue;}
-  if(preg_match('~^<FilesMatch\s+"?\\\\\.php\$"?>$~iD',$s)){if(count($stack)>3||$ssl)$bad();$stack[]='filesmatch';continue;}
-  if(strcasecmp($s,'</FilesMatch>')===0){if(array_pop($stack)!=='filesmatch'||$ssl)$bad();continue;}
-  if(strcasecmp($s,'</IfModule>')===0){if(array_pop($stack)!=='ifmodule'||$ssl)$bad();continue;}
-  if($ssl){
-   if(preg_match('~^RewriteCond\s+%\{REQUEST_URI\}\s+!\^/\\?\.well-known/(?:acme-challenge|pki-validation)/?\$?(?:\s+\[NC\])?$~iD',$s))continue;
-   if(preg_match('~^RewriteRule\s+(?:\^|\^\(\.\*\)\$|\^\.\*\$)\s+https://%\{HTTP_HOST\}(?:%\{REQUEST_URI\}|/\$1)\s+\[(?:R(?:=30[1278])?,L|L,R(?:=30[1278])?)\]$~iD',$s)){$ssl=false;continue;}
-   $bad();
+// Tokenize Apache configuration arguments, not regular expressions over whole lines.
+// Preserve regex backslashes; quoted backslash/quote follow Apache word semantics.
+function sz_apache_words(string $s):array{
+ $words=[];$i=0;$n=strlen($s);
+ while($i<$n){
+  while($i<$n&&($s[$i]===' '||$s[$i]==="\t"))++$i;if($i===$n)break;
+  $q=in_array($s[$i],['"',"'"],true)?$s[$i++]:'';$word='';$closed=$q==='';
+  while($i<$n){$ch=$s[$i++];if($q!==''&&$ch===$q){$closed=true;break;}
+   if($q===''&&($ch===' '||$ch==="\t"))break;
+   if($q===''&&in_array($ch,['"',"'"],true))throw new InvalidArgumentException('quote');
+   if($ch==='\\'&&$i<$n&&($s[$i]==='\\'||($q!==''&&$s[$i]===$q)))$ch=$s[$i++];
+   $word.=$ch;
   }
-  if(preg_match('/^RewriteEngine\s+On$/iD',$s))continue;
-  if(preg_match('/^RewriteCond\s+%\{HTTPS\}\s+(?:off|!=on|\^off\$)(?:\s+\[NC\])?$/iD',$s)){$ssl=true;continue;}
-  if(preg_match('/^DirectoryIndex\s+(?:index\.php|index\.html|index\.htm)(?:\s+(?:index\.php|index\.html|index\.htm))*$/iD',$s))continue;
-  if(preg_match('/^Options\s+(?:-Indexes|-MultiViews|\+FollowSymLinks|\+SymLinksIfOwnerMatch)(?:\s+(?:-Indexes|-MultiViews|\+FollowSymLinks|\+SymLinksIfOwnerMatch))*$/iD',$s))continue;
-  if(preg_match('/^(?:AddHandler|AddType)\s+(?:application\/)?x-httpd-(?:(?:ea-|alt-)?php[0-9]{0,2}|lsphp[0-9]{0,2})(?:___lsphp)?(?:\s+\.(?:php[0-9]{0,2}|phtml))+$/iD',$s))continue;
-  if(preg_match('/^suPHP_ConfigPath\s+(?:"\/[a-zA-Z0-9_\/. -]+"|\/[a-zA-Z0-9_\/.-]+)$/iD',$s))continue;
-  if(preg_match('/^php_(?:value|flag)\s+([a-zA-Z0-9_.]+)\s+(.+)$/iD',$s,$m)&&in_array(strtolower($m[1]),['display_errors','log_errors','error_reporting','max_execution_time','max_input_time','max_input_vars','memory_limit','post_max_size','upload_max_filesize','session.gc_maxlifetime','session.save_path','zlib.output_compression','output_buffering','date.timezone'],true))continue;
+  if(!$closed||($q!==''&&$i<$n&&!in_array($s[$i],[' ',"\t"],true)))throw new InvalidArgumentException('quote');
+  $words[]=$word;if(count($words)>64)throw new InvalidArgumentException('arguments');
+ }
+ return $words;
+}
+function sz_challenge_pattern(string $pattern,bool $condition):bool{
+ $start=$condition?'!^/':'^';
+ foreach(['\\.well-known/','.well-known/'] as $dot)foreach(['acme-challenge','pki-validation','cpanel-dcv'] as $name){
+  $prefix=$start.$dot.$name;if(!str_starts_with($pattern,$prefix))continue;$tail=substr($pattern,strlen($prefix));
+  if($tail===''||$tail==='$')return true;
+  if(!str_starts_with($tail,'/'))continue;
+  if(!$condition)return in_array($tail,['/','/$','/.*','/.*$'],true);
+  return strspn($tail,'/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_[]$+?*.^\\-')===strlen($tail)&&@preg_match('~'.substr($pattern,1).'~','')!==false;
+ }
+ return false;
+}
+function sz_ht_safe(string $raw,?string $prefix=null):void{
+ $stack=[];$conds=[];$lines=preg_split('/\r\n|\n|\r/',$raw);$count=count($lines);
+ for($i=0;$i<$count;++$i){
+  $lineNo=$i+1;$line=$lines[$i];$s=trim($line);if($s===''||str_starts_with($s,'#'))continue;
+  $directive='';$bad=function(string $reason='اثر این دستور بر مسیر یا حفاظت سامانه هنوز قابل تأیید نیست.')use($lineNo,&$directive):never{
+   sz_block('.htaccess','خط '.$lineNo.($directive!==''?' — '.$directive:'').'؛ '.$reason.' فایل اصلی محفوظ است.');
+  };
+  while(str_ends_with($line,'\\')){if(++$i>=$count)$bad('ادامه خط ناقص است.');$line=substr($line,0,-1).$lines[$i];if(strlen($line)>8192)$bad('طول دستور بیش از حد قابل بررسی است.');}
+  $s=trim($line);if(strlen($s)>8192||preg_match('/[\x00-\x08\x0a-\x1f\x7f]/',$s))$bad('ساختار دستور قابل بررسی نیست.');
+  $section=str_starts_with($s,'<');if($section){if(!str_ends_with($s,'>'))$bad('بخش تنظیمات ناقص است.');$s=substr($s,1,-1);}
+  try{$a=sz_apache_words($s);}catch(InvalidArgumentException $e){$bad('نقل‌قول یا آرگومان قابل بررسی نیست.');}
+  $name=strtolower(array_shift($a)??'');$directive=preg_match('~^/?[a-z][a-z0-9_]{0,40}$~D',$name)?$name:'';
+  $scope='root';foreach($stack as $frame)if($frame['scope']!=='root')$scope=$frame['scope'];
+  if($section){
+   if($conds)$bad('شرط مسیریابی بدون قاعده کامل مانده است.');
+   if(str_starts_with($name,'/')){if($a||!$stack||array_pop($stack)['name']!==substr($name,1))$bad('بخش تنظیمات درست بسته نشده است.');continue;}
+   if(count($stack)>=8||count($a)!==1)$bad('ساختار بخش تنظیمات قابل بررسی نیست.');
+   if($name==='ifmodule'&&preg_match('/^!?[a-z0-9_][a-z0-9_.-]*$/iD',$a[0])){$stack[]=['name'=>$name,'scope'=>'root'];continue;}
+   if($scope!=='root')$bad('بخش تودرتوی فایل قابل بررسی نیست.');
+   // PHP handler scopes are intentionally limited to PHP extensions. Deny-only scopes
+   // may protect dot files and conventional host INI files, never grant access.
+   $phpPatterns=['\\.php$','\\.php[0-9]?$','\\.(php|phtml)$','\\.(?:php|phtml)$','\\.(php|php8|phtml)$','\\.(?:php|php8|phtml)$','\\.ph(p[0-9]?|tml)$'];
+   $denyPatterns=['^\\.','^\\.ht','^\\.(htaccess|htpasswd)$','^\\.(?:htaccess|htpasswd)$','^(\\.user\\.ini|php\\.ini)$','^(?:\\.user\\.ini|php\\.ini)$','^\\.env$'];
+   if($name==='filesmatch'&&in_array(strtolower($a[0]),$phpPatterns,true)){$stack[]=['name'=>$name,'scope'=>'php'];continue;}
+   if(($name==='filesmatch'&&in_array(strtolower($a[0]),$denyPatterns,true))||($name==='files'&&in_array(strtolower($a[0]),['.htaccess','.htpasswd','.user.ini','php.ini','.env'],true))){$stack[]=['name'=>$name,'scope'=>'deny'];continue;}
+   $bad('دامنه اثر این بخش بر فایل‌های محصول مشخص نیست.');
+  }
+  if($scope==='deny'){
+   if(($name==='require'&&array_map('strtolower',$a)===['all','denied'])||($name==='order'&&count($a)===1&&strtolower($a[0])==='allow,deny')||($name==='deny'&&array_map('strtolower',$a)===['from','all']))continue;
+   $bad('فقط محدودیت دسترسیِ مشخص در بخش حفاظتی قابل ادغام است.');
+  }
+  if($conds&&!in_array($name,['rewritecond','rewriterule'],true))$bad('شرط مسیریابی بدون قاعده کامل مانده است.');
+  $handler='~^(?:application/)?x-httpd-(?:(?:ea-|alt-)?php[0-9]{0,2}|lsphp[0-9]{0,2})(?:___lsphp)?$~iD';
+  if(in_array($name,['php_value','php_flag'],true)&&count($a)===2){
+   $key=strtolower($a[0]);
+   if(in_array($key,['auto_prepend_file','auto_append_file'],true)){if(in_array(strtolower($a[1]),['','none'],true))continue;$bad('اجرای خودکار فایل PHP با نصب مستقل سازگار نیست.');}
+   // Resources, locale, upload, logging and session tuning are host-owned. Code loaders,
+   // session handlers, auth/cookie overrides and unrelated settings are not inferred safe.
+   if(in_array($key,['display_errors','display_startup_errors','log_errors','error_reporting','max_execution_time','max_input_time','max_input_vars','max_input_nesting_level','memory_limit','post_max_size','upload_max_filesize','max_file_uploads','file_uploads','upload_tmp_dir','session.gc_maxlifetime','session.gc_probability','session.gc_divisor','session.save_path','zlib.output_compression','zlib.output_compression_level','output_buffering','implicit_flush','date.timezone','default_charset','allow_url_fopen','short_open_tag'],true))continue;
+   $bad('اثر این تنظیم PHP بر اجرای مستقل محصول نیازمند بررسی است.');
+  }
+  if(in_array($name,['addhandler','addtype'],true)&&count($a)>=2&&preg_match($handler,$a[0])&&count(array_filter(array_slice($a,1),fn($v)=>preg_match('/^\.(?:php[0-9]{0,2}|phtml)$/iD',$v)))===count($a)-1)continue;
+  if($name==='sethandler'&&$scope==='php'&&count($a)===1){
+   if(preg_match($handler,$a[0])||(preg_match('~^proxy:unix:/[a-zA-Z0-9_./-]+\.sock\|fcgi://localhost/?$~D',$a[0])&&!preg_match('~(?:^|/)\.\.(?:/|$)~',$a[0])))continue;
+   $bad('PHP handler باید محدود به PHP و پردازشگر محلی مشخص باشد.');
+  }
+  if($scope!=='root')$bad('دستور مسیریابی یا دسترسی در بخش PHP قابل ادغام نیست.');
+  if($name==='rewriteengine'&&array_map('strtolower',$a)===['on'])continue;
+  if($name==='rewritebase'&&count($a)===1&&preg_match('~^/(?:[a-zA-Z0-9_-]+/)*$~D',$a[0])&&($prefix===null||$a[0]===$prefix.'/'))continue;
+  if($name==='rewritecond'&&count($a)>=2&&count($a)<=3&&(count($a)===2||strtoupper($a[2])==='[NC]')){
+   if($a[0]==='%{HTTPS}'&&in_array(strtolower($a[1]),['off','!=on','^off$'],true)){$conds[]='ssl';continue;}
+   // ACME/cPanel DCV exceptions may precede or follow the HTTPS condition. Scope is
+   // confined to the known challenge prefix, without OR/skip or substitution.
+   if($a[0]==='%{REQUEST_URI}'&&sz_challenge_pattern($a[1],true)){$conds[]='challenge';continue;}
+   $bad('شرط مسیریابی خارج از تغییر مسیر HTTPS و استثنای تأیید دامنه است.');
+  }
+  if($name==='rewriterule'&&count($a)===3){
+   $flags=strtoupper($a[2]);$target=$a[1];$pattern=$a[0];
+   $sslFlags=preg_match('/^\[(?:R(?:=30[1278])?,L|L,R(?:=30[1278])?|R(?:=30[1278])?,END|END,R(?:=30[1278])?)\]$/D',$flags);
+   if(in_array('ssl',$conds,true)&&$sslFlags&&in_array($pattern,['^','^(.*)$','^.*$','^(.*)','.*'],true)&&in_array($target,['https://%{HTTP_HOST}%{REQUEST_URI}','https://%{HTTP_HOST}/$1','https://%{SERVER_NAME}%{REQUEST_URI}','https://%{SERVER_NAME}/$1'],true)&&(!str_ends_with($target,'$1')||in_array($pattern,['^(.*)$','^(.*)'],true))){$conds=[];continue;}
+   if(!$conds&&$target==='-'&&in_array($flags,['[L]','[END]'],true)&&sz_challenge_pattern($pattern,false))continue;
+   $bad('این قاعده می‌تواند مسیرهای محصول را تغییر دهد؛ بازنویسی سایت یا تغییر مقصد مجاز نیست.');
+  }
+  if($name==='directoryindex'&&$a&&count(array_filter($a,fn($v)=>preg_match('/^(?:disabled|[a-zA-Z0-9_-]+\.(?:php|html?|php[0-9]+))$/iD',$v)))===count($a))continue;
+  if($name==='options'&&$a&&count(array_diff(array_map('strtolower',$a),['-indexes','-multiviews','+followsymlinks','+symlinksifownermatch','-execcgi','-includes']))===0)continue;
+  if($name==='suphp_configpath'&&count($a)===1&&preg_match('~^/[a-zA-Z0-9_/. -]+$~D',$a[0])&&!preg_match('~(?:^|/)\.\.(?:/|$)~',$a[0]))continue;
+  if($name==='adddefaultcharset'&&count($a)===1&&preg_match('/^[a-zA-Z0-9_-]{1,48}$/D',$a[0]))continue;
+  if($name==='addcharset'&&count($a)>=2&&preg_match('/^[a-zA-Z0-9_-]{1,48}$/D',$a[0])&&!array_diff(array_slice($a,1),['.txt','.html','.htm','.css','.js','.json','.xml']))continue;
+  if($name==='addtype'&&count($a)>=2){$types=['text/plain'=>['.txt'],'text/html'=>['.html','.htm'],'text/css'=>['.css'],'text/javascript'=>['.js'],'application/javascript'=>['.js'],'image/png'=>['.png'],'application/json'=>['.json'],'font/woff2'=>['.woff2']];if(isset($types[strtolower($a[0])])&&!array_diff(array_slice($a,1),$types[strtolower($a[0])]))continue;}
+  if($name==='header'){
+   if(in_array(strtolower($a[0]??''),['always','onsuccess'],true))array_shift($a);
+   if(count($a)===3&&strtolower($a[0])==='set'){$h=strtolower($a[1]);$v=strtolower($a[2]);if(($h==='x-content-type-options'&&$v==='nosniff')||($h==='x-frame-options'&&in_array($v,['deny','sameorigin'],true))||($h==='referrer-policy'&&in_array($v,['no-referrer','same-origin','strict-origin','strict-origin-when-cross-origin'],true))||($h==='strict-transport-security'&&preg_match('/^max-age=\d+(?:;\s*includesubdomains)?(?:;\s*preload)?$/D',$v)))continue;}
+   $bad('اثر سرآیند میزبان بر پاسخ، نشست یا حفاظت سامانه نیازمند بررسی است.');
+  }
   $bad();
  }
- if($stack||$ssl)sz_block('.htaccess','بخش تنظیمات میزبان کامل نیست؛ هیچ تغییری اعمال نشد.');
+ if($stack||$conds)sz_block('.htaccess','بخش تنظیمات میزبان یا شرط مسیریابی کامل نیست؛ هیچ تغییری اعمال نشد.');
 }
 function sz_limits(array $c,string $root):array{
+ foreach(['auto_prepend_file','auto_append_file'] as $setting)if(!in_array(strtolower(trim((string)ini_get($setting))),['','none'],true))sz_block('.user.ini / PHP',$setting.': اجرای خودکار فایل PHP در محیط مؤثر این مقصد با نصب مستقل سازگار نیست.');
  $time=(int)ini_get('max_execution_time');if($time!==0&&$time<30)sz_block('.user.ini / PHP','زمان اجرای PHP کمتر از ۳۰ ثانیه است. مقدار max_execution_time را در پنل میزبان برای این مقصد افزایش دهید.','resource_limit');
  $mem=ini_get('memory_limit');if(is_string($mem)&&$mem!=='-1'&&preg_match('/^\s*(\d+)\s*([KMG]?)\s*$/iD',$mem,$m)){ $factor=[''=>1,'K'=>1024,'M'=>1048576,'G'=>1073741824][strtoupper($m[2])];if((float)$m[1]*$factor<67108864)sz_block('.user.ini / PHP','حد حافظه PHP کمتر از ۶۴ مگابایت است. memory_limit را در پنل میزبان افزایش دهید.','resource_limit');}
  $warnings=[];foreach(array_unique([$c['web'],is_dir($root)?$root:dirname($root)]) as $p){$free=function_exists('disk_free_space')?@disk_free_space($p):false;if($free===false)$warnings[]='فضای آزاد دیسک از PHP قابل سنجش نیست؛ حداقل ۳۲ مگابایت فضای آزاد را در پنل میزبان بررسی کنید.';elseif($free<33554432)sz_block('فضای دیسک','حداقل ۳۲ مگابایت فضای آزاد برای استخراج و کنترل نصب لازم است.','resource_limit');}return array_values(array_unique($warnings));
@@ -49,7 +134,7 @@ function sz_owned(string $n,string $p):bool{
 }
 function sz_host_plan(string $root):?array{
  $p=$root.'/.setup-host-plan.json';if(!su_exists($p))return null;
- if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>262144)su_fail('private_conflict');
+ if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>524288)su_fail('private_conflict');
  $plan=json_decode(file_get_contents($p),true,8,JSON_THROW_ON_ERROR);
  if(!is_array($plan)||($plan['format']??null)!=='sokna-host-plan-v1'||($plan['archive']??null)!==SU_ARCHIVE_SHA||!in_array($plan['mode']??null,[0600,0640,0644],true))su_fail('private_conflict');
  foreach(['merged','index','stub'] as $k){$plan[$k]=base64_decode($plan[$k]??'',true);if(!is_string($plan[$k])||$plan[$k]==='')su_fail('private_conflict');}
@@ -77,7 +162,7 @@ function sz_dest(array $c,string $root,?array $st):array{
   if(in_array($n,['.user.ini','php.ini'],true)){sz_ini_safe($n,sz_read_host($p));$host[]=$n;continue;}
   if($n==='.htaccess'){
    $v=sz_read_host($p,131072);if($plan!==null){if(!su_matches($p,$plan['merged'],$plan['mode'])&&!($st['phase']==='deploying'&&$plan['original']!==null&&su_matches($p,$plan['original'],$plan['mode'])))sz_block($n,'تنظیمات بعد از ثبت نسخه پشتیبان تغییر کرده است. ادامه نصب بدون بررسی مجاز نیست.');}
-   else{if(!in_array(fileperms($p)&0777,[0600,0640,0644],true))sz_block($n,'مجوز فایل مسیریابی با انتشار امن سازگار نیست.');sz_ht_safe($v);}
+   else{if(!in_array(fileperms($p)&0777,[0600,0640,0644],true))sz_block($n,'مجوز فایل مسیریابی با انتشار امن سازگار نیست.');sz_ht_safe($v,$c['prefix']);}
    $host[]=$n;continue;
   }
   if($st!==null&&isset(SZ_WEB_FILES[$n])){if(!$f->isFile()||realpath($p)!==$p||(fileperms($p)&0777)!==0644||filesize($p)!==SZ_WEB_FILES[$n]['bytes']||!hash_equals(SZ_WEB_FILES[$n]['sha256'],hash_file('sha256',$p)))sz_block($n,'فایل مرحله قبلی با بسته امضاشده تطبیق ندارد.','file_conflict');continue;}
@@ -89,7 +174,7 @@ function sz_dest(array $c,string $root,?array $st):array{
 }
 function sz_plan_data(array $c,string $root,array $data):array{
  $p=$c['web'].'/.htaccess';$plan=sz_host_plan($root);
- if($plan===null){$original=su_exists($p)?sz_read_host($p):null;if($original!==null)sz_ht_safe($original);$mode=$original===null?0644:fileperms($p)&0777;if(!in_array($mode,[0600,0640,0644],true))sz_block('.htaccess','مجوز فعلی با انتشار امن سازگار نیست.');
+ if($plan===null){$original=su_exists($p)?sz_read_host($p,131072):null;if($original!==null)sz_ht_safe($original,$c['prefix']);$mode=$original===null?0644:fileperms($p)&0777;if(!in_array($mode,[0600,0640,0644],true))sz_block('.htaccess','مجوز فعلی با انتشار امن سازگار نیست.');
   $stub=sz_read_host($c['web'].'/index.php');if(!hash_equals(SZ_ARCHIVE_FILES['index.php']['sha256'],hash('sha256',$stub)))sz_block('index.php','ورودی اولیه با بسته معتبر تطبیق ندارد.','file_conflict');
   $plan=['format'=>'sokna-host-plan-v1','archive'=>SU_ARCHIVE_SHA,'mode'=>$mode,'original'=>$original===null?null:base64_encode($original),'merged'=>base64_encode(sz_merged_ht($original,$data['web/.htaccess'])),'index'=>base64_encode($data['web/index.php']),'stub'=>base64_encode($stub)];
   su_write($root.'/.setup-host-plan.json',json_encode($plan,JSON_THROW_ON_ERROR),0600,false);$plan=sz_host_plan($root);
@@ -137,7 +222,7 @@ function sz_complete(array $c,string $root):array{
   if(sz_legacy(SZ_ROOT.'/sokna-install.php'))@unlink(SZ_ROOT.'/sokna-install.php');
   // Publish first. Keep a verified cleanup entry until nonessential owned files are removed.
   $essential=['setup.php','setup-engine.php','setup-package/manifest.json','setup-package/manifest.sig'];$pending=[];
-  foreach(array_keys(SZ_ARCHIVE_FILES) as $n){if($n==='index.php'||in_array($n,$essential,true))continue;$p=SZ_ROOT.'/'.$n;if(sz_owned($n,$p))@unlink($p);if(su_exists($p))$pending[]=$n;}
+  foreach(array_keys(SZ_ARCHIVE_FILES) as $n){if($n==='guide.php'){if(!sz_owned($n,SZ_ROOT.'/'.$n))$pending[]=$n;continue;}if($n==='index.php'||in_array($n,$essential,true))continue;$p=SZ_ROOT.'/'.$n;if(sz_owned($n,$p))@unlink($p);if(su_exists($p))$pending[]=$n;}
   foreach(['setup-assets','setup-check'] as $n){$p=SZ_ROOT.'/'.$n;if(is_dir($p)&&!is_link($p))@rmdir($p);if(su_exists($p))$pending[]=$n;}
   foreach(['SOKNA-EVENTS-CLEAN-INSTALL.zip','sokna-install.php'] as $n)if(su_exists(SZ_ROOT.'/'.$n))$pending[]=$n;
   if(!$pending){foreach($essential as $n){$p=SZ_ROOT.'/'.$n;if(sz_owned($n,$p))@unlink($p);if(su_exists($p))$pending[]=$n;}if(is_dir(SZ_ROOT.'/setup-package')&&!is_link(SZ_ROOT.'/setup-package'))@rmdir(SZ_ROOT.'/setup-package');if(su_exists(SZ_ROOT.'/setup-package'))$pending[]='setup-package';}
