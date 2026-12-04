@@ -60,11 +60,11 @@ trait EventCatalog {
   foreach($rows as &$r){$r['price_irr']=(string)$r['price_irr'];$r['enabled']=(int)$r['enabled']===1;$r['quota']=$r['quota']===null?null:(int)$r['quota'];}unset($r);return $rows;
  }
  public function tariffList(string $actor,string $epoch,string $event):array{
-  return $this->atomic(function()use($actor,$epoch,$event){$ev=$this->lockScope($actor,$epoch,$event,'events.manage');return ['id'=>$event,'version'=>(int)$ev['version'],'editable'=>$this->editableTariffs($ev),'tariffs'=>$this->tariffRows($event)];});
+  return $this->atomic(function()use($actor,$epoch,$event){$ev=$this->lockScope($actor,$epoch,$event,'events.manage');return ['id'=>$event,'version'=>(int)$ev['version'],'editable'=>$this->editableTariffs($ev),'tariffs'=>$this->tariffRows($event)]+($this->seatSalesEnabled()?['quota_editable'=>true]:[]);});
  }
- public function saveTariff(string $actor,string $epoch,string $event,int $version,?string $type,string $name,string $price,bool $enabled):array{
-  $name=trim($name);$amount=self::price($price);if(!self::privateNote($name,80)||$version<1||$version>=2147483647)throw new RuntimeException('invalid tariff');if($type!==null)self::id($type);
-  return $this->atomic(function()use($actor,$epoch,$event,$version,$type,$name,$amount,$enabled){
+ public function saveTariff(string $actor,string $epoch,string $event,int $version,?string $type,string $name,string $price,bool $enabled,?int $quota=null,bool $editQuota=false):array{
+  $name=trim($name);$amount=self::price($price);if(!self::privateNote($name,80)||$version<1||$version>=2147483647)throw new RuntimeException('invalid tariff');if($type!==null)self::id($type);if($editQuota&&(!$this->seatSalesEnabled()||($quota!==null&&($quota<1||$quota>100000))))throw new RuntimeException('invalid quota');
+  return $this->atomic(function()use($actor,$epoch,$event,$version,$type,$name,$amount,$enabled,$quota,$editQuota){
    $ev=$this->lockScope($actor,$epoch,$event,'events.manage');
    if((int)$ev['version']!==$version||!$this->editableTariffs($ev))throw new RuntimeException('stale or immutable tariff catalog');
    $rows=$this->tariffRows($event);
@@ -73,11 +73,12 @@ trait EventCatalog {
     if(!$enabled||count($rows)>=12)throw new RuntimeException('tariff limit or disabled new tariff');
     $tid=self::uuid();$this->q('INSERT INTO ticket_types(id,event_id,name,price_irr,enabled) VALUES(?,?,?,?,1)',[$tid,$event,$name,$amount]);
    }else{
-    $prior=$this->row('SELECT * FROM ticket_types WHERE id=? AND event_id=?',[$type,$event]);if(!$prior||$prior['quota']!==null)throw new RuntimeException('unknown or quota tariff');
+    $prior=$this->row('SELECT * FROM ticket_types WHERE id=? AND event_id=?',[$type,$event]);if(!$prior||(!$editQuota&&$prior['quota']!==null))throw new RuntimeException('unknown or quota tariff');
     if(!$enabled&&$this->venueSchema()&&$this->row('SELECT event_id FROM event_seating WHERE event_id=?',[$event]))throw new RuntimeException('detach seating before disabling tariff');
     if(!$enabled&&!array_filter($rows,fn($r)=>$r['id']!==$type&&$r['enabled']))throw new RuntimeException('one enabled tariff required');
     $tid=$type;$this->q('UPDATE ticket_types SET name=?,price_irr=?,enabled=? WHERE id=? AND event_id=?',[$name,$amount,$enabled?1:0,$type,$event]);
    }
+   if($editQuota)$this->q('UPDATE ticket_types SET quota=? WHERE id=? AND event_id=?',[$quota,$tid,$event]);
    $this->q('UPDATE events SET version=version+1 WHERE id=?',[$event]);
    $this->audit($ev,$actor,$type===null?'event.tariff.created':'event.tariff.edited','event',$event,self::uuid(),$this->moment());
    return ['id'=>$event,'version'=>$version+1,'type_id'=>$tid];
@@ -89,7 +90,7 @@ trait EventCatalog {
    if((int)$ev['version']!==$version||$version>=2147483647||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
    if(!$this->row("SELECT event_id FROM event_public_content WHERE event_id=? AND visibility IN('draft','public')",[$event]))throw new RuntimeException('unsupported content');
    $enabled=$this->row('SELECT id FROM ticket_types WHERE event_id=? AND enabled=1 LIMIT 1',[$event]);
-   if(in_array($action,['schedule','open','publish'],true))$this->seatPlanningOnly($event);
+   if(in_array($action,['schedule','open','publish'],true)&&!$this->seatSalesEnabled())$this->seatPlanningOnly($event);
    switch($action){
     case 'schedule':if($ev['status']!=='draft'||$ev['starts_at']<=$now||!$enabled)throw new RuntimeException('cannot schedule');$this->q("UPDATE events SET status='scheduled' WHERE id=?",[$event]);break;
     case 'open':if($ev['status']!=='scheduled'||$ev['starts_at']<=$now||($ev['registration_to']!==null&&$ev['registration_to']<=$now))throw new RuntimeException('cannot open');$this->q("UPDATE events SET registration_status='open' WHERE id=?",[$event]);break;
@@ -111,7 +112,7 @@ trait EventCatalog {
     foreach(['capacity','version','group_min','group_percent','gift_paid','gift_free'] as $k)$r[$k]=(int)$r[$k];foreach(['starts_at','ends_at'] as $k)$r[$k]=self::localDisplay($r[$k]);
     $types=$this->q('SELECT id,price_irr FROM ticket_types WHERE event_id=? ORDER BY id',[$r['id']])->fetchAll(PDO::FETCH_ASSOC);$r['type_count']=count($types);$r['type_id']=$types[0]['id']??null;$r['price_irr']=isset($types[0])?(string)$types[0]['price_irr']:null;
     $codes=$this->q('SELECT id,code,kind,value,max_uses,expires_at,enabled FROM event_discount_codes WHERE event_id=? ORDER BY created_at,id',[$r['id']])->fetchAll(PDO::FETCH_ASSOC);
-    foreach($codes as &$d){$d['used']=(int)$this->q("SELECT COUNT(*) FROM reservations r WHERE r.discount_code_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>UTC_TIMESTAMP(6)) OR (r.status='cancelled' AND EXISTS(SELECT 1 FROM tickets t WHERE t.reservation_id=r.id)))",[$d['id']])->fetchColumn();unset($d['id']);$d['value']=(string)$d['value'];$d['max_uses']=(int)$d['max_uses'];$d['enabled']=(int)$d['enabled']===1;$d['expires_at']=self::localDisplay($d['expires_at']);}unset($d);$r['discount_codes']=$codes;if($this->venueSchema())$r['seating_planned']=$this->row('SELECT event_id FROM event_seating WHERE event_id=?',[$r['id']])!==null;
+    foreach($codes as &$d){$d['used']=(int)$this->q("SELECT COUNT(*) FROM reservations r WHERE r.discount_code_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>UTC_TIMESTAMP(6)) OR (r.status='cancelled' AND EXISTS(SELECT 1 FROM tickets t WHERE t.reservation_id=r.id)))",[$d['id']])->fetchColumn();unset($d['id']);$d['value']=(string)$d['value'];$d['max_uses']=(int)$d['max_uses'];$d['enabled']=(int)$d['enabled']===1;$d['expires_at']=self::localDisplay($d['expires_at']);}unset($d);$r['discount_codes']=$codes;if($this->venueSchema()){$r['seating_planned']=$this->row('SELECT event_id FROM event_seating WHERE event_id=?',[$r['id']])!==null;if($this->seatSalesEnabled())$r['seating_sales_enabled']=true;}
    }unset($r);
    return ['events'=>$rows,'tariff_management'=>true,'venue_management'=>$this->venueSchema()];
   });
@@ -213,14 +214,14 @@ trait VenueCatalog {
  private function venueEventEditable(array $ev):void{if(!$this->editableTariffs($ev))throw new RuntimeException('immutable seating event');}
  private function venueTariffs(string $event):array{$out=[];foreach($this->tariffRows($event) as $t)if($t['enabled'])$out[$t['id']]=$t['price_irr'];return $out;}
  public function venueEvent(string $actor,string $epoch,array $b):array{
-  self::fields($b,['event']);$this->requireVenueSchema();$event=self::id($b['event']);return $this->atomic(function()use($actor,$epoch,$event){$ev=$this->lockScope($actor,$epoch,$event,'events.manage');$r=$this->row('SELECT * FROM event_seating WHERE event_id=?',[$event]);$v=$r?$this->venueRow($r['venue_id'],(int)$r['layout_revision'],$ev['org_id']):null;$rules=$r?json_decode($r['rules_json'],true,32,JSON_THROW_ON_ERROR):[];return ['event'=>$event,'version'=>(int)$ev['version'],'editable'=>$this->editableTariffs($ev),'venue'=>$v,'base'=>$r['base_type_id']??null,'rules'=>$rules,'tariffs'=>$this->tariffRows($event),'sales_enabled'=>false];});
+  self::fields($b,['event']);$this->requireVenueSchema();$event=self::id($b['event']);return $this->atomic(function()use($actor,$epoch,$event){$ev=$this->lockScope($actor,$epoch,$event,'events.manage');$r=$this->row('SELECT * FROM event_seating WHERE event_id=?',[$event]);$v=$r?$this->venueRow($r['venue_id'],(int)$r['layout_revision'],$ev['org_id']):null;$rules=$r?json_decode($r['rules_json'],true,32,JSON_THROW_ON_ERROR):[];return ['event'=>$event,'version'=>(int)$ev['version'],'editable'=>$this->editableTariffs($ev),'venue'=>$v,'base'=>$r['base_type_id']??null,'rules'=>$rules,'tariffs'=>$this->tariffRows($event),'sales_enabled'=>$this->seatSalesEnabled()];});
  }
  public function venueAttach(string $actor,string $epoch,array $b):array{
   self::fields($b,['event','version','venue','revision','base','rules','key']);$this->requireVenueSchema();$event=self::id($b['event']);$venue=self::id($b['venue']);$base=self::id($b['base']);$v=$b['version'];$rev=$b['revision'];$key=$b['key'];if(!is_int($v)||$v<1||$v>=2147483647||!is_int($rev)||$rev<1||!is_array($b['rules'])||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid seating assignment');
   return $this->atomic(function()use($actor,$epoch,$event,$venue,$base,$v,$rev,$key,$b){$ev=$this->lockScope($actor,$epoch,$event,'events.manage');$now=$this->moment();$old=$this->idem('event-seating',$actor,$key,[$event,$v,$venue,$rev,$base,$b['rules']],$now);if($old!==null)return $old;
    if((int)$ev['version']!==$v)throw new RuntimeException('stale event');$this->venueEventEditable($ev);$layout=$this->venueRow($venue,$rev,$ev['org_id']);$info=VenueLayout::inspect($layout['layout']);$rules=VenueLayout::prices($info,$base,$b['rules'],$this->venueTariffs($event))['rules'];
    $this->q('DELETE FROM event_seating WHERE event_id=?',[$event]);$this->q('INSERT INTO event_seating(event_id,venue_id,layout_revision,org_id,base_type_id,rules_json) VALUES(?,?,?,?,?,?)',[$event,$venue,$rev,$ev['org_id'],$base,json_encode($rules,JSON_THROW_ON_ERROR)]);
-   $this->q('UPDATE events SET capacity=?,version=version+1 WHERE id=?',[$info['capacity'],$event]);$this->audit($ev,$actor,'event.seating.planned','event',$event,$key,$now,['venue'=>$venue,'revision'=>$rev,'capacity'=>$info['capacity']]);return $this->finish('event-seating',$actor,$key,['id'=>$event,'version'=>$v+1,'capacity'=>$info['capacity'],'sales_enabled'=>false]);
+   $this->q('UPDATE events SET capacity=?,version=version+1 WHERE id=?',[$info['capacity'],$event]);$this->audit($ev,$actor,'event.seating.planned','event',$event,$key,$now,['venue'=>$venue,'revision'=>$rev,'capacity'=>$info['capacity']]);return $this->finish('event-seating',$actor,$key,['id'=>$event,'version'=>$v+1,'capacity'=>$info['capacity'],'sales_enabled'=>$this->seatSalesEnabled()]);
   });
  }
  public function venueDetach(string $actor,string $epoch,array $b):array{

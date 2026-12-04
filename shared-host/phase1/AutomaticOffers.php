@@ -37,4 +37,17 @@ final class AutomaticOffers {
   }else throw new RuntimeException('invalid offer allocation');
   if(array_sum($out)!==(int)$offer['discount_irr'])throw new RuntimeException('offer allocation mismatch');return $out;
  }
+ /** Divide a*b by d exactly without multiplying two potentially 17-digit values.
+  * Bounds: 0<=a,b<=d<=10^17. Each decimal step stays below 10^18. */
+ private static function proportional(int $a,int $b,int $d):int{
+  if($d<1||$d>100000000000000000||$a<0||$b<0||$a>$d||$b>$d)throw new RuntimeException('invalid discount allocation');
+  $q=0;$r=0;foreach(str_split((string)$b) as $digit){$r=$r*10+$a*(int)$digit;$q=$q*10+intdiv($r,$d);$r%=$d;}return $q;
+ }
+ public static function allocateDiscount(array $lines,?array $offer,int $delta):array{
+  if($offer!==null&&in_array($offer['kind'],['gift','group'],true))return self::lineDiscounts($lines,$offer);
+  $out=array_fill_keys(array_keys($lines),0);$total=0;foreach($lines as $l)$total+=$l['quantity']*$l['price'];
+  if($delta<0||$delta>$total)throw new RuntimeException('invalid discount allocation');if($delta===0)return $out;
+  ksort($lines,SORT_STRING);$prefix=0;$prior=0;foreach($lines as $id=>$l){$prefix+=$l['quantity']*$l['price'];$next=self::proportional($delta,$prefix,$total);$out[$id]=$next-$prior;$prior=$next;}
+  if(array_sum($out)!==$delta)throw new RuntimeException('discount allocation mismatch');return $out;
+ }
 }

@@ -141,13 +141,13 @@ final class PortableWeb {
    if($r===null)$this->json(404,['error'=>'not_found']);$this->json(200,$r);
   }catch(PDOException $x){$this->json(503,['error'=>'unavailable']);}
   catch(\TypeError|\ValueError){$this->json(400,['error'=>'operation_rejected']);}
-  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable'],true)=>409,default=>400};$this->json($code,['error'=>'operation_rejected']);}
+  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','place unavailable','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable'],true)=>409,default=>400};$this->json($code,['error'=>'operation_rejected']);}
   catch(Throwable){$this->json(503,['error'=>'unavailable']);}
  }
  private function checked(array $b,array $keys,callable $fn):array{self::fields($b,$keys);return $fn();}
  private function emptyCall(array $b,callable $fn):array{return $this->checked($b,[],$fn);}
  private function hold(string $a,string $e,string $path,array $b):array{
-  $keys=['event','type','first','last','phone','source','quantity','key'];
+  $keys=['event',array_key_exists('places',$b)?'places':'type','first','last','phone','source','quantity','key'];
   $extra=match($path){'/api/guest-hold'=>['category','inviter','reason'],'/api/discount-hold'=>['kind','value','reason'],default=>['code']};
   self::fields($b,[...$keys,...$extra]);$base=array_intersect_key($b,array_flip($keys));
   return match($path){'/api/guest-hold'=>$this->core->holdGuest($a,$e,$base,$b['category'],$b['inviter'],$b['reason']),'/api/discount-hold'=>$this->core->holdDiscount($a,$e,$base,$b['kind'],self::money($b['value']),$b['reason']),default=>$this->core->holdCode($a,$e,$base,$b['code'])};
@@ -158,7 +158,7 @@ final class PortableWeb {
   return match($op){
    'metadata'=>$this->checked($b,[...$base,'title','venue','starts_at','ends_at','capacity','slug','summary'],fn()=>$c->saveEvent($a,$e,array_diff_key($b,['action'=>1]))),
    'tariff_list'=>$this->checked($b,$base,fn()=>$c->tariffList($a,$e,$id)),
-   'tariff_save'=>$this->checked($b,[...$base,'type_id','name','price_irr','enabled'],fn()=>$c->saveTariff($a,$e,$id,$v,$b['type_id'],$b['name'],$b['price_irr'],$b['enabled'])),
+   'tariff_save'=>$this->checked($b,[...$base,'type_id','name','price_irr','enabled',...(array_key_exists('quota',$b)?['quota']:[])],fn()=>$c->saveTariff($a,$e,$id,$v,$b['type_id'],$b['name'],$b['price_irr'],$b['enabled'],$b['quota']??null,array_key_exists('quota',$b))),
    'offers'=>$this->checked($b,[...$base,'group_min','group_percent','gift_paid','gift_free'],fn()=>$c->setOffers($a,$e,$id,$v,$b['group_min'],$b['group_percent'],$b['gift_paid'],$b['gift_free'])),
    'code_create'=>$this->checked($b,[...$base,'code','kind','value','max_uses','expires_at'],fn()=>$c->setDiscountCode($a,$e,$id,$v,$b['code'],$b['kind'],self::money($b['value']),$b['max_uses'],$b['expires_at'],false)),
    'code_disable'=>$this->checked($b,[...$base,'code'],fn()=>$c->setDiscountCode($a,$e,$id,$v,$b['code'],null,null,null,null,true)),

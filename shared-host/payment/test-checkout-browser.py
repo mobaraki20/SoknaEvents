@@ -15,6 +15,7 @@ evidence=Path(os.environ["RUNNER_TEMP"])/"buyer-visual"
 assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("SOKNA_DISPOSABLE_DB")=="YES"
 evidence.mkdir(exist_ok=True)
 outputs=[]
+seat_mode=os.environ.get("SOKNA_QA_SEAT_CHECKOUT")=="1"
 def capture(page,name):
  for width in (1440,390):
   page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844})
@@ -86,13 +87,18 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     cs=api(ctx,"customer/session");check("exact package UI authenticates customer through fake provider",cs["authenticated"] and cs["payment_ready"] and cs["sms_ready"])
     expect(page.locator("#customer-quote")).to_be_visible()
     page.locator("#customer-first").fill("مریم");page.locator("#customer-last").fill("آزمایشی")
+    if seat_mode:
+     for place in manager["places"][:2]:page.locator(f'#customer-seat-selection [data-place="{place}"]').click()
+     expect(page.locator("#customer-seat-selection .seat-summary")).to_contain_text("۱۲٬۵۰۰")
+     capture(page,"buyer-map")
     capture(page,"buyer-checkout")
-    page.locator("#customer-quote button").click();expect(page.locator("#customer-consent")).to_be_visible()
+    page.locator("#customer-quote button[type=submit]").click();expect(page.locator("#customer-consent")).to_be_visible()
     booking_key=page.locator("#customer-key").input_value();assert len(booking_key)==32
     page.locator("#customer-confirm").click();expect(page.locator("#customer-pay")).to_be_visible()
     page.locator("#customer-pay").click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
     check("browser callback is only a hint; stored gateway authority verified",len(external)==1 and (fixture/"payment-verify.json").is_file() and "Authority" not in page.url and booking_key not in external[0])
     found=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"]);res=found["reservation_id"]
+    if seat_mode:check("verified buyer has two allocated seats",len(found["seats"])==2)
     mgr=browser.new_context(ignore_https_errors=True);st=api(mgr,"session");st=api(mgr,"login",{"username":manager["username"],"password":manager["password"]},st["csrf"]);csrf=st["csrf"]
     check("exact package financial report confirms one online credit",found["status"]=="confirmed" and api(mgr,"report/summary",{"event":manager["event"]},csrf)["online_payments"]["receipts_irr"]=="125000")
     f={"event":manager["event"],"reservation":res,"before":None,"before_id":None,"limit":20}
@@ -104,6 +110,11 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     jpg=Path(dl.value.path()).read_bytes();check("paid owner downloads real JPEG",dl.value.suggested_filename=="sokna-ticket.jpg" and jpg[:2]==b"\xff\xd8" and jpg[-2:]==b"\xff\xd9")
     (evidence/"buyer-ticket.jpg").write_bytes(jpg);outputs.append("buyer-ticket.jpg")
     capture(page,"buyer-ticket")
+    if seat_mode:
+     expect(page.locator("#ticket-details")).to_contain_text("سالن اصلی / A / 1")
+     manager_page=mgr.new_page();manager_page.goto(base+"/registration.html");expect(manager_page.locator("#event")).to_be_visible(timeout=15000);manager_page.locator("#event").select_option(manager["event"]);expect(manager_page.locator("#seat-selection")).to_be_visible();capture(manager_page,"staff-map")
+     manager_page.locator(f'#seat-selection [data-place="{manager["places"][2]}"]').click();manager_page.locator("#first").fill("مهمان");manager_page.locator("#last").fill("آزمایش");manager_page.locator("#submit-hold").click();expect(manager_page.locator("#rows")).to_contain_text("مهمان آزمایش",timeout=15000);capture(manager_page,"staff-reservation")
+     manager_page.goto(base+"/reports.html");expect(manager_page.locator("#seat-report")).to_be_visible(timeout=15000);capture(manager_page,"seating-report");manager_page.close()
     other=browser.new_context(ignore_https_errors=True);other.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
     op=other.new_page();op.goto(link);login_customer(op,"09120000001")
     expect(op.locator("#customer-note")).to_contain_text("در دسترس نیست")

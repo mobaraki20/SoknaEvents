@@ -1,0 +1,78 @@
+name: Shared hosting assigned-seat sales candidate
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/seating/**','shared-host/phase1/**','shared-host/product-ui/**','shared-host/installer/**','shared-host/payment/**','shared-host/public-identity/**','shared-host/sms/**','.github/workflows/shared-host-seat-sales.yml']
+permissions:
+  contents: read
+jobs:
+  synthetic-sales:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [mysql:8.0, mariadb:10.6]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root-only
+          MYSQL_DATABASE: sokna_venue_qa
+          MYSQL_USER: events_qa
+          MYSQL_PASSWORD: disposable-ci-only
+        ports: [3306/tcp]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s --health-timeout 4s --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-zip php8.3-gd php8.3-mbstring php8.3-curl
+      - name: Actual grouped seat sales, price and payment lifecycle
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_CONTAINER: ${{ job.services.db.id }}
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: |
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_venue_restore; CREATE DATABASE sokna_venue_migrate; GRANT ALL ON sokna_venue_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_venue_migrate.* TO 'events_qa'@'%';"
+          php8.3 shared-host/seating/test-sales.php
+      - name: Exact synthetic candidate checkout browser
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_QA_SEAT_CHECKOUT: '1'
+          SOKNA_FACTORY_SCHEMA: allocation-v5
+          DB_CONTAINER: ${{ job.services.db.id }}
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: |
+          set -euo pipefail
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_checkout_browser; GRANT ALL ON sokna_checkout_browser.* TO 'events_qa'@'%';"
+          export SOKNA_UPDATE_PUBLIC_KEY="$(php8.3 -r 'echo base64_encode(sodium_crypto_sign_publickey(sodium_crypto_sign_seed_keypair(hash("sha256","sokna-events-disposable-ci-v1:signer:".$argv[1],true))));' "$GITHUB_SHA")"
+          export SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA"
+          python shared-host/installer/build.py "$RUNNER_TEMP/seat-package"
+          archive="$RUNNER_TEMP/seat-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
+          sha256sum "$archive" > "$RUNNER_TEMP/seat-package.sha"
+          python -m pip install --user playwright
+          python -m playwright install chromium --with-deps
+          python - <<'PY'
+          import os,zipfile
+          from pathlib import Path
+          t=Path(os.environ["RUNNER_TEMP"]);p=t/"checkout-browser"
+          with zipfile.ZipFile(t/"seat-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip") as archive:archive.extractall(p)
+          private=p/"private";private.chmod(0o700)
+          for x in private.rglob("*"):x.chmod(0o700 if x.is_dir() else 0o600)
+          PY
+          export CHECKOUT_PRIVATE="$RUNNER_TEMP/checkout-browser/private"
+          export CHECKOUT_TOKEN_FILE="$RUNNER_TEMP/seat-package/install-token.txt"
+          python shared-host/payment/test-checkout-browser.py
+          sha256sum -c "$RUNNER_TEMP/seat-package.sha"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: events-seat-sales-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/buyer-visual/
+          if-no-files-found: warn

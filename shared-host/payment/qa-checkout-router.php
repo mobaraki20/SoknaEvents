@@ -19,7 +19,7 @@ try{
  }
  if(!str_starts_with($name,'api/')){http_response_code(404);exit;}
  $_SERVER['SCRIPT_NAME']=$prefix.'/api.php';
- if(!str_starts_with($name,'api/customer/')){require $web.'/api.php';exit;}
+ if(!str_starts_with($name,'api/customer/')){if(getenv('SOKNA_QA_SEAT_CHECKOUT')==='1'){require $web.'/bootstrap.php';sokna_dispatch(null,true);exit;}require $web.'/api.php';exit;}
  require $web.'/bootstrap.php';
  sokna_dispatch(static function($installedRoot,$cfg,$c,$ring)use($root,$fixture,$origin,$prefix){
  if($installedRoot!==$root||$cfg['origin']!==$origin||$cfg['prefix']!==$prefix||$cfg['db']['db_name']!=='sokna_checkout_browser')throw new RuntimeException('fixture only');
@@ -57,5 +57,5 @@ try{
   throw new RuntimeException('unexpected synthetic gateway request');
  };
  return \SoknaEvents\SmsLab\ProviderSettings::assemble($cfg,$c,$ring,$sms,['merchant_id'=>$merchant],$smsTransport,$payTransport);
- });
+ },getenv('SOKNA_QA_SEAT_CHECKOUT')==='1');
 }catch(Throwable){http_response_code(503);header('Content-Type: application/json');echo '{"error":"fixture unavailable"}';}

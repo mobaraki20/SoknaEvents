@@ -22,7 +22,7 @@ final class TransactionCore {
  public const PUBLIC_AUDIT_ACTOR='00000000-0000-4000-8000-ffffffffffff';
  public const PUBLIC_AUDIT_NAME='__sokna_public_audit__';
  use EventCatalog, Appearance, ReadBoundary, VenueCatalog;
- public function __construct(private PDO $db,private bool $paymentCandidate=false) {
+ public function __construct(private PDO $db,private bool $paymentCandidate=false,private bool $seatingSalesCandidate=false) {
   if(PHP_INT_SIZE!==8 || $db->getAttribute(PDO::ATTR_DRIVER_NAME)!=='mysql' || $db->inTransaction())throw new RuntimeException('unsupported connection');
   $db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
   $db->setAttribute(PDO::ATTR_EMULATE_PREPARES,false);
@@ -52,45 +52,77 @@ final class TransactionCore {
   $r=$this->row('SELECT auth_epoch FROM users WHERE id=? AND enabled=1',[$actor]);
   return $r!==null&&(string)$r['auth_epoch']===$epoch;
  }
- public function holdStandard(string $actor,string $epoch,array $b):array {return $this->hold($actor,$epoch,$b,null,null,null);}
+ /** The constructor opt-in is trusted PHP composition only, not a request option.
+  * Ordinary installed dispatch never passes it until the release is qualified. */
+ private function seatSalesEnabled():bool{return $this->seatingSalesCandidate&&$this->paymentCandidate&&$this->venueSchema()&&$this->allocationSchema();}
+ private function allocationSchema():bool{return (int)$this->q("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='seat_allocations' AND ENGINE='InnoDB'")->fetchColumn()===1;}
+ private function staffSeatInput(array &$b):?array{
+  if(!array_key_exists('places',$b))return null;
+  if(!$this->seatSalesEnabled())throw new RuntimeException('seating sales unavailable');
+  if(array_key_exists('type',$b)||!is_array($b['places']))throw new RuntimeException('invalid fields');
+  $selection=VenueLayout::normalizeSelection($b['places']);unset($b['places']);$b['type']=null;
+  if(($b['quantity']??null)!==array_sum($selection))throw new RuntimeException('invalid quantity');
+  return $selection;
+ }
+ public function holdStandard(string $actor,string $epoch,array $b):array {$selection=$this->staffSeatInput($b);return $this->hold($actor,$epoch,$b,null,null,null,null,$selection);}
  /** Internal allocation candidate, not an HTTP endpoint. The table is not in the release factory.
   * Ordinary writers and the event publication gate still reject planned seating. */
  public function holdAssigned(string $actor,string $epoch,array $b):array{
   self::fields($b,['event','first','last','phone','source','places','key']);if(!is_array($b['places']))throw new RuntimeException('invalid seat selection');$selection=VenueLayout::normalizeSelection($b['places']);unset($b['places']);$b['type']=null;$b['quantity']=array_sum($selection);
   return $this->hold($actor,$epoch,$b,null,null,null,null,$selection);
  }
- /** Called only after the existing actor then event locks. Never use a cached map or a client price. */
- private function assignedSelection(array $ev,array $selection,string $moment):array{
-  $event=$ev['id'];$this->requireVenueSchema();$a=$this->row('SELECT * FROM event_seating WHERE event_id=?',[$event]);if(!$a||!$this->paymentCandidate||!(int)$this->q("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='seat_allocations' AND ENGINE='InnoDB'")->fetchColumn())throw new RuntimeException('allocation candidate unavailable');
+ /** Shared read-only inventory projection; writer calls under existing event lock. */
+ private function seatingInventory(array $ev,string $moment):?array{
+  if(!$this->venueSchema()||!$this->allocationSchema())return null;
+  $event=$ev['id'];$a=$this->row('SELECT * FROM event_seating WHERE event_id=?',[$event]);if(!$a)return null;
+  if(!$this->paymentCandidate)throw new RuntimeException('allocation candidate unavailable');
   $v=$this->venueRow($a['venue_id'],(int)$a['layout_revision'],$ev['org_id']);$info=VenueLayout::inspect($v['layout']);if($info['capacity']!==(int)$ev['capacity'])throw new RuntimeException('seating capacity mismatch');
-  // Historical records remain immutable. A pre-existing reservation without complete allocation must fail closed.
   if($this->row('SELECT 1 FROM reservations r WHERE r.event_id=? AND r.quantity<>(SELECT COALESCE(SUM(x.quantity),0) FROM seat_allocations x WHERE x.reservation_id=r.id) LIMIT 1',[$event]))throw new RuntimeException('allocation history incomplete');
   $resolved=VenueLayout::prices($info,$a['base_type_id'],json_decode($a['rules_json'],true,32,JSON_THROW_ON_ERROR),$this->venueTariffs($event))['resolved'];
-  // Never free a place merely because a provider result or refund is ambiguous. Event lock serializes all writers.
-  $rows=$this->q("SELECT x.place_key,SUM(x.quantity) AS occupied FROM seat_allocations x JOIN reservations r ON r.id=x.reservation_id LEFT JOIN payment_intents i ON i.reservation_id=r.id WHERE x.event_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?) OR i.state IN('prepared','dispatching','pending','unknown','review') OR i.review_required=1 OR (r.status='cancelled' AND (r.admitted_count>0 OR (SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE -p.amount_irr END),0) FROM payment_entries p WHERE p.reservation_id=r.id)>0))) GROUP BY x.place_key",[$event,$moment])->fetchAll(PDO::FETCH_ASSOC);
-  $occupied=[];foreach($rows as $r){$k=$r['place_key'];if(!isset($info['places'][$k])||(int)$r['occupied']>$info['places'][$k]['capacity'])throw new RuntimeException('allocation capacity inconsistent');$occupied[$k]=(int)$r['occupied'];}
-  $result=VenueLayout::selection($info,$resolved,$selection,$occupied);
-  foreach($result['lines'] as $tid=>$l){$t=$this->row('SELECT quota FROM ticket_types WHERE id=? AND event_id=? AND enabled=1',[$tid,$event]);if(!$t||$t['quota']!==null)throw new RuntimeException('allocation quota candidate unavailable');}
+  // Single reservation per intent; event mutex serializes all writers. Keep ambiguous
+  // payment and outstanding cancellation balance occupied, even after expiry.
+  $rows=$this->q("SELECT x.place_key,x.ticket_type_id,SUM(x.quantity) AS occupied,SUM(CASE WHEN r.status='confirmed' THEN x.quantity ELSE 0 END) AS sold FROM seat_allocations x JOIN reservations r ON r.id=x.reservation_id LEFT JOIN payment_intents i ON i.reservation_id=r.id WHERE x.event_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?) OR i.state IN('prepared','dispatching','pending','unknown','review') OR i.review_required=1 OR (r.status='cancelled' AND (r.admitted_count>0 OR (SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE -p.amount_irr END),0) FROM payment_entries p WHERE p.reservation_id=r.id)>0))) GROUP BY x.place_key,x.ticket_type_id",[$event,$moment])->fetchAll(PDO::FETCH_ASSOC);
+  $occupied=[];$sold=[];$used=[];foreach($rows as $r){$k=$r['place_key'];$t=$r['ticket_type_id'];$occupied[$k]=($occupied[$k]??0)+(int)$r['occupied'];$sold[$k]=($sold[$k]??0)+(int)$r['sold'];$used[$t]=($used[$t]??0)+(int)$r['occupied'];if(!isset($info['places'][$k])||$occupied[$k]>$info['places'][$k]['capacity'])throw new RuntimeException('allocation capacity inconsistent');}
+  $quotas=[];foreach($this->tariffRows($event) as $t)if($t['enabled'])$quotas[$t['id']]=$t['quota'];
+  return compact('v','info','resolved','occupied','sold','used','quotas');
+ }
+ private function assignedSelection(array $ev,array $selection,string $moment):array{
+  $data=$this->seatingInventory($ev,$moment);if(!$data)throw new RuntimeException('allocation candidate unavailable');
+  $result=VenueLayout::selection($data['info'],$data['resolved'],$selection,$data['occupied']);
+  foreach($result['lines'] as $tid=>$l){if(!array_key_exists($tid,$data['quotas']))throw new RuntimeException('invalid ticket type');$quota=$data['quotas'][$tid];if($quota!==null&&($data['used'][$tid]??0)+$l['quantity']>$quota)throw new RuntimeException('capacity insufficient');}
   return $result;
+ }
+ // Public geometry contains only layout and aggregate occupancy, never reservation/person identifiers.
+ private function seatingView(array $ev,string $moment):?array{
+  if(!$this->seatSalesEnabled())return null;$d=$this->seatingInventory($ev,$moment);if(!$d)return null;
+  $places=[];foreach($d['info']['places'] as $k=>$p){$t=$d['resolved'][$k]['type'];$quota=$d['quotas'][$t];$remaining=max(0,$p['capacity']-($d['occupied'][$k]??0));if($quota!==null)$remaining=min($remaining,max(0,$quota-($d['used'][$t]??0)));$places[$k]=$p+['price_irr'=>$d['resolved'][$k]['price_irr'],'type'=>$t,'remaining'=>$remaining,'quota_remaining'=>$quota===null?null:max(0,$quota-($d['used'][$t]??0)),'occupied'=>$d['occupied'][$k]??0,'sold'=>$d['sold'][$k]??0];}
+  return ['name'=>$d['v']['name'],'revision'=>$d['v']['revision'],'layout'=>$d['v']['layout'],'places'=>$places];
+ }
+ private function allocationLabels(string $event,string $res):array{
+  if(!$this->allocationSchema())return [];
+  $rows=$this->q('SELECT label_snapshot AS label,quantity FROM seat_allocations WHERE event_id=? AND reservation_id=? ORDER BY place_key',[$event,$res])->fetchAll(PDO::FETCH_ASSOC);foreach($rows as &$row)$row['quantity']=(int)$row['quantity'];unset($row);return $rows;
  }
  public function holdDiscount(string $actor,string $epoch,array $b,string $kind,int $value,string $reason):array {
   $reason=trim($reason);
   if(!is_string($b['key']??null)||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!in_array($kind,['percent','fixed'],true)||$value<1||$value>100000000000000000||($kind==='percent'&&$value>99)||$reason===''||!preg_match('//u',$reason)||preg_match('/\p{Cc}/u',$reason)||!self::privateNote($reason,250))throw new RuntimeException('invalid discount');
-  return $this->hold($actor,$epoch,$b,[$kind,$value,$reason],null,null);
+  $selection=$this->staffSeatInput($b);return $this->hold($actor,$epoch,$b,[$kind,$value,$reason],null,null,null,$selection);
  }
  public function holdGuest(string $actor,string $epoch,array $b,string $category,?string $inviter,string $reason):array{
   $reason=trim($reason);$inviter=$inviter===null?null:trim($inviter);
   if(!is_string($b['key']??null)||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!in_array($category,['free','invited'],true)||!self::privateNote($reason,250)||($category==='invited'&&($inviter===null||!self::privateNote($inviter,120)))||($category==='free'&&$inviter!==null))throw new RuntimeException('invalid complimentary request');
-  return $this->hold($actor,$epoch,$b,null,[$category,$inviter,$reason],null);
+  $selection=$this->staffSeatInput($b);return $this->hold($actor,$epoch,$b,null,[$category,$inviter,$reason],null,null,$selection);
  }
  private static function privateNote(string $value,int $max):bool{return $value!==''&&preg_match('//u',$value)===1&&!preg_match('/\p{Cc}/u',$value)&&preg_match('/\A.{1,'. $max .'}\z/us',$value)===1;}
  public function holdCode(string $actor,string $epoch,array $b,string $code):array{
   if(!is_string($b['key']??null)||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code))throw new RuntimeException('invalid code request');
-  return $this->hold($actor,$epoch,$b,null,null,$code);
+  $selection=$this->staffSeatInput($b);return $this->hold($actor,$epoch,$b,null,null,$code,null,$selection);
  }
  private function holdPrice(array $ev,array $tt,string $event,int $qty,string $moment,?array $manual,?array $guest,?string $code):array{
-   $price=(int)$tt['price_irr'];$gross=$price*$qty;
-   $offer=$manual===null&&$guest===null?AutomaticOffers::calculate($qty,$price,(int)$ev['group_min'],(int)$ev['group_percent'],(int)$ev['gift_paid'],(int)$ev['gift_free']):null;
+   return $this->priceLines($ev,$event,['single'=>['quantity'=>$qty,'price'=>(int)$tt['price_irr']]],$moment,$manual,$guest,$code);
+ }
+ private function priceLines(array $ev,string $event,array $lines,string $moment,?array $manual,?array $guest,?string $code):array{
+   $gross=0;foreach($lines as $l)$gross+=$l['price']*$l['quantity'];$price=count($lines)===1?reset($lines)['price']:null;
+   $offer=$manual===null&&$guest===null?AutomaticOffers::calculateLines($lines,(int)$ev['group_min'],(int)$ev['group_percent'],(int)$ev['gift_paid'],(int)$ev['gift_free']):null;
    $delta=$offer===null?0:(int)$offer['discount_irr'];
    if($offer!==null){if($delta<=0||$delta>=$gross)throw new RuntimeException('invalid offer amount');$offer['event_version']=(int)$ev['version'];}
    $manualAudit=null;
@@ -100,7 +132,8 @@ final class TransactionCore {
    if($code!==null){
     $coupon=$this->row("SELECT * FROM event_discount_codes WHERE event_id=? AND code=? AND enabled=1 AND expires_at>?",[$event,$code,$moment]);
     if(!$coupon)throw new RuntimeException('code unavailable');
-    $used=(int)$this->q("SELECT COUNT(*) FROM reservations r WHERE r.discount_code_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?) OR (r.status='cancelled' AND EXISTS(SELECT 1 FROM tickets t WHERE t.reservation_id=r.id)))",[$coupon['id'],$moment])->fetchColumn();
+    $pending=$this->paymentCandidate&&$this->seatSalesEnabled()&&$this->row('SELECT event_id FROM event_seating WHERE event_id=?',[$event])?" OR EXISTS(SELECT 1 FROM payment_intents pi WHERE pi.reservation_id=r.id AND (pi.state IN('prepared','dispatching','pending','unknown','review') OR pi.review_required=1))":"";
+    $used=(int)$this->q("SELECT COUNT(*) FROM reservations r WHERE r.discount_code_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?) OR (r.status='cancelled' AND EXISTS(SELECT 1 FROM tickets t WHERE t.reservation_id=r.id))".$pending.")",[$coupon['id'],$moment])->fetchColumn();
     if($used>=(int)$coupon['max_uses'])throw new RuntimeException('code unavailable');
     $value=(int)$coupon['value'];$discount=$coupon['kind']==='fixed'?$value:intdiv($gross,100)*$value+intdiv(($gross%100)*$value,100);
     if($discount<=0||$discount>=$gross)throw new RuntimeException('invalid code amount');
@@ -112,15 +145,20 @@ final class TransactionCore {
  /** Quote is read-only and does not promise inventory. All conditions and price
   * are checked again under the existing event lock when creating the hold. */
  public function quotePublic(array $b):array{
-  self::fields($b,['event','type','quantity','code']);$event=self::id($b['event']);$type=self::id($b['type']);$qty=$b['quantity'];$code=$b['code'];
+  $selection=$this->staffSeatInput($b);self::fields($b,['event','type','quantity','code']);$event=self::id($b['event']);$type=$selection===null?self::id($b['type']):null;$qty=$b['quantity'];$code=$b['code'];
   if(!is_int($qty)||$qty<1||$qty>10||($code!==null&&(!is_string($code)||!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code))))throw new RuntimeException('invalid fields');
   if($this->db->inTransaction())throw new RuntimeException('nested transaction');
   $this->db->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-  return $this->atomic(function()use($event,$type,$qty,$code){
+  return $this->atomic(function()use($event,$type,$qty,$code,$selection){
    $moment=$this->moment();$ev=$this->row("SELECT e.* FROM events e JOIN event_public_content c ON c.event_id=e.id WHERE e.id=? AND c.visibility='public' AND c.publish_at<=? AND e.ends_at>?",[$event,$moment,$moment]);
    if(!$ev)throw new RuntimeException('public event unavailable');
-   $this->seatPlanningOnly($event);
+   if($selection===null)$this->seatPlanningOnly($event);
    if(!in_array($ev['status'],['scheduled','active'],true)||$ev['registration_status']!=='open'||($ev['registration_from']!==null&&$ev['registration_from']>$moment)||($ev['registration_to']!==null&&$ev['registration_to']<=$moment))throw new RuntimeException('registration closed');
+   if($selection!==null){
+    $assigned=$this->assignedSelection($ev,$selection,$moment);$p=$this->priceLines($ev,$event,$assigned['lines'],$moment,null,null,$code);$discounts=AutomaticOffers::allocateDiscount($assigned['lines'],$p['offer'],$p['delta']);
+    $lines=[];foreach($assigned['lines'] as $id=>$l)$lines[]=['type'=>$id,'quantity'=>$l['quantity'],'unit_price_irr'=>(string)$l['price'],'discount_irr'=>(string)$discounts[$id]];
+    return ['event_version'=>(int)$ev['version'],'quantity'=>$qty,'unit_price_irr'=>null,'gross_irr'=>(string)$p['gross'],'discount_irr'=>(string)$p['delta'],'amount_irr'=>(string)($p['gross']-$p['delta']),'discount_kind'=>$p['offer']['kind']??null,'code_applied'=>$p['codeApplied'],'gift_count'=>$p['offer']['gift_count']??null,'lines'=>$lines,'places'=>$assigned['places']];
+   }
    $tt=$this->row('SELECT price_irr,quota FROM ticket_types WHERE id=? AND event_id=? AND enabled=1',[$type,$event]);if(!$tt)throw new RuntimeException('invalid ticket type');
    $occupied=(int)$this->q("SELECT COALESCE(SUM(quantity),0) FROM reservations WHERE event_id=? AND (status='confirmed' OR (status='held' AND expires_at>?))",[$event,$moment])->fetchColumn();
    $typeOccupied=(int)$this->q("SELECT COALESCE(SUM(i.quantity),0) FROM reservation_items i JOIN reservations r ON r.id=i.reservation_id WHERE i.ticket_type_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?))",[$type,$moment])->fetchColumn();
@@ -132,13 +170,13 @@ final class TransactionCore {
  /** Trusted server adapter only. No public route is enabled by this method.
   * The disabled, roleless audit actor must be provisioned separately before activation. */
  public function holdPublic(string $verifiedPhone,array $b):array{
-  self::fields($b,['event','type','first','last','quantity','key','event_version','expected_amount_irr','code']);
+  $selection=$this->staffSeatInput($b);self::fields($b,['event','type','first','last','quantity','key','event_version','expected_amount_irr','code']);
   if(!preg_match('/^\+989[0-9]{9}$/D',$verifiedPhone)||!is_int($b['quantity'])||$b['quantity']<1||$b['quantity']>10||!is_int($b['event_version'])||$b['event_version']<1||!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!is_string($b['expected_amount_irr'])||!preg_match('/^(0|[1-9][0-9]{0,16}|100000000000000000)$/D',$b['expected_amount_irr']))throw new RuntimeException('invalid fields');
   foreach(['first','last'] as $k)if(!is_string($b[$k])||!self::privateNote($b[$k],256)||strlen($b[$k])>256||trim($b[$k])==='')throw new RuntimeException('invalid name');
   $code=$b['code'];if($code!==null&&(!is_string($code)||!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code)))throw new RuntimeException('invalid code request');
   $quote=[$b['event_version'],$b['expected_amount_irr']];unset($b['event_version'],$b['expected_amount_irr'],$b['code']);
   $b['phone']=$verifiedPhone;$b['source']='web';
-  return $this->hold(self::PUBLIC_AUDIT_ACTOR,'1',$b,null,null,$code,$quote);
+  return $this->hold(self::PUBLIC_AUDIT_ACTOR,'1',$b,null,null,$code,$quote,$selection);
  }
  /** A verified phone alone is not sufficient to retrieve another order.
   * Requires the original high-entropy request key and reservation ID. */
@@ -164,8 +202,8 @@ final class TransactionCore {
    $r=$this->row("SELECT id,event_id,status,expires_at,quantity,phone_snapshot FROM reservations WHERE id=? AND source='web' AND created_by IS NULL",[$reservation]);
    if(!$r||!is_string($r['phone_snapshot'])||!hash_equals($r['phone_snapshot'],$phone))return null;
    $amount=(string)$this->q('SELECT COALESCE(SUM(line_total_irr),0) FROM reservation_items WHERE reservation_id=?',[$reservation])->fetchColumn();
-   $status=$r['status']==='held'&&$r['expires_at']<=$this->moment()?'expired':$r['status'];
-   return ['reservation_id'=>$reservation,'event_id'=>$r['event_id'],'status'=>$status,'quantity'=>(int)$r['quantity'],'amount_irr'=>$amount];
+    $status=$r['status']==='held'&&$r['expires_at']<=$this->moment()?'expired':$r['status'];
+   $seats=$this->allocationLabels($r['event_id'],$reservation);return ['reservation_id'=>$reservation,'event_id'=>$r['event_id'],'status'=>$status,'quantity'=>(int)$r['quantity'],'amount_irr'=>$amount]+($seats?['seats'=>$seats]:[]);
   });
  }
  private function hold(string $actor,string $epoch,array $b,?array $manual,?array $guest,?string $code,?array $publicQuote=null,?array $seatSelection=null):array {
@@ -179,7 +217,7 @@ final class TransactionCore {
   $common=[$event,$type,$first,$last,$phone,$source,$qty];
   $args=match(true){$manual!==null=>['manual-discount-v1',...$common,...$manual],$guest!==null=>['complimentary-v1',...$common,...$guest],$code!==null=>['discount-code-v1',...$common,$code],default=>$common};
   if($publicQuote!==null)$args=['public-hold-v1',...$args,...$publicQuote];
-  if($seatSelection!==null){if($manual!==null||$guest!==null||$code!==null||$publicQuote!==null)throw new RuntimeException('allocation candidate unavailable');$args=['assigned-hold-v1',...$args,$seatSelection];}
+  if($seatSelection!==null){if(($manual!==null||$guest!==null||$code!==null||$publicQuote!==null)&&!$this->seatSalesEnabled())throw new RuntimeException('allocation candidate unavailable');$args=['assigned-hold-v1',...$args,$seatSelection];}
   $scope=$publicQuote===null?'hold':'public-hold';
   $fingerprint=hash('sha256',json_encode($args,JSON_THROW_ON_ERROR));
   if($this->db->inTransaction())throw new RuntimeException('nested transaction');
@@ -223,7 +261,7 @@ final class TransactionCore {
     $lines=[$type=>['quantity'=>$qty,'price'=>$price]];$discounts=[$type=>$delta];
    }else{
     $assigned=$this->assignedSelection($ev,$seatSelection,$moment);if($assigned['quantity']!==$qty)throw new RuntimeException('allocation quantity mismatch');$lines=$assigned['lines'];$gross=0;foreach($lines as $l)$gross+=$l['price']*$l['quantity'];
-    $offer=AutomaticOffers::calculateLines($lines,(int)$ev['group_min'],(int)$ev['group_percent'],(int)$ev['gift_paid'],(int)$ev['gift_free']);$delta=$offer===null?0:(int)$offer['discount_irr'];if($offer!==null){if($delta<=0||$delta>=$gross)throw new RuntimeException('invalid offer amount');$offer['event_version']=(int)$ev['version'];}$discounts=AutomaticOffers::lineDiscounts($lines,$offer);$price=$gross===0?0:1;$manualAudit=null;$codeId=null;$codeApplied=null;
+    ['gross'=>$gross,'offer'=>$offer,'delta'=>$delta,'manualAudit'=>$manualAudit,'codeId'=>$codeId,'codeApplied'=>$codeApplied]=$this->priceLines($ev,$event,$lines,$moment,$manual,$guest,$code);$discounts=AutomaticOffers::allocateDiscount($lines,$offer,$delta);$price=$gross===0?0:1;
    }
    $amount=$gross-$delta;if($publicQuote!==null&&(string)$amount!==$publicQuote[1])throw new RuntimeException('quote changed');
    $expires=$now->modify($publicQuote===null?'+24 hours':'+15 minutes')->format('Y-m-d H:i:s.u');
@@ -491,6 +529,7 @@ final class TransactionCore {
    $d=json_decode($t['display_snapshot_json'],true,32,JSON_THROW_ON_ERROR);
    $this->audit($ev,$actor,$action,'ticket',$t['id'],self::uuid(),$this->moment());
    $result=['event'=>$event,'reservation'=>$res,'token'=>$token,'display'=>['brand'=>$t['display_name'],'event_title'=>$d['event_title'],'venue'=>$d['venue'],'starts_at'=>$d['starts_at'],'first'=>$d['first_name'],'last'=>$d['last_name'],'quantity'=>$d['quantity']]];
+   $seats=$this->allocationLabels($event,$res);if($seats)$result['display']['seats']=$seats;
    if($mediaRoot!==null)$result['visual']=(new VisualSnapshot(self::mediaRoot($mediaRoot)))->decode($this->visualDescriptor($t));return $result;
  }
  /** Require the original purchase proof as well as a verified mobile. No phone-only enumeration.
@@ -670,7 +709,7 @@ final class TransactionCore {
    $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');$r=$this->findTicket($event,$hash);
    if(!$r||$r['status']!=='confirmed'||$r['ticket_status']!=='active')return ['status'=>'invalid'];
    $a=(int)$r['admitted_count'];$q=(int)$r['quantity'];$state=!self::admissionOpen($ev,$this->moment())?'closed':($a>=$q?'used':($a>0?'partial':'valid'));
-   return ['status'=>$state,'first'=>$r['first_name_snapshot'],'last'=>$r['last_name_snapshot'],'quantity'=>$q,'admitted'=>$a,'remaining'=>$q-$a];
+   $seats=$this->allocationLabels($event,$r['id']);return ['status'=>$state,'first'=>$r['first_name_snapshot'],'last'=>$r['last_name_snapshot'],'quantity'=>$q,'admitted'=>$a,'remaining'=>$q-$a]+($seats?['seats'=>$seats]:[]);
   });
  }
  public function admitQr(string $actor,string $epoch,string $event,string $token,int $qty,string $key):array{
@@ -927,6 +966,23 @@ final class TransactionCore {
     $finance=array_map('strval',$sales+$ledger);
    }
    $result=['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>self::iso($moment),'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance];
+   $map=$this->seatingView($ev,$moment);
+   if($map){
+    $groups=['section'=>[],'row'=>[],'tariff'=>[]];$placeGroups=[];$availableByType=[];$quotaByType=[];$sectionNames=[];$rowNames=[];$types=[];
+    foreach($map['layout']['sections'] as $s){$sectionNames[$s['id']]=$s['level'].' / '.$s['name'];foreach($s['rows'] as $rr)$rowNames[$rr['id']]=$sectionNames[$s['id']].' / '.$rr['label'];}
+    foreach($this->tariffRows($event) as $t)$types[$t['id']]=$t['name'];
+    foreach($map['places'] as $k=>$p){$ids=['section'=>$p['section'],'row'=>$p['row']??$p['section'],'tariff'=>$p['type']];$placeGroups[$k]=$ids;$free=max(0,$p['capacity']-$p['occupied']);$availableByType[$p['type']]=($availableByType[$p['type']]??0)+$free;$quotaByType[$p['type']]=$p['quota_remaining'];
+     foreach($ids as $dim=>$id){$label=match($dim){'section'=>$sectionNames[$id],'row'=>$rowNames[$id]??$sectionNames[$id],'tariff'=>$types[$id]};$groups[$dim][$id]??=['label'=>$label,'capacity'=>0,'occupied'=>0,'confirmed'=>0,'physical_free'=>0,'blocked'=>0]+($finance!==null?['sales_irr'=>'0']:[]);$g=&$groups[$dim][$id];$g['capacity']+=$p['capacity'];$g['occupied']+=$p['occupied'];$g['confirmed']+=$p['sold'];$g['physical_free']+=$free;$g['blocked']+=$p['state']==='available'?0:1;unset($g);}
+    }
+    $result['available']=0;foreach($availableByType as $tid=>$n)$result['available']+=min($n,$quotaByType[$tid]??$n);
+    // Exact booked net, not ledger/refund allocation. Split each historical item by
+    // quantity in stable place order; remainder goes to earliest units. No buyer data leaves this function.
+    if($finance!==null){$items=$this->q("SELECT x.reservation_id,x.ticket_type_id,x.place_key,x.quantity,i.quantity AS item_qty,i.line_total_irr FROM seat_allocations x JOIN reservations r ON r.id=x.reservation_id JOIN reservation_items i ON i.reservation_id=x.reservation_id AND i.ticket_type_id=x.ticket_type_id WHERE x.event_id=? AND r.status='confirmed' AND r.category='paid' ORDER BY x.reservation_id,x.ticket_type_id,x.place_key",[$event]);$last=null;$remain=0;$unit=0;$extra=0;
+     while($x=$items->fetch(PDO::FETCH_ASSOC)){$key=$x['reservation_id'].':'.$x['ticket_type_id'];if($key!==$last){if($remain!==0)throw new RuntimeException('allocation report quantity mismatch');$last=$key;$remain=(int)$x['item_qty'];$total=(int)$x['line_total_irr'];if($remain<1)throw new RuntimeException('allocation report quantity mismatch');$unit=intdiv($total,$remain);$extra=$total%$remain;}$n=(int)$x['quantity'];if($n<1||$n>$remain||!isset($placeGroups[$x['place_key']]))throw new RuntimeException('allocation report mismatch');$d=min($extra,$n);$extra-=$d;$remain-=$n;$line=$unit*$n+$d;foreach($placeGroups[$x['place_key']] as $dim=>$id)$groups[$dim][$id]['sales_irr']=(string)((int)$groups[$dim][$id]['sales_irr']+$line);}
+     if($remain!==0)throw new RuntimeException('allocation report quantity mismatch');
+    }
+    foreach($groups as &$rows)$rows=array_values($rows);unset($rows);$result['seating']=['map'=>$map,'groups'=>$groups];
+   }
    // Finance-only aggregate: do not query online evidence for report-only staff.
    if($this->paymentCandidate&&$finance!==null){
     $online=$this->row("SELECT COUNT(*) total, COUNT(CASE WHEN p.state='prepared' THEN 1 END) prepared, COUNT(CASE WHEN p.state='dispatching' THEN 1 END) dispatching, COUNT(CASE WHEN p.state='pending' THEN 1 END) pending, COUNT(CASE WHEN p.state='unknown' THEN 1 END) unknown, COUNT(CASE WHEN p.state='credited' THEN 1 END) credited, COUNT(CASE WHEN p.state='review' THEN 1 END) review, COUNT(CASE WHEN p.state='failed' THEN 1 END) failed, COUNT(CASE WHEN p.review_required=1 THEN 1 END) review_required FROM payment_intents p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=?",[$event]);

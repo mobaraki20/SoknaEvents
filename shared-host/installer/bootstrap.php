@@ -42,7 +42,7 @@ function sokna_core(string $root):string{
 
 /** Shared installed API dispatcher. Composition can only be supplied by trusted PHP code;
  * the public entrypoint always calls without it. No request parameter or environment switch. */
-function sokna_dispatch(?\Closure $customerComposition=null):void{
+function sokna_dispatch(?\Closure $customerComposition=null,bool $seatingSalesCandidate=false):void{
 try{
  [$origin,$prefix]=sokna_route();$root=sokna_root();
  $requestPath=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);
@@ -69,7 +69,7 @@ try{
  }
  require_once $core.'/PortableWeb.php';
  require_once $core.'/BackupWorker.php';
- [$p,$paymentSchema]=$i::installedConnection($cfg,$core.'/schema.sql');$c=new \SoknaEvents\SharedHost\TransactionCore($p,$paymentSchema);
+ [$p,$paymentSchema]=$i::installedConnection($cfg,$core.'/schema.sql');$c=new \SoknaEvents\SharedHost\TransactionCore($p,$paymentSchema,$seatingSalesCandidate);
  $ring=new \SoknaEvents\TicketKeyring($cfg['keys'],'initial');
  if($paymentSchema&&str_starts_with($requestPath,$prefix.'/api/customer/')&&is_file($core.'/CustomerRuntime.php')){
   require_once $core.'/CustomerRuntime.php';

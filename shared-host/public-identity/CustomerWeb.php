@@ -58,8 +58,8 @@ final class CustomerWeb {
    }
    if($op==='logout'){self::fields($b,[]);$id->logout($_SESSION,$csrf);$this->json(200,$this->sessionView($id));}
    if($op==='quote'){
-    $id->purchasePhone($_SESSION);self::fields($b,['event','type','quantity','code']);
-    foreach(['event','type'] as $k)if(!is_string($b[$k])||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$b[$k]))throw new RuntimeException('invalid identifier');
+    $id->purchasePhone($_SESSION);$assigned=array_key_exists('places',$b);self::fields($b,['event',$assigned?'places':'type','quantity','code']);if($assigned&&!is_array($b['places']))throw new RuntimeException('invalid fields');
+    foreach($assigned?['event']:['event','type'] as $k)if(!is_string($b[$k])||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$b[$k]))throw new RuntimeException('invalid identifier');
     if(!is_int($b['quantity'])||$b['quantity']<1||$b['quantity']>10||($b['code']!==null&&(!is_string($b['code'])||!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$b['code']))))throw new RuntimeException('invalid fields');
     $this->json(200,($this->quote)($b));
    }
@@ -97,7 +97,7 @@ final class CustomerWeb {
    $callback=$op==='ticket'?$this->ticket:$this->status;
    $r=$callback($phone,$b['reservation'],$b['key']);$this->json($r===null?404:200,$r??['error'=>'not_found']);
   }catch(RuntimeException $e){
-   $m=$e->getMessage();$code=match($m){'verified mobile required'=>401,'csrf'=>403,'invalid fields','invalid mobile','invalid amount','invalid identifier','invalid name','invalid code','invalid code request'=>400,'quote changed','active public hold','capacity insufficient','registration closed','public event unavailable','invalid ticket type','idempotency mismatch','logout required','code unavailable','invalid code amount','payment unavailable','payment provider locked','sms unavailable'=>409,default=>503};
+   $m=$e->getMessage();$code=match($m){'verified mobile required'=>401,'csrf'=>403,'invalid fields','invalid mobile','invalid amount','invalid identifier','invalid name','invalid code','invalid code request'=>400,'quote changed','active public hold','capacity insufficient','place unavailable','invalid or blocked place','seating sales unavailable','registration closed','public event unavailable','invalid ticket type','idempotency mismatch','logout required','code unavailable','invalid code amount','payment unavailable','payment provider locked','sms unavailable'=>409,default=>503};
    $this->json($code,['error'=>$code===503?'customer unavailable':$m]);
   }catch(Throwable){$this->json(503,['error'=>'customer unavailable']);}
  }

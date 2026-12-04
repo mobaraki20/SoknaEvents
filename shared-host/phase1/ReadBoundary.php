@@ -20,11 +20,11 @@ trait ReadBoundary {
  }
  public function registrationCatalog(string $actor,string $epoch,string $event):array{
   return $this->atomic(function()use($actor,$epoch,$event){
-   $this->lockScope($actor,$epoch,$event,'reservations.write');
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
    $rows=$this->q('SELECT id,name,price_irr FROM ticket_types WHERE event_id=? AND enabled=1 ORDER BY name,id LIMIT 501',[$event])->fetchAll(PDO::FETCH_ASSOC);
    if(count($rows)>500)throw new RuntimeException('catalog limit');
    $guest=$this->hasPermission($actor,$event,'reservations.complimentary');$discount=$this->hasPermission($actor,$event,'reservations.discount');
-   foreach($rows as &$r){$r['price_irr']=(string)$r['price_irr'];$r['complimentary_allowed']=$guest;$r['discount_allowed']=$discount;}unset($r);return ['types'=>$rows];
+   foreach($rows as &$r){$r['price_irr']=(string)$r['price_irr'];$r['complimentary_allowed']=$guest;$r['discount_allowed']=$discount;}unset($r);$map=$this->seatingView($ev,$this->moment());return ['types'=>$rows]+($map?['seating'=>$map]:[]);
   });
  }
  public function registrationPage(string $actor,string $epoch,string $event,?string $after,int $limit):array{
@@ -33,7 +33,7 @@ trait ReadBoundary {
    $this->lockScope($actor,$epoch,$event,'reservations.write');
    $rows=$this->q("SELECT r.id,r.first_name_snapshot AS first,r.last_name_snapshot AS last,r.status,r.quantity,r.expires_at,r.category,r.inviter_name AS inviter,r.complimentary_reason,r.manual_discount_reason,r.automatic_offer,(SELECT SUM(i.line_total_irr) FROM reservation_items i WHERE i.reservation_id=r.id AND i.event_id=r.event_id) amount_irr,(SELECT SUM(i.discount_irr) FROM reservation_items i WHERE i.reservation_id=r.id AND i.event_id=r.event_id) discount_irr FROM reservations r WHERE r.event_id=?".($after===null?'':' AND r.id>?')." ORDER BY r.id LIMIT ".($limit+1),$after===null?[$event]:[$event,$after])->fetchAll(PDO::FETCH_ASSOC);
    $next=count($rows)>$limit?$rows[$limit-1]['id']:null;$rows=array_slice($rows,0,$limit);
-   foreach($rows as &$r){$r['quantity']=(int)$r['quantity'];$r['expires_at']=self::iso($r['expires_at']);foreach(['amount_irr','discount_irr'] as $k)$r[$k]=$r[$k]===null?null:(string)$r[$k];$r['automatic_offer']=$r['automatic_offer']===null?null:json_decode($r['automatic_offer'],true,16,JSON_THROW_ON_ERROR);}unset($r);
+   foreach($rows as &$r){$r['quantity']=(int)$r['quantity'];$r['expires_at']=self::iso($r['expires_at']);foreach(['amount_irr','discount_irr'] as $k)$r[$k]=$r[$k]===null?null:(string)$r[$k];$r['automatic_offer']=$r['automatic_offer']===null?null:json_decode($r['automatic_offer'],true,16,JSON_THROW_ON_ERROR);$seats=$this->allocationLabels($event,$r['id']);if($seats)$r['seats']=$seats;}unset($r);
    return ['rows'=>$rows,'next'=>$next];
   });
  }
@@ -55,7 +55,8 @@ trait ReadBoundary {
    $rows=$this->q('SELECT id,name,price_irr FROM ticket_types WHERE event_id=? AND enabled=1 ORDER BY name,id LIMIT 101',[$e['id']])->fetchAll(PDO::FETCH_ASSOC);
    if(count($rows)>100)throw new RuntimeException('catalog limit');foreach($rows as &$r)$r['price_irr']=(string)$r['price_irr'];unset($r);
    $now=$this->moment();$state=match(true){!$rows=>'unavailable',$e['registration_status']==='paused'=>'paused',$e['registration_status']!=='open'=>'closed',$e['registration_to']!==null&&$e['registration_to']<=$now=>'closed',$e['registration_from']!==null&&$e['registration_from']>$now=>'not_open',default=>'open'};
-   return ['id'=>$e['id'],'slug'=>$slug,'title'=>$e['title'],'venue'=>$e['venue'],'starts_at'=>self::iso($e['starts_at']),'ends_at'=>self::iso($e['ends_at']),'summary'=>$e['summary'],'group_min'=>(int)$e['group_min'],'group_percent'=>(int)$e['group_percent'],'gift_paid'=>(int)$e['gift_paid'],'gift_free'=>(int)$e['gift_free'],'registration_state'=>$state,'types'=>$rows]+($checkout?['event_version'=>(int)$e['version']]:[]);
+   $map=$this->seatingView($e,$now);if($this->venueSchema()&&$this->row('SELECT event_id FROM event_seating WHERE event_id=?',[$e['id']])&&!$map)$state='unavailable';
+   return ['id'=>$e['id'],'slug'=>$slug,'title'=>$e['title'],'venue'=>$e['venue'],'starts_at'=>self::iso($e['starts_at']),'ends_at'=>self::iso($e['ends_at']),'summary'=>$e['summary'],'group_min'=>(int)$e['group_min'],'group_percent'=>(int)$e['group_percent'],'gift_paid'=>(int)$e['gift_paid'],'gift_free'=>(int)$e['gift_free'],'registration_state'=>$state,'types'=>$rows]+($checkout?['event_version'=>(int)$e['version']]:[])+($map?['seating'=>$map]:[]);
   });
  }
  /** Bound fixed-window rate counters. Server-derived IP only, never proxy headers.
