@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Separate disposable loopback browser fixture, exact package UI and business classes.
+All provider calls are in-process fixtures. Browser external navigation is intercepted."""
+import http.client,http.server,json,os,socket,ssl,subprocess,tempfile,threading,time
+from pathlib import Path
+from playwright.sync_api import sync_playwright,expect
+here=Path(__file__).resolve().parent
+def check(n,v):
+ if not v:raise AssertionError(n)
+ print("PASS",n,flush=True)
+def port():
+ with socket.socket() as s:s.bind(("127.0.0.1",0));return s.getsockname()[1]
+root=Path(os.environ["CHECKOUT_PRIVATE"]).resolve()
+with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
+ fixture=Path(tmp);fixture.chmod(0o700);backend=port()
+ class Proxy(http.server.BaseHTTPRequestHandler):
+  def log_message(self,*a):pass
+  def forward(self):
+   conn=http.client.HTTPConnection("127.0.0.1",backend,timeout=20)
+   headers={k:v for k,v in self.headers.items() if k.lower() not in ("connection","transfer-encoding")}
+   try:
+    conn.request(self.command,self.path,body=self.rfile.read(int(self.headers.get("Content-Length","0"))),headers=headers)
+    r=conn.getresponse();data=r.read();self.send_response(r.status)
+    for k,v in r.getheaders():
+     if k.lower() not in ("connection","transfer-encoding","content-length","date","server"):self.send_header(k,v)
+    self.send_header("Content-Length",str(len(data)));self.end_headers();self.wfile.write(data)
+   finally:conn.close()
+  do_GET=forward;do_POST=forward
+ server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Proxy);origin=f"https://localhost:{server.server_port}";base=origin+"/events"
+ cert=fixture/"cert.pem";key=fixture/"tls.key"
+ subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost","-keyout",str(key),"-out",str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+ tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key);server.socket=tls.wrap_socket(server.socket,server_side=True)
+ env=os.environ|{"SOKNA_QA_ROOT":str(root),"SOKNA_QA_ORIGIN":origin,"SOKNA_QA_FIXTURE":str(fixture)}
+ manager=json.loads(subprocess.check_output(["php8.3",str(here/"qa-checkout-fixture.php"),str(root),os.environ["CHECKOUT_TOKEN_FILE"],origin],env=env))
+ with (fixture/"php.log").open("w+") as log:
+  php=subprocess.Popen(["php8.3","-d","display_errors=0","-S",f"127.0.0.1:{backend}",str(here/"qa-checkout-router.php")],env=env,stdout=log,stderr=log)
+  thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+  try:
+   for _ in range(100):
+    try:
+     with socket.create_connection(("127.0.0.1",backend),timeout=.1):break
+    except OSError:time.sleep(.02)
+   with sync_playwright() as p:
+    browser=p.chromium.launch(headless=True)
+    ctx=browser.new_context(ignore_https_errors=True,accept_downloads=True)
+    external=[]
+    def route(r):
+     u=r.request.url
+     if u.startswith(base+"/"):r.continue_()
+     elif u=="https://www.zarinpal.com/pg/StartPay/A"+"7"*35:
+      external.append(u);r.fulfill(status=302,headers={"Location":base+"/events-public.html?Authority=untrusted&Status=OK"},body="")
+     else:r.abort()
+    ctx.route("**/*",route)
+    page=ctx.new_page()
+    def login_customer(page,mobile):
+     expect(page.locator("#customer-login")).to_be_visible(timeout=15000)
+     page.locator("#customer-mobile").fill(mobile);page.locator("#customer-login button").click()
+     expect(page.locator("#customer-verify")).to_be_visible(timeout=15000)
+     otp=json.loads((fixture/"otp.json").read_text());assert otp["mobile"]==mobile
+     page.locator("#customer-code").fill(otp["code"]);page.locator("#customer-verify button").click()
+     expect(page.locator("#customer-private")).to_be_visible(timeout=15000)
+    def api(context,path,b=None,csrf=None):
+     r=context.request.get(base+"/api/"+path) if b is None else context.request.post(base+"/api/"+path,data=b,headers={"Origin":origin,"X-CSRF-Token":csrf or "","Content-Type":"application/json"})
+     assert r.ok,(path,r.status,r.text()[:150]);return r.json()
+    page.goto(base+"/events-public.html#qa-checkout-browser");login_customer(page,"09120000000")
+    cs=api(ctx,"customer/session");check("exact package UI authenticates customer through fake provider",cs["authenticated"] and cs["payment_ready"] and cs["sms_ready"])
+    expect(page.locator("#customer-quote")).to_be_visible()
+    page.locator("#customer-first").fill("QA");page.locator("#customer-last").fill("Customer")
+    page.locator("#customer-quote button").click();expect(page.locator("#customer-consent")).to_be_visible()
+    booking_key=page.locator("#customer-key").input_value();assert len(booking_key)==32
+    page.locator("#customer-confirm").click();expect(page.locator("#customer-pay")).to_be_visible()
+    page.locator("#customer-pay").click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
+    check("browser callback is only a hint; stored gateway authority verified",len(external)==1 and (fixture/"payment-verify.json").is_file() and "Authority" not in page.url and booking_key not in external[0])
+    found=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"]);res=found["reservation_id"]
+    mgr=browser.new_context(ignore_https_errors=True);st=api(mgr,"session");st=api(mgr,"login",{"username":manager["username"],"password":manager["password"]},st["csrf"]);csrf=st["csrf"]
+    check("exact package financial report confirms one online credit",found["status"]=="confirmed" and api(mgr,"report/summary",{"event":manager["event"]},csrf)["online_payments"]["receipts_irr"]=="125000")
+    f={"event":manager["event"],"reservation":res,"before":None,"before_id":None,"limit":20}
+    report=api(mgr,"sms/report",f,csrf);link=json.loads((fixture/"send.json").read_text())["link"]
+    check("automatic one-attempt ticket link; accepted is not delivered",report["counts"]["attempts"]==1 and report["counts"]["accepted"]==1 and report["counts"]["delivered"]==0 and link.endswith("#ticket="+booking_key))
+    page.locator("#customer-ticket").click();expect(page.locator("#ticket-card")).to_be_visible()
+    expect(page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
+    with page.expect_download() as dl:page.locator("#ticket-full").click()
+    jpg=Path(dl.value.path()).read_bytes();check("paid owner downloads real JPEG",dl.value.suggested_filename=="sokna-ticket.jpg" and jpg[:2]==b"\xff\xd8" and jpg[-2:]==b"\xff\xd9")
+    other=browser.new_context(ignore_https_errors=True);other.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
+    op=other.new_page();op.goto(link);login_customer(op,"09120000001")
+    expect(op.locator("#customer-note")).to_contain_text("در دسترس نیست")
+    check("other verified phone cannot open ticket link",op.locator("#customer-result").is_hidden() and "#ticket=" not in op.url)
+    other.close()
+    page.goto(link);expect(page.locator("#customer-ticket")).to_be_visible(timeout=15000)
+    check("owner link restores booking without storing recovery key",page.locator("#customer-lookup-key").input_value()==booking_key and "#ticket=" not in page.url and not page.evaluate("(k)=>JSON.stringify({l:{...localStorage},s:{...sessionStorage}}).includes(k)",booking_key))
+    time.sleep(31)
+    page.locator("#customer-sms-refresh").click();expect(page.locator("#customer-sms-note")).to_contain_text("تحویل پیامک تأیید شده است")
+    check("browser status refresh reconciles synthetic delivery",api(mgr,"sms/report",f,csrf)["counts"]["delivered"]==1 and (fixture/"status.json").is_file())
+    page.locator("#customer-logout").click();expect(page.locator("#customer-login")).to_be_visible()
+    check("logout drops payment pointer and ticket proof",not api(ctx,"customer/session")["payment_return"] and page.locator("#customer-lookup-key").input_value()=="")
+    browser.close()
+  finally:
+   server.shutdown();server.server_close();php.terminate();php.wait(timeout=5);thread.join(timeout=5)

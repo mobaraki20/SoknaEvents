@@ -114,3 +114,26 @@ jobs:
           PY
           php8.3 -d memory_limit=128M shared-host/payment/test-payment-package.php "$RUNNER_TEMP/delivery-install/private" "$RUNNER_TEMP/delivery-restore/private" "$RUNNER_TEMP/delivery-package/install-token.txt"
           sha256sum -c "$RUNNER_TEMP/delivery-package.sha"
+
+      - name: Exact package checkout browser with local synthetic providers
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_CONTAINER: ${{ job.services.db.id }}
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: |
+          set -euo pipefail
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_checkout_browser; GRANT ALL ON sokna_checkout_browser.* TO 'events_qa'@'%';"
+          python -m pip install --user playwright
+          python -m playwright install chromium --with-deps
+          python - <<'PY'
+          import os,zipfile
+          from pathlib import Path
+          t=Path(os.environ["RUNNER_TEMP"]);p=t/"checkout-browser"
+          with zipfile.ZipFile(t/"delivery-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip") as archive:archive.extractall(p)
+          private=p/"private";private.chmod(0o700)
+          for x in private.rglob("*"):x.chmod(0o700 if x.is_dir() else 0o600)
+          PY
+          export CHECKOUT_PRIVATE="$RUNNER_TEMP/checkout-browser/private"
+          export CHECKOUT_TOKEN_FILE="$RUNNER_TEMP/delivery-package/install-token.txt"
+          python shared-host/payment/test-checkout-browser.py
+          sha256sum -c "$RUNNER_TEMP/delivery-package.sha"
