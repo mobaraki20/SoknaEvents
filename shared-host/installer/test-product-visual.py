@@ -34,10 +34,12 @@ try:
   page=ctx.new_page();page.set_default_timeout(15000)
   page.on("pageerror",lambda e:errors.append(str(e)))
   for name in ("events","registration","staff","reports","users","brand","maintenance","events-public"):
-   page.set_viewport_size({"width":1440,"height":1000});page.goto(root+"/"+name+".html");page.wait_for_load_state("networkidle")
+   page.set_viewport_size({"width":1440,"height":1000});page.goto(root+"/"+name+".html",wait_until="domcontentloaded");print("VISUAL",name,flush=True)
    if name!="events-public":expect(page.locator("body")).to_have_class(__import__("re").compile(r"\bproduct-auth\b"))
    if name in ("registration","staff","reports"):
-    page.locator("#event").select_option(event);page.wait_for_load_state("networkidle")
+    page.locator("#event").select_option(event)
+   if name=="events":expect(page.locator("#cards")).to_contain_text("ورکشاپ آزمایشی عطرسازی")
+   if name=="events-public":expect(page.locator("#public-events")).to_contain_text("ورکشاپ آزمایشی عطرسازی")
    if name=="registration":expect(page.locator(".ticket-open").first).to_be_visible()
    if name=="reports":expect(page.locator("#report")).to_be_visible()
    font=page.evaluate("""async()=>{await document.fonts.load('400 16px Vazirmatn','رویداد');await document.fonts.ready;return Array.from(document.fonts).map(f=>({family:f.family,status:f.status,weight:f.weight}))}""")
