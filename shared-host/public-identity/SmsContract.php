@@ -85,6 +85,17 @@ final class SmsContract {
         if($id===null||$code===null||($expectedId!==null&&$id!==$expectedId))return $unknown;
         return self::result('kavenegar',self::deliveryState('kavenegar',$code),$id,(string)$code);
     }
+    /** Faraz published ApiResultNumber for pattern and queued simple SMS.
+     * A positive integral request identifier is acceptance only, not handset delivery.
+     * The documented report envelope describes phonebooks; do not infer delivery. */
+    public static function farazSubmission(int $httpCode,string $json):array{
+        $unknown=self::result('faraz','unknown');
+        if($httpCode!==201||strlen($json)>65536)return $unknown;
+        try{$b=json_decode($json,true,16,JSON_THROW_ON_ERROR|JSON_BIGINT_AS_STRING);}catch(\JsonException){return $unknown;}
+        if(!is_array($b)||($b['status']??null)!=='success')return $unknown;
+        $id=self::identifier($b['data']??null);
+        return $id===null?$unknown:self::result('faraz','accepted',$id,'201');
+    }
     /** SMS.ir v1 documented JSON envelopes. Do not confuse a pack ID with a message ID. */
     public static function smsirResponse(int $httpCode,string $json,string $operation,?string $expectedId=null):array{
         self::require(in_array($operation,['verify','bulk','report'],true)&&($operation==='report'?self::identifier($expectedId)!==null:$expectedId===null));

@@ -109,6 +109,20 @@ if($delivery){
   $st=$settings->change(['kind'=>'sms','action'=>'configure','version'=>$st['version'],'credentials'=>$cred]);
   check('private provider choice stages '.$provider,$st['sms']['provider']===$provider&&$st['sms']['configured']&&!$st['sms']['active']&&$settings->services($cfg,$c,$ring)===null&&!str_contains(json_encode($st),$cred['api_key']));
  }
+ // Faraz has documented submission only. Direct adapter fixture must not open production composition.
+ $farazCalls=[];$farazCred=$alternates['faraz'];
+ $faraz=new \SoknaEvents\SmsLab\AlternateSmsGateway('faraz',$farazCred,function($url,$raw,$method,$headers)use(&$farazCalls,$farazCred){
+  $farazCalls[]=$url;$b=json_decode($raw,true,8,JSON_THROW_ON_ERROR);
+  if($method!=='POST'||!in_array('Api-Key: '.$farazCred['api_key'],$headers,true))throw new RuntimeException('fixture header');
+  if($url==='https://api.iranpayamak.com/ws/v1/sms/pattern'&&$b===['code'=>'qa-pattern','attributes'=>['code'=>'012345'],'recipient'=>'09120000000','line_number'=>'30001234','number_format'=>'english'])return [201,'{"status":"success","data":123,"messages":null}'];
+  if($url==='https://api.iranpayamak.com/ws/v1/sms/simple'&&$b['recipients']===['09120000000']&&$b['line_number']==='30001234'&&$b['number_format']==='english'&&str_contains($b['text'],'#ticket='))return [201,'{"status":"success","data":456,"messages":null}'];
+  throw new RuntimeException('fixture faraz');
+ });
+ $faraz->otp($phone,'012345');
+ $farazSent=$faraz->send($phone,'https://source.invalid/events-public.html#ticket='.str_repeat('a',32));
+ check('Faraz documented pattern and simple submission only',$farazSent['state']==='accepted'&&$farazSent['message_id']==='456'&&count($farazCalls)===2);
+ check('Faraz unverified delivery stays unknown without network',$faraz->status('456')['state']==='unknown'&&count($farazCalls)===2);
+ check('Faraz zero ID or ambiguous HTTP never accepted',\SoknaEvents\SmsLab\SmsContract::farazSubmission(201,'{"status":"success","data":0}')['state']==='unknown'&&\SoknaEvents\SmsLab\SmsContract::farazSubmission(200,'{"status":"success","data":456}')['state']==='unknown');
  // Separate reservations keep one durable send per ticket and preserve prior provider test.
  $altEvent='00000000-0000-4000-8000-000000000033';
  $c->saveEvent($actor,'1',['id'=>$altEvent,'version'=>0,'title'=>'QA alternate SMS','venue'=>'QA','starts_at'=>$start,'ends_at'=>$end,'capacity'=>12,'slug'=>'qa-alternate-sms','summary'=>'Synthetic','price_irr'=>'0']);

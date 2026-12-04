@@ -58,10 +58,15 @@ final class AlternateSmsGateway {
    $url='https://rest.payamak-panel.com/api/SendSMS/'.$op;
    if($operation==='report'){$expected=$body['id'];$body=['UserName'=>$c['username'],'PassWord'=>$c['api_key'],'recID'=>$expected];}
    else $body=['username'=>$c['username'],'password'=>$c['api_key']]+$body;
-  }else throw new RuntimeException('Faraz response contract not qualified');
+  }else{
+   if($operation==='report')return SmsContract::result('faraz','unknown',$body['id']);
+   $json=true;$headers[]='Api-Key: '.$c['api_key'];
+   $url='https://api.iranpayamak.com/ws/v1/sms/'.match($operation){'otp'=>'pattern','send'=>'simple',default=>throw new RuntimeException('SMS operation')};
+  }
   $headers[]='Content-Type: '.($json?'application/json':'application/x-www-form-urlencoded');
   $raw=$method==='GET'?'':($json?json_encode($body,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE):http_build_query($body,'','&',PHP_QUERY_RFC3986));
   [$status,$response]=$this->transport?($this->transport)($url,$raw,$method,$headers):self::request($url,$raw,$method,$headers);
+  if($this->provider==='faraz')return SmsContract::farazSubmission($status,$response);
   return $this->provider==='smsir'?SmsContract::smsirResponse($status,$response,match($operation){'otp'=>'verify','send'=>'bulk','report'=>'report'},$expected):SmsContract::meliResponse($status,$response,$expected);
  }
  public function otp(string $phone,#[\SensitiveParameter] string $code):void{
@@ -73,7 +78,7 @@ final class AlternateSmsGateway {
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9_-]+)*/events-public\.html#ticket=[a-f0-9]{32}$~D',$link))throw new RuntimeException('sms link');
   $m=SmsContract::mobile($phone);$message="بلیت رویداد شما آماده است. برای دریافت بلیت با شماره همراه خود وارد شوید:\n".$link;
   $b=match($this->provider){'smsir'=>['lineNumber'=>(int)$this->credentials['sender'],'messageText'=>$message,'mobiles'=>[$m],'sendDateTime'=>null],
-   'melipayamak'=>['to'=>$m,'from'=>$this->credentials['sender'],'text'=>$message,'isFlash'=>'false'],default=>throw new RuntimeException('Faraz response contract not qualified')};
+   'melipayamak'=>['to'=>$m,'from'=>$this->credentials['sender'],'text'=>$message,'isFlash'=>'false'],'faraz'=>['text'=>$message,'recipients'=>[$m],'line_number'=>$this->credentials['sender'],'number_format'=>'english'],default=>throw new RuntimeException('SMS operation')};
   return $this->wire('send',$b);
  }
  public function status(string $id):array{
@@ -81,7 +86,7 @@ final class AlternateSmsGateway {
   return $this->wire('report',['id'=>$id]);
  }
  private static function request(#[\SensitiveParameter] string $url,#[\SensitiveParameter] string $raw,string $method,#[\SensitiveParameter] array $headers):array{
-  if(!preg_match('~^https://(?:api\.sms\.ir/v1/send/(?:verify|bulk|[1-9][0-9]{0,19})|rest\.payamak-panel\.com/api/SendSMS/(?:BaseServiceNumber|SendSMS|GetDeliveries2))$~D',$url)||!in_array($method,['GET','POST'],true))throw new RuntimeException('SMS transport unavailable');
+  if(!preg_match('~^https://(?:api\.sms\.ir/v1/send/(?:verify|bulk|[1-9][0-9]{0,19})|rest\.payamak-panel\.com/api/SendSMS/(?:BaseServiceNumber|SendSMS|GetDeliveries2)|api\.iranpayamak\.com/ws/v1/sms/(?:pattern|simple))$~D',$url)||!in_array($method,['GET','POST'],true))throw new RuntimeException('SMS transport unavailable');
   $h=curl_init($url);$response='';if(!$h)throw new RuntimeException('SMS transport unavailable');
   try{
    curl_setopt_array($h,[CURLOPT_HTTPHEADER=>$headers,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_CONNECTTIMEOUT=>3,CURLOPT_TIMEOUT=>8,CURLOPT_WRITEFUNCTION=>function($h,$s)use(&$response){if(strlen($response)+strlen($s)>65536)return 0;$response.=$s;return strlen($s);}]);
