@@ -1,0 +1,46 @@
+name: Shared hosting PHP 8.2 native compatibility
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/installer/**','shared-host/phase1/**','shared-host/recovery/**','shared-host/update/**','shared-host/product-ui/**','shared-host/payment/**','shared-host/public-identity/**','shared-host/sms/**','.github/workflows/shared-host-php-compat.yml']
+permissions:
+  contents: read
+jobs:
+  php82-universal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact disposable universal installation under Debian PHP 8.2
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/php82-evidence"
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/php82-evidence:/evidence" debian:bookworm-slim bash -euxc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 git ca-certificates media-types
+            php -r "if(PHP_VERSION_ID<80200 || PHP_VERSION_ID>=80300 || !extension_loaded(\"sodium\"))exit(1); echo PHP_VERSION,PHP_EOL;"
+            cp -a /source /work
+            cd /work
+            git config --global --add safe.directory /work
+            find shared-host -name "*.php" -print0 | xargs -0 -n1 php -l >/dev/null
+            umask 077
+            # Disposable test signing key and deterministic fixture tokens. Never owner credentials.
+            php -r "\$k=sodium_crypto_sign_keypair();file_put_contents(\"/tmp/qa.key\",sodium_crypto_sign_secretkey(\$k));echo base64_encode(sodium_crypto_sign_publickey(\$k));" >/tmp/qa.pub
+            export SOKNA_UPDATE_PUBLIC_KEY="$(cat /tmp/qa.pub)" SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA" SOKNA_FACTORY_SCHEMA=delivery-v3
+            python3 shared-host/installer/build.py /tmp/delivery
+            python3 -c "import zipfile; from pathlib import Path; z=zipfile.ZipFile(\"/tmp/qa-owner.zip\",\"w\"); z.write(\"/tmp/qa.key\",\"OFFLINE-ONLY/ed25519-secret.key\"); z.write(\"/tmp/delivery/install-token.txt\",\"install-token.txt\"); z.write(\"/tmp/delivery/update-recovery-key.txt\",\"update-recovery-key.txt\"); z.close()"
+            python3 shared-host/installer/wrap.py /tmp/delivery/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip shared-host/installer/universal.php /tmp/sokna-install.php >/evidence/fixture-build.json
+            python3 shared-host/installer/test-universal.py /tmp/sokna-install.php /tmp/delivery/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip / /work /evidence/php82-receipt.json
+            php shared-host/recovery/test-envelope.php
+            # A native function missing despite extension_loaded must block installation.
+            php -d disable_functions=sodium_crypto_pwhash -r "require \"shared-host/installer/Installer.php\"; \$r=\\SoknaEvents\\Install\\Installer::requirements(); if((\$r[\"sodium: crypto_pwhash\"]??true)!==false) exit(1);"
+            chmod 644 /evidence/*.json
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: events-php82-compatibility-receipt
+          path: ${{ runner.temp }}/php82-evidence/*.json
+          if-no-files-found: error

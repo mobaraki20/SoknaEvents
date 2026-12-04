@@ -2,7 +2,7 @@
 مرجع واحد: mobaraki20/SoknaEvents، شاخه dev/shared-host-mysql-mariadb-20261203. آخرین کد آزموده bea625e66802cea572246e09ae782b112dd3d92e، آزمون نصب/نگهداری 119/119 هر دو DB [47212328983](https://github.com/mobaraki20/SoknaEvents/actions/runs/47212328983). شاهدها در ACCEPTANCE-2026-12-03-FA.md. ZIP خصوصی 0.4.75 PostgreSQL با SHA قبلی مرجع محفوظ است و نصاب مقصد جدید نیست. هیچ شاخه/مخزن جدید برای توسعه و هیچ نصب روی هاست اصلی بدون مجوز مستقل.
 
 ## دسته A — زیرساخت نگهداری تجمعی، احراز آزمایشگاهی
-- نصب ریشه و زیرپوشه، دیتابیس عادی MySQL/MariaDB، PHP 8.3+، HTTPS، private root.
+- نصب ریشه و زیرپوشه، دیتابیس عادی MySQL/MariaDB، PHP 8.2+ (compatibility candidate; PHP 8.4+ recommended, PHP 8.2 upstream EOL 2026-12-31)، HTTPS، private root.
 - ثبت/پذیرش/مالی/نقش‌ها، بلیت و لوگوی تاریخی، پشتیبان SKB1، بازیابی مستقل، auto/retention، امضا و core/UI/engine update، Migration افزایشی محدود، نقاط بازگشت و emergency pre-DDL. همه از یک build تجمعی، نه تحویل چند بسته مستقل.
 - بازهای این دسته، در یک batch عملیاتی: reauth عادی مدیر و حفظ emergency مستقل؛ cleanup crash و restore کامل auto با schema مهاجرت‌یافته. محافظ تب‌های دارای stamp و offsite confirmation مبتنی بر اظهار مدیر/هش همان خروجی در QA 119/119 احراز شده‌اند؛ کلاینت فاقد stamp همچنان سازگار است و اظهار مدیر اثبات مستقل فایل خارجی نیست. رابط فارسی مرحله‌ای و دریافت اضطراری auto افزوده و در QA بررسی شده‌اند. key lifecycle و کنترل fixed loader تغییرناپذیر در routine release. محدودیت‌های واقعی هاست (فضا/زمان/upload، Cron اختیاری، LiteSpeed/Nginx/Apache و نسخه‌های سازگار) را در preflight و راهنما روشن کنید. DDL مبهم fail closed، reconciliation بعد از snapshot؛ نه rollback کور. 
 ## دسته B — تکمیل امکانات کاربردی روی همین سورس تجمعی

@@ -21,8 +21,10 @@ final class Installer {
   return $p;
  }
  public static function requirements():array{
-  $r=['php'=>PHP_VERSION_ID>=80300&&PHP_VERSION_ID<90000&&PHP_INT_SIZE===8,'argon2id'=>in_array('argon2id',password_algos(),true)];
+  $r=['php'=>PHP_VERSION_ID>=80200&&PHP_VERSION_ID<90000&&PHP_INT_SIZE===8,'argon2id'=>in_array('argon2id',password_algos(),true)];
   foreach(['pdo_mysql','sodium','session','fileinfo','gd','mbstring','openssl','zip'] as $x)$r[$x]=extension_loaded($x);
+  $r['sodium']=extension_loaded('sodium');
+  foreach(['crypto_aead_xchacha20poly1305_ietf_encrypt','crypto_aead_xchacha20poly1305_ietf_decrypt','crypto_sign_verify_detached','crypto_secretbox_open','crypto_pwhash','crypto_secretstream_xchacha20poly1305_init_push','crypto_secretstream_xchacha20poly1305_init_pull','crypto_secretstream_xchacha20poly1305_push','crypto_secretstream_xchacha20poly1305_pull','memzero'] as $f)$r['sodium: '.$f]=extension_loaded('sodium')&&function_exists('sodium_'.$f);
   return $r;
  }
  private function file(string $name):string{return $this->root.'/'.$name;}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private exact wrapper QA: Apache TLS/rewrite/authz, loopback PHP 8.4 HTTP backend,
+"""Private exact wrapper QA: Apache TLS/rewrite/authz, loopback PHP HTTP backend,
 local disposable MariaDB. Test fixture only; no provider calls, no owner deployment."""
 import base64,hashlib,html,http.client,json,os,pwd,re,shutil,socket,ssl,subprocess,sys,tempfile,time,urllib.parse,zipfile
 from pathlib import Path
@@ -10,10 +10,17 @@ def check(n,v):
  checks.append(n);print('PASS '+n,flush=True)
 def port():
  with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
-usr=deps/'usr';libs=usr/'lib/x86_64-linux-gnu';env=os.environ|{'LD_LIBRARY_PATH':str(libs)+':'+str(deps/'lib/x86_64-linux-gnu')};mods=usr/'lib/php/20240924';php=[str(usr/'bin/php8.4'),'-n']
-for m in ['ctype','fileinfo','iconv','pdo','mysqlnd','pdo_mysql','zip','gd','mbstring','curl','tokenizer','phar','posix']:php+=['-d','extension='+str(mods/(m+'.so'))]
+usr=deps/'usr'
+if os.environ.get('SOKNA_QA_NATIVE_PHP')=='1':
+ assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and deps.resolve()==Path('/')
+ env=os.environ.copy();php=[str(usr/'bin/php')]
+else:
+ libs=usr/'lib/x86_64-linux-gnu';env=os.environ|{'LD_LIBRARY_PATH':str(libs)+':'+str(deps/'lib/x86_64-linux-gnu')};mods=usr/'lib/php/20240924';php=[str(usr/'bin/php8.4'),'-n']
+ for m in ['ctype','fileinfo','iconv','pdo','mysqlnd','pdo_mysql','zip','gd','mbstring','curl','tokenizer','phar','posix']:php+=['-d','extension='+str(mods/(m+'.so'))]
 php+=['-d','display_errors=0','-d','log_errors=1','-d','upload_max_filesize=32M','-d','post_max_size=34M']
 ver=subprocess.check_output(php+['-r','echo PHP_VERSION;'],env=env,text=True);dbver=subprocess.check_output([str(usr/'sbin/mariadbd'),'--version'],env=env,text=True).strip()
+if os.environ.get('SOKNA_QA_NATIVE_PHP')=='1':
+ assert ver.startswith('8.2.'), 'expected actual PHP 8.2 runtime'
 with zipfile.ZipFile(owner) as k:
  token=k.read('install-token.txt').decode();recovery=k.read('update-recovery-key.txt').decode();sk=k.read('OFFLINE-ONLY/ed25519-secret.key')
 with zipfile.ZipFile(base_zip) as z:
