@@ -382,6 +382,39 @@ final class TransactionCore {
    return ['intent'=>$id,'provider'=>$i['provider'],'authority'=>$i['authority'],'amount_irr'=>(string)$i['amount_irr']];
   });
  }
+ /** Scoped manager reconciliation, including restored installations.
+  * Only trusted adapter may consume the coordinates. Never return them as an HTTP action result. */
+ public function staffPaymentDescriptor(string $actor,string $epoch,string $event,string $id,string $provider):array{
+  if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');self::payId($id);self::payOpaque($provider);
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$provider){
+   $ev=$this->lockScope($actor,$epoch,$event,'reports.read');
+   foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
+   $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$id,$event]);
+   if(!$i||$i['provider']!==$provider||$i['authority']===null||in_array($i['state'],['prepared','dispatching'],true))throw new RuntimeException('payment unavailable');
+   $this->audit($ev,$actor,'payment.staff_verification_requested','reservation',$i['reservation_id'],self::uuid(),$this->moment(),['intent'=>$id]);
+   return ['intent'=>$id,'provider'=>$i['provider'],'authority'=>$i['authority'],'amount_irr'=>(string)$i['amount_irr']];
+  });
+ }
+ /** Clear a credited contradiction only after a new matching trusted verification
+  * and explicit manager acknowledgement. Preserve historical contradictory observations. */
+ public function resolveCreditedReview(string $actor,string $epoch,string $event,string $id,array $proof,string $reason,string $key):array{
+  if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');self::payId($id);self::payId($key);
+  if(!self::privateNote(trim($reason),250))throw new RuntimeException('invalid fields');$reason=trim($reason);
+  self::fields($proof,['intent','provider','authority','outcome','amount_irr','receipt']);
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$proof,$reason,$key){
+   $ev=$this->lockScope($actor,$epoch,$event,'reports.read');foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
+   $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$id,$event]);
+   if(!$i||$i['state']!=='credited'||$proof['intent']!==$id||$proof['provider']!==$i['provider']||$proof['authority']!==$i['authority']||$proof['outcome']!=='verified'||$proof['amount_irr']!==(string)$i['amount_irr']||$proof['receipt']!==$i['receipt'])throw new RuntimeException('payment review unresolved');
+   $receipt=$this->row("SELECT id FROM payment_entries WHERE reservation_id=? AND kind='receipt' AND method='online' AND amount_irr=? AND BINARY external_ref=BINARY ? AND source_key=? FOR UPDATE",[$i['reservation_id'],$i['amount_irr'],$i['receipt'],'online:'.$id]);
+   if(!$receipt)throw new RuntimeException('payment review unresolved');
+   $m=$this->moment();$old=$this->idem('payment-review-resolution',$actor,$key,[$event,$id,$reason],$m);if($old!==null)return $old;
+   if(!(bool)$i['review_required'])throw new RuntimeException('stale payment');
+   $this->q('UPDATE payment_intents SET review_required=0,updated_at=? WHERE id=?',[$m,$id]);
+   $out=$this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
+   $this->auditAdjustment($ev,$actor,'payment.review_resolved','reservation',$i['reservation_id'],$key,$m,$reason,$this->paySafe($i),$out);
+   return $this->finish('payment-review-resolution',$actor,$key,$out);
+  });
+ }
  /** Verified server evidence only. Keep prior credit intact when contradictions are found. */
  public function reconcilePayment(string $id,array $proof,TicketCrypto $crypto):array{
   self::payId($id);return $this->atomic(function()use($id,$proof,$crypto){
@@ -791,7 +824,7 @@ final class TransactionCore {
    $mask=static fn($v)=>$v===null?null:($manager?$v:'…'.substr($v,-6));
    $obs=$this->q('SELECT proof_intent,provider,authority,outcome,amount_irr,receipt,decision,observed_at FROM payment_observations WHERE intent_id=? ORDER BY observed_at DESC,proof_sha256 DESC LIMIT 50',[$id])->fetchAll(PDO::FETCH_ASSOC);
    $safe=[];foreach($obs as $o)$safe[]=['outcome'=>$o['outcome'],'decision'=>$o['decision'],'amount_irr'=>$o['amount_irr']===null?null:(string)$o['amount_irr'],'receipt'=>$mask($o['receipt']),'coordinates_match'=>$o['proof_intent']===$id&&$o['provider']===$i['provider']&&$o['authority']===$i['authority'],'observed_at'=>self::iso($o['observed_at'])];
-   $notes=$this->q("SELECT reason,created_at FROM audit_events WHERE entity_type='reservation' AND entity_id=? AND action='payment.review_noted' ORDER BY created_at DESC,id DESC LIMIT 50",[$i['reservation_id']])->fetchAll(PDO::FETCH_ASSOC);
+   $notes=$this->q("SELECT reason,created_at FROM audit_events WHERE entity_type='reservation' AND entity_id=? AND action IN('payment.review_noted','payment.review_resolved') ORDER BY created_at DESC,id DESC LIMIT 50",[$i['reservation_id']])->fetchAll(PDO::FETCH_ASSOC);
    foreach($notes as &$n)$n['created_at']=self::iso($n['created_at']);unset($n);
    return $this->paySafe($i)+['event'=>$event,'reservation_status'=>$i['reservation_status'],'reservation_version'=>(int)$i['reservation_version'],'provider'=>in_array(explode(':',$i['provider'],2)[0],['zarinpal','zibal','vandar'],true)?explode(':',$i['provider'],2)[0]:'other','authority'=>$mask($i['authority']),'receipt'=>$mask($i['receipt']),'observations'=>$safe,'notes'=>$notes,'can_note'=>$manager];
   });

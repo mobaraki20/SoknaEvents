@@ -10,7 +10,7 @@ require_once __DIR__.'/PaymentCoordinator.php';
  * intent, authority, receipt or verification evidence. */
 final class CustomerPayment {
  private PaymentCoordinator $coordinator;
- public function __construct(private TransactionCore $core,TicketKeyring $ring,private string $provider,PaymentGateway $gateway,private \Closure $redirect){
+ public function __construct(private TransactionCore $core,TicketKeyring $ring,private string $provider,private PaymentGateway $gateway,private \Closure $redirect){
   $this->coordinator=new PaymentCoordinator($provider,$gateway,$core->preparePayment(...),$core->claimPaymentDispatch(...),$core->bindPaymentAuthority(...),$core->paymentVerificationDescriptor(...),fn($id,$proof)=>$core->reconcilePayment($id,$proof,$ring->activeCrypto()));
  }
  private function booking(string $phone,string $res,string $key):array{
@@ -26,6 +26,17 @@ final class CustomerPayment {
    $d=$this->core->paymentVerificationDescriptor($s['intent']);$url=($this->redirect)($d['authority']);
   }
   return $s+['redirect'=>$url];
+ }
+ /** Staff verifies only a scoped persisted case. No browser-supplied receipt,
+  * amount, provider, authority or proof. For a credited contradiction, clearing
+  * the flag requires a fresh exact proof plus the manager's reason. */
+ public function staffRefresh(string $actor,string $epoch,array $b):array{
+  if(count($b)!==7||array_diff(['event','intent','resolve','reason','key','username','password'],array_keys($b))||!is_bool($b['resolve'])||!is_string($b['reason'])||!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!is_string($b['username'])||!is_string($b['password'])||($b['resolve']?trim($b['reason'])==='':$b['reason']!==''))throw new RuntimeException('invalid fields');
+  $this->core->authorizeBackup($actor,$epoch,$b['username'],$b['password']);
+  $d=$this->core->staffPaymentDescriptor($actor,$epoch,$b['event'],$b['intent'],$this->provider);
+  if(!$b['resolve'])return $this->coordinator->refresh($d['intent']);
+  $p=$this->gateway->verify($d);
+  return $this->core->resolveCreditedReview($actor,$epoch,$b['event'],$d['intent'],$p,$b['reason'],$b['key']);
  }
  public function refresh(string $phone,string $res,string $key):array{
   $this->booking($phone,$res,$key);

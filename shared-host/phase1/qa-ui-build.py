@@ -52,6 +52,7 @@ for name,source in sources.items():
   data=data.replace("show('report',true);}","const online=onlineRows(r);if(online.length){for(const [label,value,unit] of online)metric('online-payment-metrics',label,unit==='ریال'?money(value)+' تومان':fa(Number(value)));show('online-payments',true);}show('report',true);}")
   data=data.replace(" return '\\uFEFF'+"," rows.push(...onlineRows(r));\n return '\\uFEFF'+")
   data=data.replace("function clear(){","function clear(){window.SoknaPaymentWorklist?.clear();")
+  data=data.replace("csrf=s.csrf;auth=s.authenticated;","csrf=s.csrf;auth=s.authenticated;window.SoknaPaymentWorklist?.capability(s);")
   data=data.replace("show('online-payments',true);","show('online-payments',true);window.SoknaPaymentWorklist?.ready(r.event);")
   data+="\n"+Path(__file__).with_name("payment-worklist.js").read_text()
  if name=="ticket-delivery.js":

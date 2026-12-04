@@ -105,6 +105,15 @@ final class ProviderSettings {
   }
   return ['sender'=>$sender,'sms'=>$delivery,'payment'=>$pay];
  }
+ /** Separate explicit verification path for reconciliation after restore.
+  * No new initiation; the caller must perform scoped manager reauthentication.
+  * Still blocked unless the provider release has been qualified. */
+ public function paymentForReview(array $cfg,TransactionCore $core,TicketKeyring $ring):?CustomerPayment{
+  $v=$this->read();if(!self::qualified('payment')||!extension_loaded('curl')||$v['payment']===null)return null;
+  $payment=$v['payment']['credentials'];$url=$cfg['origin'].$cfg['prefix'].'/events-public.html';
+  $kind=$payment['provider']??'zarinpal';$g=$kind==='zarinpal'?new ZarinpalGateway($payment['merchant_id'],$url):new AlternatePaymentGateway($kind,$payment['api_key'],$url);
+  return new CustomerPayment($core,$ring,$g->provider(),$g,$g->redirect(...));
+ }
  public function services(array $cfg,TransactionCore $core,TicketKeyring $ring):?array{
   $v=$this->read();if(!$this->active($v,'sms'))return null;
   return self::assemble($cfg,$core,$ring,$v['sms']['credentials'],$this->active($v,'payment')?$v['payment']['credentials']:null);
