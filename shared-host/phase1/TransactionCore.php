@@ -793,7 +793,7 @@ final class TransactionCore {
    $safe=[];foreach($obs as $o)$safe[]=['outcome'=>$o['outcome'],'decision'=>$o['decision'],'amount_irr'=>$o['amount_irr']===null?null:(string)$o['amount_irr'],'receipt'=>$mask($o['receipt']),'coordinates_match'=>$o['proof_intent']===$id&&$o['provider']===$i['provider']&&$o['authority']===$i['authority'],'observed_at'=>self::iso($o['observed_at'])];
    $notes=$this->q("SELECT reason,created_at FROM audit_events WHERE entity_type='reservation' AND entity_id=? AND action='payment.review_noted' ORDER BY created_at DESC,id DESC LIMIT 50",[$i['reservation_id']])->fetchAll(PDO::FETCH_ASSOC);
    foreach($notes as &$n)$n['created_at']=self::iso($n['created_at']);unset($n);
-   return $this->paySafe($i)+['event'=>$event,'reservation_status'=>$i['reservation_status'],'reservation_version'=>(int)$i['reservation_version'],'provider'=>str_starts_with($i['provider'],'zarinpal:')?'zarinpal':'other','authority'=>$mask($i['authority']),'receipt'=>$mask($i['receipt']),'observations'=>$safe,'notes'=>$notes,'can_note'=>$manager];
+   return $this->paySafe($i)+['event'=>$event,'reservation_status'=>$i['reservation_status'],'reservation_version'=>(int)$i['reservation_version'],'provider'=>in_array(explode(':',$i['provider'],2)[0],['zarinpal','zibal','vandar'],true)?explode(':',$i['provider'],2)[0]:'other','authority'=>$mask($i['authority']),'receipt'=>$mask($i['receipt']),'observations'=>$safe,'notes'=>$notes,'can_note'=>$manager];
   });
  }
  /** Operator note is an audit event, not an override of verified bank evidence. */

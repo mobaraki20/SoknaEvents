@@ -13,7 +13,7 @@ window.SoknaCheckout=(()=>{
   const r=await fetch('api/customer/'+op,options);let data;try{data=await r.json();}catch{throw Error('response');}
   if(!r.ok){const e=Error('request');e.status=r.status;throw e;}return data;
  }
- function readLink(){const h=location.hash;if(h.startsWith('#ticket=')){const k=h.slice(8);linkKey=hex.test(k)?k:null;history.replaceState(null,'',location.pathname+location.search);}const q=new URLSearchParams(location.search);if(q.has('Authority')||q.has('Status')){returnHint=true;history.replaceState(null,'',location.pathname+location.hash);}}
+ function readLink(){const h=location.hash;if(h.startsWith('#ticket=')){const k=h.slice(8);linkKey=hex.test(k)?k:null;history.replaceState(null,'',location.pathname+location.search);}const q=new URLSearchParams(location.search);if(q.has('Authority')||q.has('Status')||q.has('trackId')||q.has('success')||q.has('token')||q.has('payment_status')){returnHint=true;history.replaceState(null,'',location.pathname+location.hash);}}
  readLink();
  function controls(){for(const el of panel.querySelectorAll('button,input,select'))if(el.id!=='customer-key')el.disabled=working;by('customer-quote').hidden=!session?.authenticated||!event||pending;by('customer-consent').hidden=!session?.authenticated||!draft;by('customer-confirm').textContent=pending?'تلاش مجدد با همان درخواست':'تأیید مبلغ و ثبت رزرو';}
  function render(){panel.hidden=!session;by('customer-login').hidden=!!session?.authenticated;by('customer-verify').hidden=!session?.pending||!!session?.authenticated;by('customer-private').hidden=!session?.authenticated;by('customer-mobile-mask').textContent=session?.mobile_mask||'';by('customer-return').hidden=!(session?.authenticated&&session?.payment_ready&&session?.payment_return);controls();}
@@ -38,7 +38,7 @@ window.SoknaCheckout=(()=>{
   const b=booking,r=await request(op,{reservation:b.reservation,key:b.key});
   if(booking!==b||r.reservation!==b.reservation||!['prepared','dispatching','pending','unknown','credited','review','failed'].includes(r.state)||typeof r.review!=='boolean')throw Error('payment response');
   if(r.redirect!==null){
-   const u=new URL(r.redirect);if(u.origin!=='https://www.zarinpal.com'||!/^\/pg\/StartPay\/[A-Za-z0-9]{36}$/.test(u.pathname)||u.search||u.hash||u.username||u.password||r.state!=='pending'||r.review)throw Error('payment redirect');
+   const u=new URL(r.redirect);if(!((u.origin==='https://www.zarinpal.com'&&/^\/pg\/StartPay\/[A-Za-z0-9]{36}$/.test(u.pathname))||(u.origin==='https://gateway.zibal.ir'&&/^\/start\/[1-9][0-9]{0,18}$/.test(u.pathname))||(u.origin==='https://ipg.vandar.io'&&/^\/v3\/[A-Za-z0-9]{1,128}$/.test(u.pathname)))||u.search||u.hash||u.username||u.password||r.state!=='pending'||r.review)throw Error('payment redirect');
    // The private recovery key is deliberately never put in the callback URL.
    // Customer retains the displayed key and reopens the booking after return.
    location.assign(u.href);return;

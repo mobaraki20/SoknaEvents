@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace SoknaEvents\SmsLab;
 use RuntimeException;use SoknaEvents\Recovery\Maintenance;use SoknaEvents\OtpLab\OtpSmsSender;
-use SoknaEvents\Payment\{CustomerPayment,ZarinpalGateway};use SoknaEvents\SharedHost\TransactionCore;use SoknaEvents\TicketKeyring;
+use SoknaEvents\Payment\{CustomerPayment,ZarinpalGateway,AlternatePaymentGateway};use SoknaEvents\SharedHost\TransactionCore;use SoknaEvents\TicketKeyring;
 require_once __DIR__.'/OtpSmsSender.php';
 require_once __DIR__.'/KavenegarTicketGateway.php';
 require_once __DIR__.'/TicketSmsService.php';
@@ -28,6 +28,8 @@ final class ProviderSettings {
    OtpSmsSender::validate($b['api_key'],$b['otp_template']);
    if(!preg_match('/^[0-9]{5,20}$/D',$b['sender']))throw new RuntimeException('invalid sender');
   }elseif($kind==='payment'){
+   if(isset($b['provider'])&&$b['provider']!=='zarinpal'){self::fields($b,['provider','api_key']);if(!is_string($b['provider'])||!is_string($b['api_key']))throw new RuntimeException('invalid provider');AlternatePaymentGateway::validate($b['provider'],$b['api_key']);return;}
+   if(isset($b['provider']))unset($b['provider']);
    self::fields($b,['merchant_id']);if(!is_string($b['merchant_id'])||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$b['merchant_id']))throw new RuntimeException('invalid merchant');
   }else throw new RuntimeException('invalid provider');
  }
@@ -61,7 +63,7 @@ final class ProviderSettings {
  public function status():array{
   $v=$this->read();return ['version'=>$v['version'],'curl'=>extension_loaded('curl'),'recovery_review_required'=>$this->restored(),
    'sms'=>['provider'=>$v['sms']['credentials']['provider']??'kavenegar','configured'=>$v['sms']!==null,'qualified'=>self::qualified('sms'),'active'=>$this->active($v,'sms')],
-   'payment'=>['provider'=>'zarinpal','configured'=>$v['payment']!==null,'qualified'=>self::qualified('payment'),'active'=>$this->active($v,'payment')]];
+   'payment'=>['provider'=>$v['payment']['credentials']['provider']??'zarinpal','configured'=>$v['payment']!==null,'qualified'=>self::qualified('payment'),'active'=>$this->active($v,'payment')]];
  }
  /** Caller holds exclusive runtime lock and has reauthenticated the installation manager. */
  public function change(#[\SensitiveParameter] array $b):array{
@@ -98,7 +100,7 @@ final class ProviderSettings {
   }
   $delivery=new TicketSmsService($core,$provider,$gateway->account(),$gateway->template(),$url,$gateway->send(...),$gateway->status(...));
   $pay=null;if($payment!==null){
-   $g=new ZarinpalGateway($payment['merchant_id'],$url,$paymentTransport);
+   $kind=$payment['provider']??'zarinpal';$g=$kind==='zarinpal'?new ZarinpalGateway($payment['merchant_id'],$url,$paymentTransport):new AlternatePaymentGateway($kind,$payment['api_key'],$url,$paymentTransport);
    $pay=new CustomerPayment($core,$ring,$g->provider(),$g,$g->redirect(...));
   }
   return ['sender'=>$sender,'sms'=>$delivery,'payment'=>$pay];
