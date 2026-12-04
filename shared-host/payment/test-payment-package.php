@@ -192,6 +192,62 @@ if($delivery){
  check('restored ticket link remains deduplicated and provider off',$c3->claimTicketSms($phone,$res,$bookingKey,'kavenegar',$account,$template)['claimed']===false&&CustomerRuntime::configuration($third)===null);
  $restoredSettings=(new \SoknaEvents\SmsLab\ProviderSettings($third))->status();
  check('restored installation has no provider secrets and requires independent reconciliation',$restoredSettings['version']===0&&!$restoredSettings['sms']['configured']&&!$restoredSettings['payment']['configured']&&$restoredSettings['recovery_review_required']);
+ // Independent alternate provider cases and exact package manager reconciliation.
+ $altPayEvent='00000000-0000-4000-8000-000000000034';
+ $c->saveEvent($actor,'1',['id'=>$altPayEvent,'version'=>0,'title'=>'QA alternate payment','venue'=>'QA','starts_at'=>$start,'ends_at'=>$end,'capacity'=>12,'slug'=>'qa-alternate-payment','summary'=>'Synthetic','price_irr'=>'125000']);
+ foreach([1=>'schedule',2=>'open',3=>'publish'] as $version=>$action)$c->eventAction($actor,'1',$altPayEvent,$version,$action);
+ $altPayType=$c->tariffList($actor,'1',$altPayEvent)['tariffs'][0]['id'];
+ foreach(['zibal','vandar'] as $provider){
+  $payCredAlt=['provider'=>$provider,'api_key'=>str_repeat('P',32)];
+  $st=$settings->change(['kind'=>'payment','action'=>'configure','version'=>$st['version'],'credentials'=>$payCredAlt]);
+  check('private payment selection stages '.$provider,$st['payment']['provider']===$provider&&$st['payment']['configured']&&!$st['payment']['active']&&$settings->services($cfg,$c,$ring)===null&&!str_contains(json_encode($st),$payCredAlt['api_key']));
+  $seen=[];$verifyCount=0;$intent=null;$paid=false;$mismatch=false;$receipt=$provider==='zibal'?54322:54323;
+  $transportPay=function($url,$raw)use($provider,$payCredAlt,&$seen,&$verifyCount,&$intent,&$paid,&$mismatch,$receipt){
+   $b=json_decode($raw,true,8,JSON_THROW_ON_ERROR);$seen[]=$url;
+   if($provider==='zibal'){
+    if($b['merchant']!==$payCredAlt['api_key'])throw new RuntimeException('fixture merchant');
+    if($url==='https://gateway.zibal.ir/v1/request'){
+     if($b['amount']!==125000||$b['callbackUrl']!=='https://source.invalid/events-public.html')throw new RuntimeException('fixture request');
+     $intent=$b['orderId'];return [200,'{"result":100,"trackId":123456789}'];
+    }
+    if($url==='https://gateway.zibal.ir/v1/verify'&&$b['trackId']===123456789){
+     $verifyCount++;if($verifyCount===1)return [503,''];return [200,json_encode(['result'=>201,'status'=>1,'amount'=>$mismatch?125001:125000,'refNumber'=>$receipt,'orderId'=>$intent])];
+    }
+   }else{
+    if($b['api_key']!==$payCredAlt['api_key'])throw new RuntimeException('fixture key');
+    if($url==='https://ipg.vandar.io/api/v3/send'){
+     if($b['amount']!==125000||$b['callback_url']!=='https://source.invalid/events-public.html')throw new RuntimeException('fixture request');
+     $intent=$b['factorNumber'];return [200,'{"status":1,"token":"SyntheticVandarToken"}'];
+    }
+    if($b['token']!=='SyntheticVandarToken')throw new RuntimeException('fixture token');
+    if($url==='https://ipg.vandar.io/api/v3/transaction')return [200,json_encode(['status'=>1,'code'=>$paid?2:1,'amount'=>$mismatch?'125001':'125000','transId'=>$receipt,'factorNumber'=>$intent])];
+    if($url==='https://ipg.vandar.io/api/v3/verify'){$verifyCount++;$paid=true;return [503,''];}
+   }
+   throw new RuntimeException('unexpected synthetic payment request');
+  };
+  $svc=\SoknaEvents\SmsLab\ProviderSettings::assemble($cfg,$c,$ring,$smsCred,$payCredAlt,fn()=>throw new RuntimeException('no SMS here'),$transportPay);
+  $bridge=$svc['payment'];$selection=['event'=>$altPayEvent,'type'=>$altPayType,'quantity'=>1,'code'=>null];$quoted=$c->quotePublic($selection);$keyAlt=bin2hex(random_bytes(16));
+  $held=$c->holdPublic($phone,$selection+['first'=>'QA','last'=>'Gateway','key'=>$keyAlt,'event_version'=>$quoted['event_version'],'expected_amount_irr'=>$quoted['amount_irr']]);$resAlt=$held['reservation_id'];
+  $paymentAlt=$bridge->start($phone,$resAlt,$keyAlt);
+  check('alternate payment fixed redirect '.$provider,$paymentAlt['state']==='pending'&&$paymentAlt['redirect']===($provider==='zibal'?'https://gateway.zibal.ir/start/123456789':'https://ipg.vandar.io/v3/SyntheticVandarToken')&&count($seen)===1);
+  check('alternate initiation does not dispatch twice '.$provider,$bridge->start($phone,$resAlt,$keyAlt)===$paymentAlt&&count($seen)===1);
+  check('alternate ambiguous verify remains unpaid '.$provider,$bridge->refresh($phone,$resAlt,$keyAlt)['state']==='unknown'&&$c->retrievePublicTicket($phone,$resAlt,$keyAlt,$ring)===null);
+  $staff=['event'=>$altPayEvent,'intent'=>$paymentAlt['intent'],'resolve'=>false,'reason'=>'','key'=>bin2hex(random_bytes(16)),'username'=>$fields['admin_user'],'password'=>$fields['admin_password']];
+  // Staff has the same provider and exact persisted coordinates; never receives them from the request.
+  $settled=$bridge->staffRefresh($actor,'1',$staff);
+  check('manager reconciles alternate verified transaction '.$provider,$settled['state']==='credited'&&strlen($c->retrievePublicTicket($phone,$resAlt,$keyAlt,$ring)['token'])===64&&($provider==='vandar'?$verifyCount===1:$verifyCount===2));
+  check('alternate credited refresh no new provider call '.$provider,$bridge->refresh($phone,$resAlt,$keyAlt)['state']==='credited');
+  // Contradictory actual provider evidence is retained without undoing credit.
+  $mismatch=true;$contradiction=$bridge->staffRefresh($actor,'1',$staff);
+  check('staff verification contradiction flags review '.$provider,$contradiction['state']==='credited'&&$contradiction['review']);
+  $mismatch=false;$resolve=array_replace($staff,['resolve'=>true,'reason'=>'Synthetic matching provider evidence after comparison','key'=>bin2hex(random_bytes(16))]);
+  // Use fresh manager reauthentication window for the second half of this disposable fixture.
+  $p->prepare('DELETE FROM iam_reauth_window WHERE actor=?')->execute([$actor]);
+  $resolved=$bridge->staffRefresh($actor,'1',$resolve);
+  check('fresh matching proof clears only credited review '.$provider,$resolved['state']==='credited'&&!$resolved['review']&&$c->eventReport($actor,'1',$altPayEvent)['online_payments']['receipts_irr']===($provider==='zibal'?'125000':'250000'));
+  $p->prepare('DELETE FROM iam_reauth_window WHERE actor=?')->execute([$actor]);
+ }
+ $st=$settings->change(['kind'=>'payment','action'=>'configure','version'=>$st['version'],'credentials'=>$payCred]);
  // Refund record is a separate manual attestation; no provider call or new schema.
  $list=$c->paymentWorklist($actor,'1',['event'=>$event,'filter'=>'all','after'=>null,'limit'=>10]);
  check('actual package finance worklist projects ledger separately from intent',count($list['rows'])===1&&$list['rows'][0]['received_irr']==='125000'&&$list['rows'][0]['remaining_irr']==='125000'&&!$list['rows'][0]['can_record_external_refund']);

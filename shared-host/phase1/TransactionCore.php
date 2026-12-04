@@ -392,23 +392,23 @@ final class TransactionCore {
    $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$id,$event]);
    if(!$i||$i['provider']!==$provider||$i['authority']===null||in_array($i['state'],['prepared','dispatching'],true))throw new RuntimeException('payment unavailable');
    $this->audit($ev,$actor,'payment.staff_verification_requested','reservation',$i['reservation_id'],self::uuid(),$this->moment(),['intent'=>$id]);
-   return ['intent'=>$id,'provider'=>$i['provider'],'authority'=>$i['authority'],'amount_irr'=>(string)$i['amount_irr']];
+   return ['intent'=>$id,'provider'=>$i['provider'],'authority'=>$i['authority'],'amount_irr'=>(string)$i['amount_irr'],'review_stamp'=>$i['updated_at']];
   });
  }
  /** Clear a credited contradiction only after a new matching trusted verification
   * and explicit manager acknowledgement. Preserve historical contradictory observations. */
- public function resolveCreditedReview(string $actor,string $epoch,string $event,string $id,array $proof,string $reason,string $key):array{
+ public function resolveCreditedReview(string $actor,string $epoch,string $event,string $id,array $proof,string $reason,string $key,string $stamp):array{
   if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');self::payId($id);self::payId($key);
   if(!self::privateNote(trim($reason),250))throw new RuntimeException('invalid fields');$reason=trim($reason);
   self::fields($proof,['intent','provider','authority','outcome','amount_irr','receipt']);
-  return $this->atomic(function()use($actor,$epoch,$event,$id,$proof,$reason,$key){
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$proof,$reason,$key,$stamp){
    $ev=$this->lockScope($actor,$epoch,$event,'reports.read');foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
    $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$id,$event]);
    if(!$i||$i['state']!=='credited'||$proof['intent']!==$id||$proof['provider']!==$i['provider']||$proof['authority']!==$i['authority']||$proof['outcome']!=='verified'||$proof['amount_irr']!==(string)$i['amount_irr']||$proof['receipt']!==$i['receipt'])throw new RuntimeException('payment review unresolved');
    $receipt=$this->row("SELECT id FROM payment_entries WHERE reservation_id=? AND kind='receipt' AND method='online' AND amount_irr=? AND BINARY external_ref=BINARY ? AND source_key=? FOR UPDATE",[$i['reservation_id'],$i['amount_irr'],$i['receipt'],'online:'.$id]);
    if(!$receipt)throw new RuntimeException('payment review unresolved');
    $m=$this->moment();$old=$this->idem('payment-review-resolution',$actor,$key,[$event,$id,$reason],$m);if($old!==null)return $old;
-   if(!(bool)$i['review_required'])throw new RuntimeException('stale payment');
+   if(!(bool)$i['review_required']||$i['updated_at']!==$stamp)throw new RuntimeException('stale payment');
    $this->q('UPDATE payment_intents SET review_required=0,updated_at=? WHERE id=?',[$m,$id]);
    $out=$this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
    $this->auditAdjustment($ev,$actor,'payment.review_resolved','reservation',$i['reservation_id'],$key,$m,$reason,$this->paySafe($i),$out);

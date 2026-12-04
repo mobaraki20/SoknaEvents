@@ -35,8 +35,8 @@ final class CustomerPayment {
   $this->core->authorizeBackup($actor,$epoch,$b['username'],$b['password']);
   $d=$this->core->staffPaymentDescriptor($actor,$epoch,$b['event'],$b['intent'],$this->provider);
   if(!$b['resolve'])return $this->coordinator->refresh($d['intent']);
-  $p=$this->gateway->verify($d);
-  return $this->core->resolveCreditedReview($actor,$epoch,$b['event'],$d['intent'],$p,$b['reason'],$b['key']);
+  $stamp=$d['review_stamp'];unset($d['review_stamp']);$p=$this->gateway->verify($d);
+  return $this->core->resolveCreditedReview($actor,$epoch,$b['event'],$d['intent'],$p,$b['reason'],$b['key'],$stamp);
  }
  public function refresh(string $phone,string $res,string $key):array{
   $this->booking($phone,$res,$key);
