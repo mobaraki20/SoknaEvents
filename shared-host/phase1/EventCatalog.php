@@ -158,6 +158,15 @@ final class VenueLayout {
   if($capacity<1||$capacity>100000)throw new RuntimeException('invalid layout capacity');
   return ['capacity'=>$capacity,'seats'=>$count,'targets'=>$targets,'places'=>$places];
  }
+ /** Stable group selection contract, independent of browser, labels and client prices. */
+ public static function normalizeSelection(array $selection):array{
+  $out=[];$qty=0;foreach(self::list($selection,1240,1) as $p){if(!is_array($p))throw new RuntimeException('invalid seat selection');self::fields($p,['place','quantity']);$k=$p['place'];$n=$p['quantity'];if(!is_string($k)||!preg_match('/^(seat|section):[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$k)||isset($out[$k])||!is_int($n)||$n<1||$n>100000||$qty+$n>100000)throw new RuntimeException('invalid seat selection');$out[$k]=$n;$qty+=$n;}
+  ksort($out,SORT_STRING);return $out;
+ }
+ public static function selection(array $info,array $resolved,array $selection,array $occupied):array{
+  $places=[];$lines=[];$qty=0;foreach($selection as $key=>$n){$p=$info['places'][$key]??null;$t=$resolved[$key]??null;if(!$p||!$t||$p['state']!=='available'||$n>$p['capacity'])throw new RuntimeException('invalid or blocked place');if(($occupied[$key]??0)+$n>$p['capacity'])throw new RuntimeException('place unavailable');$tid=$t['type'];$price=(int)$t['price_irr'];if(!isset($lines[$tid]))$lines[$tid]=['quantity'=>0,'price'=>$price];if($lines[$tid]['price']!==$price)throw new RuntimeException('tariff mismatch');$lines[$tid]['quantity']+=$n;$qty+=$n;$places[]=['key'=>$key,'quantity'=>$n,'type'=>$tid,'label'=>$p['label']];}
+  if($qty+array_sum($occupied)>$info['capacity'])throw new RuntimeException('capacity insufficient');ksort($lines,SORT_STRING);return ['places'=>$places,'lines'=>$lines,'quantity'=>$qty];
+ }
  /** Return canonical assignment and effective tariff IDs. Every assigned type is validated against this event. */
  public static function prices(array $info,string $base,array $rules,array $tariffs):array{
   self::id($base);if(!isset($tariffs[$base]))throw new RuntimeException('invalid base tariff');$map=[];

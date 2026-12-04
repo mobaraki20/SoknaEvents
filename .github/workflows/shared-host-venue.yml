@@ -42,7 +42,7 @@ jobs:
           SOKNA_DISPOSABLE_DB: 'YES'
         run: |
           docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_venue_restore; CREATE DATABASE sokna_venue_migrate; GRANT ALL ON sokna_venue_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_venue_migrate.* TO 'events_qa'@'%';"
-          php8.3 shared-host/seating/test-venue.php
+          php8.3 shared-host/seating/test-allocation.php
   php82-visual:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
