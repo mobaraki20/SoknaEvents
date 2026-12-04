@@ -97,6 +97,8 @@ final class PortableWeb {
     '/api/registration/catalog'=>$this->checked($b,['event'],fn()=>$c->registrationCatalog($a,$e,$b['event'])),
     '/api/registration/page'=>$this->checked($b,['event','after','limit'],fn()=>$c->registrationPage($a,$e,$b['event'],$b['after'],$b['limit'])),
     '/api/sms/report'=>$this->smsReportEnabled?$c->smsReport($a,$e,$b):null,
+    '/api/payment/worklist'=>$this->smsReportEnabled?$c->paymentWorklist($a,$e,$b):null,
+    '/api/payment/external-refund'=>$this->smsReportEnabled?$c->recordExternalRefund($a,$e,$b):null,
     '/api/report/summary'=>$this->checked($b,['event'],fn()=>$c->eventReport($a,$e,$b['event'],$this->mediaDir)),
     '/api/hold'=>$c->holdStandard($a,$e,$b),
     '/api/guest-hold','/api/discount-hold','/api/code-hold'=>$this->hold($a,$e,$path,$b),

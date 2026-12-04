@@ -1,0 +1,39 @@
+// Uses the existing report session and request boundary.
+window.SoknaPaymentWorklist=(()=>{
+ const root=$('payment-worklist');if(!root)return {clear(){},ready(){}};
+ const form=$('external-refund-form'),rows=$('payment-rows'),msg=$('payment-work-note');
+ let event=null,next=null,selected=null,stamp=0,draft=null;
+ const states={prepared:'آماده ارسال',dispatching:'ارسال نامشخص',pending:'در انتظار',unknown:'نامشخص',credited:'دریافتی قطعی',review:'نیازمند بررسی',failed:'ناموفق'};
+ function resetForm(){selected=null;draft=null;form.reset();form.hidden=true;}
+ function clear(){stamp++;event=null;next=null;rows.replaceChildren();resetForm();root.hidden=true;msg.textContent='';$('payment-next').hidden=true;}
+ function ready(id){event=id;root.hidden=false;}
+ function line(text){const p=document.createElement('p');p.textContent=text;return p;}
+ async function load(after=null){
+  if(!event)return;const id=event,generation=++stamp,filter=$('payment-filter').value;
+  resetForm();rows.replaceChildren();next=null;$('payment-next').hidden=true;
+  const r=await request('payment/worklist',{event:id,filter,after,limit:30});
+  if(event!==id||stamp!==generation)return;
+  if(r.event!==id||!Array.isArray(r.rows))throw Error('پاسخ تراکنش نامعتبر است.');
+  for(const x of r.rows){
+   const el=document.createElement('div');el.className='report-metric';
+   el.append(line(states[x.state]||'—'),line('رزرو: '+x.reservation_id),line('درخواست: '+money(x.amount_irr)+' تومان · دریافتی: '+money(x.received_irr)+' تومان · برگشت: '+money(x.refunded_irr)+' تومان'),line('مشاهدات درگاه: '+fa(x.observations)+(x.review_required?' · نیازمند بررسی مسئول':'')+(!x.has_authority?' · شناسه درگاه ثبت نشده':'')));
+   if(x.can_record_external_refund===true){const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='ثبت برگشت انجام‌شده';b.onclick=()=>{resetForm();selected=x;form.hidden=false;$('refund-description').textContent='مانده قابل ثبت: '+money(x.remaining_irr)+' تومان';};el.append(b);}
+   rows.append(el);
+  }
+  next=r.next;$('payment-next').hidden=!next;msg.textContent=r.rows.length?'تراکنش‌های این صفحه: '+fa(r.rows.length):'تراکنشی در این فهرست نیست.';
+ }
+ function safeLoad(after){return run(async()=>{try{await load(after);}catch(e){msg.textContent=e.message;}});}
+ $('payment-load').onclick=()=>safeLoad(null);$('payment-next').onclick=()=>safeLoad(next);$('payment-filter').onchange=()=>safeLoad(null);$('refund-dismiss').onclick=resetForm;
+ form.onsubmit=e=>{e.preventDefault();run(async()=>{
+  if(!selected||!event)return;
+  const v={event,intent:selected.id,version:selected.reservation_version,amount_irr:form.elements.amount.value.trim(),method:form.elements.method.value,reference:form.elements.reference.value.trim(),reason:form.elements.reason.value.trim(),confirmed:form.elements.confirmed.checked,username:form.elements.username.value};
+  const fingerprint=JSON.stringify(v);
+  if(draft&&draft.fingerprint!==fingerprint){msg.textContent='نتیجه درخواست قبلی را بررسی کنید؛ برای جلوگیری از ثبت تکراری، همان درخواست را پیگیری کنید.';return;}
+  if(!draft)draft={fingerprint,key:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')};
+  try{const r=await request('payment/external-refund',{...v,key:draft.key,password:form.elements.password.value});if(r.mode!=='manager_attested_external')throw Error('نتیجه نامشخص');await loadReport();await load();msg.textContent='برگشت انجام‌شده در دفتر مالی ثبت شد. هیچ انتقال وجهی انجام نشد.';}
+  catch{msg.textContent='ثبت تأیید نشد. وضعیت دفتر مالی را بررسی کنید یا همان درخواست را دوباره ارسال کنید.';}
+  finally{form.elements.password.value='';}
+ });};
+ window.addEventListener('pagehide',clear);
+ return {clear,ready};
+})();

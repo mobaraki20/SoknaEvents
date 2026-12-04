@@ -750,6 +750,70 @@ final class TransactionCore {
   });
  }
  /** Local financial/attendance report. Finance SQL is never executed for a report-only actor. */
+ /** Finance worklist: one row per intent; no phone, raw gateway response, authority or account fingerprint. */
+ public function paymentWorklist(string $actor,string $epoch,array $b):array{
+  if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');
+  self::fields($b,['event','filter','after','limit']);$event=self::id($b['event']);$after=$b['after'];$limit=$b['limit'];$filter=$b['filter'];
+  if($after!==null)self::payId($after);
+  if(!is_int($limit)||$limit<1||$limit>100||!in_array($filter,['attention','all'],true))throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$event,$after,$limit,$filter){
+   $this->lockScope($actor,$epoch,$event,'reports.read');$this->requirePermission($actor,$event,'reports.finance');
+   $sql="SELECT i.id,i.reservation_id,i.state,i.review_required,i.amount_irr,i.updated_at,r.status AS reservation_status,r.version AS reservation_version,r.admitted_count,
+    (SELECT COALESCE(SUM(p.amount_irr),0) FROM payment_entries p WHERE p.reservation_id=r.id AND p.kind='receipt' AND p.method='online') AS received_irr,
+    (SELECT COALESCE(SUM(p.amount_irr),0) FROM payment_entries p JOIN refunds f ON f.refund_entry_id=p.id JOIN payment_entries receipt ON receipt.id=f.receipt_entry_id WHERE receipt.reservation_id=r.id AND receipt.method='online') AS refunded_irr,
+    (SELECT COUNT(*) FROM payment_observations o WHERE o.intent_id=i.id) AS observations,
+    CASE WHEN i.authority IS NULL THEN 0 ELSE 1 END AS has_authority
+    FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE r.event_id=?";
+   $args=[$event];if($filter==='attention')$sql.=" AND (i.review_required=1 OR i.state IN('dispatching','pending','unknown','review') OR (i.state='credited' AND r.status='cancelled' AND (SELECT COALESCE(SUM(p.amount_irr),0) FROM payment_entries p WHERE p.reservation_id=r.id AND p.kind='refund')<i.amount_irr))";
+   if($after!==null){$sql.=' AND i.id>?';$args[]=$after;}
+   $rows=$this->q($sql.' ORDER BY i.id LIMIT '.($limit+1),$args)->fetchAll(PDO::FETCH_ASSOC);
+   $more=count($rows)>$limit;if($more)array_pop($rows);
+   foreach($rows as &$r){
+    foreach(['reservation_version','admitted_count','observations'] as $k)$r[$k]=(int)$r[$k];
+    foreach(['amount_irr','received_irr','refunded_irr'] as $k)$r[$k]=(string)$r[$k];
+    $r['review_required']=(bool)$r['review_required'];$r['has_authority']=(bool)$r['has_authority'];$r['updated_at']=self::iso($r['updated_at']);
+    $r['remaining_irr']=(string)((int)$r['received_irr']-(int)$r['refunded_irr']);
+    $r['can_record_external_refund']=$r['state']==='credited'&&!$r['review_required']&&$r['reservation_status']==='cancelled'&&$r['admitted_count']===0&&(int)$r['remaining_irr']>0&&$this->hasPermission($actor,$event,'payments.refund')&&$this->hasPermission($actor,$event,'iam.manage');
+   }unset($r);
+   return ['event'=>$event,'filter'=>$filter,'rows'=>$rows,'next'=>$more?end($rows)['id']:null];
+  });
+ }
+ /** Record a refund already completed OUTSIDE the application by the manager.
+  * This is a manual ledger entry, not gateway verification or a money transfer.
+  * Original online receipt/intent remain immutable; existing refunds relation links the entries.
+  */
+ public function recordExternalRefund(string $actor,string $epoch,array $b):array{
+  if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');
+  self::fields($b,['event','intent','version','amount_irr','method','reference','reason','key','confirmed','username','password']);
+  $event=self::id($b['event']);$id=$b['intent'];self::payId($id);$key=$b['key'];self::payId($key);
+  $version=$b['version'];$amount=$b['amount_irr'];$method=$b['method'];$reference=$b['reference'];$reason=$b['reason'];
+  if(!is_int($version)||$version<1||$version>=2147483647||!is_string($amount)||!preg_match('/^[1-9][0-9]{0,17}$/D',$amount)||(int)$amount>100000000000000000||!in_array($method,['card_to_card','pos','cash'],true)||!is_string($reference)||!preg_match('/^[A-Za-z0-9_-]{6,80}$/D',$reference)||!is_string($reason)||!self::privateNote(trim($reason),250)||$b['confirmed']!==true||!is_string($b['username'])||!is_string($b['password']))throw new RuntimeException('invalid fields');
+  // Reuse manager reauthentication and check the hash again under the mutation lock.
+  $hash=$this->managerReauth($actor,$epoch,$b['username'],$b['password'],null);$reason=trim($reason);
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$key,$version,$amount,$method,$reference,$reason,$hash){
+   $ev=$this->lockScope($actor,$epoch,$event,'reports.read');
+   foreach(['reports.finance','payments.refund','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
+   $u=$this->row('SELECT password_hash FROM users WHERE id=?',[$actor]);if(!$u||!hash_equals($hash,$u['password_hash']))throw new RuntimeException('invalid reauthentication');
+   $moment=$this->moment();$source='external-refund:'.hash('sha256',$method.'|'.strtoupper($reference));
+   $old=$this->idem('external-online-refund',$actor,$key,[$event,$id,$version,$amount,$method,$source,$reason],$moment);if($old!==null)return $old;
+   $r=$this->row('SELECT r.* FROM reservations r JOIN payment_intents i ON i.reservation_id=r.id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$id,$event]);
+   $i=$this->row('SELECT * FROM payment_intents WHERE id=? FOR UPDATE',[$id]);
+   if(!$r||!$i||$i['state']!=='credited'||$i['review_required']||$r['status']!=='cancelled'||(int)$r['admitted_count']!==0||$this->row('SELECT 1 FROM admissions WHERE reservation_id=? LIMIT 1',[$r['id']]))throw new RuntimeException('adjustment unavailable');
+   if((int)$r['version']!==$version)throw new RuntimeException('stale reservation');
+   $receipt=$this->row("SELECT * FROM payment_entries WHERE reservation_id=? AND kind='receipt' AND method='online' AND source_key=? FOR UPDATE",[$r['id'],'online:'.$id]);
+   if(!$receipt||(string)$receipt['amount_irr']!==(string)$i['amount_irr']||$receipt['external_ref']!==$i['receipt'])throw new RuntimeException('adjustment unavailable');
+   $returned=(int)$this->q("SELECT COALESCE(SUM(amount_irr),0) FROM payment_entries WHERE reservation_id=? AND kind='refund'",[$r['id']])->fetchColumn();
+   if((int)$amount>(int)$receipt['amount_irr']-$returned)throw new RuntimeException('refund exceeds balance');
+   if($this->row('SELECT 1 FROM payment_entries WHERE source_key=?',[$source]))throw new RuntimeException('idempotency mismatch');
+   $entry=self::uuid();
+   $this->q("INSERT INTO payment_entries(id,reservation_id,kind,amount_irr,method,source_key,actor_id,occurred_at,reason) VALUES(?,?,'refund',?,?,?,?,?,?)",[$entry,$r['id'],$amount,$method,$source,$actor,$moment,$reason]);
+   $this->q("INSERT INTO refunds(id,receipt_entry_id,amount_irr,status,idempotency_key,refund_entry_id,reason) VALUES(?,?,?,'verified',?,?,?)",[self::uuid(),$receipt['id'],$amount,$source,$entry,$reason]);
+   $this->q('UPDATE reservations SET version=version+1 WHERE id=?',[$r['id']]);
+   $out=['reservation'=>$r['id'],'intent'=>$id,'version'=>$version+1,'recorded_irr'=>$amount,'remaining_irr'=>(string)((int)$receipt['amount_irr']-$returned-(int)$amount),'mode'=>'manager_attested_external'];
+   $this->auditAdjustment($ev,$actor,'payment.external_refund_recorded','reservation',$r['id'],$key,$moment,$reason,['version'=>$version,'remaining_irr'=>(string)((int)$receipt['amount_irr']-$returned)],$out);
+   return $this->finish('external-online-refund',$actor,$key,$out);
+  });
+ }
  public function eventReport(string $actor,string $epoch,string $event,?string $mediaRoot=null):array{
   return $this->atomic(function()use($actor,$epoch,$event,$mediaRoot){
    $ev=$this->lockScope($actor,$epoch,$event,'reports.read');$moment=$this->moment();
@@ -766,7 +830,7 @@ final class TransactionCore {
     $online=$this->row("SELECT COUNT(*) total, COUNT(CASE WHEN p.state='prepared' THEN 1 END) prepared, COUNT(CASE WHEN p.state='dispatching' THEN 1 END) dispatching, COUNT(CASE WHEN p.state='pending' THEN 1 END) pending, COUNT(CASE WHEN p.state='unknown' THEN 1 END) unknown, COUNT(CASE WHEN p.state='credited' THEN 1 END) credited, COUNT(CASE WHEN p.state='review' THEN 1 END) review, COUNT(CASE WHEN p.state='failed' THEN 1 END) failed, COUNT(CASE WHEN p.review_required=1 THEN 1 END) review_required FROM payment_intents p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=?",[$event]);
     $online=array_map('intval',$online);
     // Ledger is authoritative; ambiguous intent amounts are never counted as receipts.
-    $actual=$this->row("SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE 0 END),0) receipts_irr, COALESCE(SUM(CASE WHEN p.kind='refund' THEN p.amount_irr ELSE 0 END),0) refunds_irr FROM payment_entries p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=? AND p.method='online'",[$event]);
+    $actual=$this->row("SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE 0 END),0) receipts_irr, COALESCE(SUM(CASE WHEN p.kind='refund' THEN p.amount_irr ELSE 0 END),0) refunds_irr FROM payment_entries p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=? AND (p.method='online' OR (p.kind='refund' AND EXISTS(SELECT 1 FROM refunds f JOIN payment_entries original ON original.id=f.receipt_entry_id WHERE f.refund_entry_id=p.id AND original.reservation_id=p.reservation_id AND original.kind='receipt' AND original.method='online')))",[$event]);
     $result['online_payments']=$online+array_map('strval',$actual);
    }
    if($mediaRoot!==null)$result['visual']=(new VisualSnapshot(self::mediaRoot($mediaRoot)))->decode($this->visualDescriptor($this->activeBrand($ev['org_id'])));return $result;

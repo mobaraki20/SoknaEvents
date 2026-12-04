@@ -107,6 +107,12 @@ check('payment review report has no provider identifiers or customer data',array
 q($p,"DELETE FROM role_permissions WHERE role_id=? AND permission='reports.finance'",[id(2)]);
 $report=$g->eventReport(id(1),'1',id(10));check('report-only actor receives no financial payment evidence',$report['finance']===null&&!isset($report['online_payments']));
 q($p,'INSERT INTO role_permissions VALUES(?,?)',[id(2),'reports.finance']);
+$list=$g->paymentWorklist(id(1),'1',['event'=>id(10),'filter'=>'attention','after'=>null,'limit'=>10]);
+check('financial worklist exposes credited contradiction and authoritative receipt',count($list['rows'])===1&&$list['rows'][0]['review_required']&&$list['rows'][0]['received_irr']==='125000'&&!isset($list['rows'][0]['authority'],$list['rows'][0]['provider']));
+check('worklist scopes ambiguous dispatch to correct event',$g->paymentWorklist(id(1),'1',['event'=>id(18),'filter'=>'attention','after'=>null,'limit'=>10])['rows'][0]['state']==='dispatching');
+q($p,"DELETE FROM role_permissions WHERE role_id=? AND permission='reports.finance'",[id(2)]);
+reject(fn()=>$g->paymentWorklist(id(1),'1',['event'=>id(10),'filter'=>'all','after'=>null,'limit'=>10]),'forbidden','worklist denies report-only staff');
+q($p,'INSERT INTO role_permissions VALUES(?,?)',[id(2),'reports.finance']);
 $root=sys_get_temp_dir().'/payment-backup-'.bin2hex(random_bytes(16));mkdir($root,0700);foreach(['media','work','target','bad'] as $d)mkdir($root.'/'.$d,0700);
 $pw='Synthetic payment recovery only 1405!';
 $release=Installer::RELEASE;
