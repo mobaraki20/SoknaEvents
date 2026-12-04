@@ -21,6 +21,8 @@ final class ProviderSettings {
  private function path():string{return $this->root.'/providers.json';}
  private static function credentials(string $kind,array $b):void{
   if($kind==='sms'){
+   if(isset($b['provider'])&&$b['provider']!=='kavenegar'){if(!is_string($b['provider']))throw new RuntimeException('invalid provider');AlternateSmsGateway::validate($b['provider'],$b);return;}
+   if(isset($b['provider']))unset($b['provider']);
    self::fields($b,['api_key','otp_template','sender']);
    foreach($b as $v)if(!is_string($v))throw new RuntimeException('invalid fields');
    OtpSmsSender::validate($b['api_key'],$b['otp_template']);
@@ -51,14 +53,14 @@ final class ProviderSettings {
   return ($v['phase']??null)!=='seeded';
  }
  private function active(array $v,string $kind):bool{
-  if(!self::qualified($kind)||!extension_loaded('curl')||($v[$kind]['enabled']??false)!==true)return false;
+  if(($kind==='sms'&&($v['sms']['credentials']['provider']??'kavenegar')==='faraz')||!self::qualified($kind)||!extension_loaded('curl')||($v[$kind]['enabled']??false)!==true)return false;
   // A restored copy cannot initiate new external effects until reconciled.
   if($this->restored())return false;
   return $kind!=='payment'||$this->active($v,'sms');
  }
  public function status():array{
   $v=$this->read();return ['version'=>$v['version'],'curl'=>extension_loaded('curl'),'recovery_review_required'=>$this->restored(),
-   'sms'=>['provider'=>'kavenegar','configured'=>$v['sms']!==null,'qualified'=>self::qualified('sms'),'active'=>$this->active($v,'sms')],
+   'sms'=>['provider'=>$v['sms']['credentials']['provider']??'kavenegar','configured'=>$v['sms']!==null,'qualified'=>self::qualified('sms'),'active'=>$this->active($v,'sms')],
    'payment'=>['provider'=>'zarinpal','configured'=>$v['payment']!==null,'qualified'=>self::qualified('payment'),'active'=>$this->active($v,'payment')]];
  }
  /** Caller holds exclusive runtime lock and has reauthenticated the installation manager. */
@@ -86,14 +88,20 @@ final class ProviderSettings {
  public static function assemble(array $cfg,TransactionCore $core,TicketKeyring $ring,#[\SensitiveParameter] array $sms,#[\SensitiveParameter] ?array $payment=null,?\Closure $smsTransport=null,?\Closure $paymentTransport=null):array{
   self::credentials('sms',$sms);if($payment!==null)self::credentials('payment',$payment);
   $url=$cfg['origin'].$cfg['prefix'].'/events-public.html';
-  $otp=new OtpSmsSender($sms['api_key'],$sms['otp_template'],$smsTransport);
-  $gateway=new KavenegarTicketGateway($sms['api_key'],$sms['sender'],$smsTransport);
-  $delivery=new TicketSmsService($core,'kavenegar',$gateway->account(),$gateway->template(),$url,$gateway->send(...),$gateway->status(...));
+  $provider=$sms['provider']??'kavenegar';
+  if($provider==='kavenegar'){
+   $otp=new OtpSmsSender($sms['api_key'],$sms['otp_template'],$smsTransport);$sender=$otp->send(...);
+   $gateway=new KavenegarTicketGateway($sms['api_key'],$sms['sender'],$smsTransport);
+  }else{
+   if($provider==='faraz')throw new RuntimeException('Faraz response contract not qualified');
+   $gateway=new AlternateSmsGateway($provider,$sms,$smsTransport);$sender=$gateway->otp(...);
+  }
+  $delivery=new TicketSmsService($core,$provider,$gateway->account(),$gateway->template(),$url,$gateway->send(...),$gateway->status(...));
   $pay=null;if($payment!==null){
    $g=new ZarinpalGateway($payment['merchant_id'],$url,$paymentTransport);
    $pay=new CustomerPayment($core,$ring,$g->provider(),$g,$g->redirect(...));
   }
-  return ['sender'=>$otp->send(...),'sms'=>$delivery,'payment'=>$pay];
+  return ['sender'=>$sender,'sms'=>$delivery,'payment'=>$pay];
  }
  public function services(array $cfg,TransactionCore $core,TicketKeyring $ring):?array{
   $v=$this->read();if(!$this->active($v,'sms'))return null;

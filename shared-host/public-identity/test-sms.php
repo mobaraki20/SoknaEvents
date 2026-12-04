@@ -13,7 +13,7 @@ reject(fn()=>S::otpRequest('faraz',$m,$code,'123'),'missing Faraz line rejected'
 reject(fn()=>S::otpRequest('kavenegar',$m,$code,'../template'),'bad template token rejected');
 reject(fn()=>S::reportRequest('faraz','123'),'unverified Faraz report unavailable');
 reject(fn()=>S::reportRequest('smsir','../123'),'invalid report identifier rejected');
-check('SMS.ir status unknown until documented mapping',S::deliveryState('smsir',1)==='unknown'&&S::deliveryState('faraz',1)==='unknown');
+check('SMS.ir documented handset delivery and Faraz unknown mapping',S::deliveryState('smsir',1)==='delivered'&&S::deliveryState('smsir',5)==='sent'&&S::deliveryState('faraz',1)==='unknown');
 $wire=fn($id,$status)=>json_encode(['return'=>['status'=>200],'entries'=>[['messageid'=>$id,'status'=>$status]]]);
 check('accepted is not delivered',S::kavenegarResponse(200,$wire('123',1))['state']==='accepted');
 check('documented delivered state',S::kavenegarResponse(200,$wire('123',10),'123')['state']==='delivered');
@@ -31,4 +31,14 @@ reject(fn()=>S::reconcile($p,S::result('smsir','sent','123')),'cross provider re
 reject(fn()=>S::reconcile($p,S::result('kavenegar','sent','999')),'cross receipt reconciliation rejected');
 $report=S::safeReport($d,'ticket_link',$m);check('report excludes full phone, provider receipt and credentials',$report['recipient_mask']==='0912*****00'&&!str_contains(json_encode($report),$m)&&!isset($report['message_id'],$report['provider_code']));
 check('manual resend only for definite failure and non-OTP',S::safeReport($f,'ticket_link',$m)['may_offer_manual_resend']&&!S::safeReport($f,'otp',$m)['may_offer_manual_resend']&&!S::safeReport(S::result('kavenegar','unknown'),'ticket_link',$m)['may_offer_manual_resend']);
+$v=fn($id,$code)=>json_encode(['status'=>1,'data'=>['messageId'=>$id,'deliveryState'=>$code]]);
+check('SMS.ir verify returns accepted not delivered',S::smsirResponse(200,$v(123,1),'verify')['state']==='accepted');
+check('SMS.ir report binds exact ID and handset status',S::smsirResponse(200,$v(123,1),'report','123')['state']==='delivered'&&S::smsirResponse(200,$v(124,1),'report','123')['state']==='unknown');
+check('SMS.ir carrier status not delivery',S::smsirResponse(200,$v(123,5),'report','123')['state']==='sent');
+check('SMS.ir one message only, not pack ID',S::smsirResponse(200,'{"status":1,"data":{"packId":"some-id","messageIds":[123]}}','bulk')['message_id']==='123'&&S::smsirResponse(200,'{"status":1,"data":{"messageIds":[123,124]}}','bulk')['state']==='unknown');
+check('SMS.ir response failure stays unknown',S::smsirResponse(503,$v(123,1),'report','123')['state']==='unknown');
+$meli=fn($value,$status=1)=>json_encode(['Value'=>$value,'RetStatus'=>$status,'StrRetStatus'=>'Ok']);
+check('Meli successful REST envelope and large ID',S::meliResponse(200,$meli('123456789012345678'))['state']==='accepted');
+check('Meli failed envelope never claims delivery',S::meliResponse(200,$meli('1',0),'123')['state']==='unknown');
+check('Meli single-ID report maps documented delivery',S::meliResponse(200,$meli('1'),'123')['state']==='delivered'&&S::meliResponse(200,$meli('400'),'123')['state']==='accepted');
 echo "LOCAL_SMS_CONTRACT_QA_PASS\n";

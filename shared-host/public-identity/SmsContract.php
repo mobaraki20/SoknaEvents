@@ -61,7 +61,8 @@ final class SmsContract {
         return match($provider) {
             'kavenegar'=>match($code) {1,2=>'accepted',4,5=>'sent',10=>'delivered',6,11,13,14=>'failed',default=>'unknown'},
             'melipayamak'=>match($code) {400=>'accepted',0,8,200=>'sent',1=>'delivered',-1,2,3,16,35,300,500=>'failed',default=>'unknown'},
-            // No guessed status mappings. SMS.ir and Faraz wire/state dictionaries are outstanding.
+            // SMS.ir official SDK resources/lang/fa.php; carrier receipt is not handset delivery.
+            'smsir'=>match($code) {1=>'delivered',2,4,6,7=>'failed',3,5=>'sent',default=>'unknown'},
             default=>'unknown',
         };
     }
@@ -83,6 +84,36 @@ final class SmsContract {
         $id=self::identifier($rows[0]['messageid']??null);$code=self::intCode($rows[0]['status']??null);
         if($id===null||$code===null||($expectedId!==null&&$id!==$expectedId))return $unknown;
         return self::result('kavenegar',self::deliveryState('kavenegar',$code),$id,(string)$code);
+    }
+    /** SMS.ir v1 documented JSON envelopes. Do not confuse a pack ID with a message ID. */
+    public static function smsirResponse(int $httpCode,string $json,string $operation,?string $expectedId=null):array{
+        self::require(in_array($operation,['verify','bulk','report'],true)&&($operation==='report'?self::identifier($expectedId)!==null:$expectedId===null));
+        $unknown=self::result('smsir','unknown',$expectedId);
+        if($httpCode!==200||strlen($json)>65536)return $unknown;
+        try{$b=json_decode($json,true,16,JSON_THROW_ON_ERROR|JSON_BIGINT_AS_STRING);}catch(\JsonException){return $unknown;}
+        if(!is_array($b)||($b['status']??null)!==1||!is_array($b['data']??null))return $unknown;
+        $d=$b['data'];
+        if($operation==='bulk'){
+            $ids=$d['messageIds']??null;if(!is_array($ids)||!array_is_list($ids)||count($ids)!==1)return $unknown;
+            $id=self::identifier($ids[0]);
+        }else $id=self::identifier($d['messageId']??null);
+        if($id===null||($expectedId!==null&&$id!==$expectedId))return $unknown;
+        if($operation!=='report')return self::result('smsir','accepted',$id,'1');
+        $code=self::intCode($d['deliveryState']??null);
+        return $code===null?$unknown:self::result('smsir',self::deliveryState('smsir',$code),$id,(string)$code);
+    }
+    /** Meli REST returns a single Value, with RetStatus envelope.
+     * GetDeliveries2 has no echoed message ID: bind to the exact single-ID request.
+     * No status on an unsuccessful HTTP/envelope is treated as delivery. */
+    public static function meliResponse(int $httpCode,string $json,?string $expectedId=null):array{
+        if($expectedId!==null)self::require(self::identifier($expectedId)!==null);
+        $unknown=self::result('melipayamak','unknown',$expectedId);
+        if($httpCode!==200||strlen($json)>65536)return $unknown;
+        try{$b=json_decode($json,true,16,JSON_THROW_ON_ERROR|JSON_BIGINT_AS_STRING);}catch(\JsonException){return $unknown;}
+        if(!is_array($b)||($b['RetStatus']??null)!==1||!is_string($b['StrRetStatus']??null)||!is_string($b['Value']??null))return $unknown;
+        if($expectedId===null)return self::meliSendValue($b['Value']);
+        if(!preg_match('/^-?[0-9]{1,6}$/D',$b['Value']))return $unknown;
+        $code=(int)$b['Value'];return self::result('melipayamak',self::deliveryState('melipayamak',$code),$expectedId,(string)$code);
     }
     /** National provider's documented return value, after envelope is verified separately. */
     public static function meliSendValue(string $value): array {
