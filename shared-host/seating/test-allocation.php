@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-// The planner's real DB test prepares all ordinary-account fixtures. This follow-on adds an isolated internal table, not a supported install profile.
+// The planner's real DB test prepares all ordinary-account fixtures. This follow-on tests the gated synthetic allocation profile.
 require __DIR__.'/test-venue.php';
 use SoknaEvents\SharedHost\TransactionCore;use SoknaEvents\SharedHost\AutomaticOffers;use SoknaEvents\TicketKeyring;use SoknaEvents\Recovery\BusinessSnapshot;use SoknaEvents\Install\Installer;use SoknaEvents\Update\MigrationJournal;
 function execute(PDO $p,string $sql,array $args=[]):void{$s=$p->prepare($sql);$s->execute($args);}
@@ -52,5 +52,30 @@ $ring3=new TicketKeyring($new3['keys'],'initial');$seatTicket=$g3->retrieveTicke
 $historic=$g3->retrieveTicket($actor,'2',$ga,$gaReservation,$ring3,null,$dest3.'/media');check('historical GA ticket unchanged in allocation restore',$historic===$ticket);
 // Mutating historical labels without changing the map must block backup; do not silently restore a wrong seat.
 execute($p,"UPDATE seat_allocations SET label_snapshot='invalid historical seat' WHERE reservation_id=?",[$h2['reservation_id']]);$badWork=root();reject(fn()=>BusinessSnapshot::capture($p,$r.'/media',$cfg['keys'],$full,Installer::RELEASE,$badWork,$pass),'allocation historical identity mismatch','inconsistent allocation backup rejected');
-echo "INTERNAL_ALLOCATION_QA_PASS; RECOVERY QA PASS; HTTP SALES AND SIGNED UPGRADE NOT QUALIFIED\n";
+// Exercise the exact signed 28→31 plan against a disposable ordinary-account database.
+// This qualifies the new journal, not the fixed updater already installed by an older release.
+require_once __DIR__.'/../recovery/BackupWorker.php';
+$migration=Installer::connectSchema($mc['db'],$old,$mc['schema']);
+// Only the two empty candidate tables on the dedicated fingerprint fixture are reset.
+$migration->exec('DROP TABLE event_seating');$migration->exec('DROP TABLE venue_layouts');
+$sourceFingerprint=MigrationJournal::fingerprint($migration);$steps=[];
+foreach([...MigrationJournal::VENUE_TABLES,MigrationJournal::ALLOCATION_SQL] as $sql){$before=MigrationJournal::fingerprint($migration);$migration->exec($sql);$steps[]=['before'=>$before,'after'=>MigrationJournal::fingerprint($migration),'sql'=>$sql];}
+check('reviewed three additive steps equal exact clean 31-table schema',MigrationJournal::fingerprint($migration)===MigrationJournal::fingerprint($p3));
+Installer::assertAllocationMigration($old,$full,$migration,$steps);
+foreach(['seat_allocations','event_seating','venue_layouts'] as $name)$migration->exec('DROP TABLE '.$name);
+check('isolated 28-table source fingerprint restored for journal test',MigrationJournal::fingerprint($migration)===$sourceFingerprint);
+$pair=sodium_crypto_sign_keypair();$sk=sodium_crypto_sign_secretkey($pair);file_put_contents($mroot.'/release-trust.pub',base64_encode(sodium_crypto_sign_publickey($pair)));chmod($mroot.'/release-trust.pub',0600);
+$from=hash('sha256',$old);$to=hash('sha256',$full);$raw=json_encode(['format'=>MigrationJournal::ALLOCATION_FORMAT,'product'=>'sokna-events','from'=>$from,'to'=>$to,'steps'=>$steps],JSON_THROW_ON_ERROR);$sig=sodium_crypto_sign_detached($raw,$sk);sodium_memzero($sk);sodium_memzero($pair);
+$journal=new MigrationJournal($mroot);reject(fn()=>$journal->validatePlan($raw.' ',$sig,$from,$to),'migration signature','tampered signed seat migration rejected');
+// Maintenance uses the active core schema beside its own source. Populate that path only in disposable CI.
+$activeSchema=__DIR__.'/../recovery/schema.sql';if(file_exists($activeSchema)||is_link($activeSchema))throw new RuntimeException('fixture schema path exists');
+$lock=\SoknaEvents\Recovery\Maintenance::lock($mroot,true);
+try{
+ file_put_contents($activeSchema,$old,LOCK_EX);
+ $point=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($migration,$mroot,$mc);
+ $state=$journal->start($migration,$raw,$sig,$from,$to,$point['receipt']);check('signed allocation journal starts with verified native recovery point',$state['next']===0&&$state['phase']==='checkpoint');
+ for($idx=0;$idx<3;$idx++){$state=$journal->step($migration,$raw,$sig);check('signed allocation DDL checkpoint '.($idx+1),$state['next']===$idx+1&&$state['fingerprint']===$steps[$idx]['after']);}
+ check('signed journal completes actual 31-table DDL without publishing release',$state['phase']==='schema_complete'&&MigrationJournal::fingerprint($migration)===MigrationJournal::fingerprint($p3));
+}finally{if(is_file($activeSchema))unlink($activeSchema);flock($lock,LOCK_UN);fclose($lock);}
+echo "INTERNAL_ALLOCATION_QA_PASS; RECOVERY AND SIGNED DDL JOURNAL PASS; HTTP SALES AND FIXED-LOADER UPGRADE NOT QUALIFIED\n";
 
