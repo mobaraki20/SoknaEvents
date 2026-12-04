@@ -1,4 +1,5 @@
 name: Shared hosting payment transaction candidate
+run-name: ${{ contains(github.event.head_commit.message, '[private-runtime-only]') && 'Public runtime dependency retrieval only (NOT product QA)' || 'Shared hosting payment transaction candidate' }}
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
@@ -38,11 +39,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: |
+      - name: Install public CI test dependencies
+        if: "!contains(github.event.head_commit.message, '[private-runtime-only]')"
+        run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-gd php8.3-zip php8.3-mbstring
           find shared-host/phase1 -maxdepth 1 -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
       - name: Actual synthetic payment transaction
+        if: "!contains(github.event.head_commit.message, '[private-runtime-only]')"
         env:
           DB_CONTAINER: ${{ job.services.db.id }}
           SOKNA_DISPOSABLE_DB: 'YES'
@@ -55,6 +59,7 @@ jobs:
           docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_pay_migration; CREATE DATABASE sokna_pay_mig_ref; CREATE DATABASE sokna_pay_mig_fresh; CREATE DATABASE sokna_pay_mig_restore; GRANT ALL ON sokna_pay_migration.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_mig_ref.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_mig_fresh.* TO 'events_qa'@'%'; GRANT ALL ON sokna_pay_mig_restore.* TO 'events_qa'@'%';"
           php8.3 -d memory_limit=128M shared-host/payment/test-payment-migration.php
       - name: Build and verify exact portable 27-table QA ZIP
+        if: "!contains(github.event.head_commit.message, '[private-runtime-only]')"
         env:
           SOKNA_FACTORY_SCHEMA: payment-v2
           SOKNA_DISPOSABLE_DB: 'YES'
@@ -86,6 +91,7 @@ jobs:
           sha256sum -c "$RUNNER_TEMP/payment-package.sha"
 
       - name: Build and verify exact portable 28-table delivery QA ZIP
+        if: "!contains(github.event.head_commit.message, '[private-runtime-only]')"
         env:
           SOKNA_FACTORY_SCHEMA: delivery-v3
           SOKNA_DISPOSABLE_DB: 'YES'
@@ -117,6 +123,7 @@ jobs:
           sha256sum -c "$RUNNER_TEMP/delivery-package.sha"
 
       - name: Exact package checkout browser with local synthetic providers
+        if: "!contains(github.event.head_commit.message, '[private-runtime-only]')"
         env:
           SOKNA_DISPOSABLE_DB: 'YES'
           DB_CONTAINER: ${{ job.services.db.id }}
@@ -143,7 +150,7 @@ jobs:
       # No source secrets, owner ZIP, or project credentials are inputs or outputs.
       # This is not a release gate; it runs only on the explicit development marker.
       - name: Obtain public Debian packages for isolated local private-package QA
-        if: matrix.engine == 'MariaDB 10.6' && contains(github.event.head_commit.message, '[private-local-qa-deps]')
+        if: matrix.engine == 'MariaDB 10.6' && (contains(github.event.head_commit.message, '[private-local-qa-deps]') || contains(github.event.head_commit.message, '[private-runtime-only]'))
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -151,14 +158,14 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP/sokna-private-deps:/out" debian:trixie-slim sh -euxc '
             apt-get update
             cd /out/php
-            apt-get download php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl libonig5
+            apt-get download php8.4-cli php8.4-common php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl libonig5
             sha256sum *.deb > SHA256SUMS
             cd /out/db
             apt-get download mariadb-server-core mariadb-client-core mariadb-server mariadb-client libaio1t64 liburing2 libnuma1
             sha256sum *.deb > SHA256SUMS
           '
       - name: Export public PHP dependency packages only
-        if: matrix.engine == 'MariaDB 10.6' && contains(github.event.head_commit.message, '[private-local-qa-deps]')
+        if: matrix.engine == 'MariaDB 10.6' && (contains(github.event.head_commit.message, '[private-local-qa-deps]') || contains(github.event.head_commit.message, '[private-runtime-only]'))
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -167,7 +174,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       - name: Export public DB dependency packages only
-        if: matrix.engine == 'MariaDB 10.6' && contains(github.event.head_commit.message, '[private-local-qa-deps]')
+        if: matrix.engine == 'MariaDB 10.6' && (contains(github.event.head_commit.message, '[private-local-qa-deps]') || contains(github.event.head_commit.message, '[private-runtime-only]'))
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
