@@ -11,3 +11,12 @@
 
 ## Decision rule (English)
 Simplicity is a binding owner requirement. Prefer a monolith, one database, minimal dependencies, and the simplest tested control that addresses a concrete product need or demonstrated security/reliability risk. Record why a new component is necessary and why a simpler option is insufficient; defer speculative complexity. Obtain separate owner approval before material architectural or operational complexity. Preserve required security guarantees, historical evidence, and working code. Keep test complexity out of the product. Read START-HERE-FA.md and handoff/OPEN-GATES-FA.md in Library. No Cafe changes, main writes, merges, deployment or installation; synthetic QA only.
+
+
+## دستور دائمی اجرای مأموریت تحویل (۴ دسامبر ۲۰۲۶)
+- پیام کوتاه «ادامه بده» پس از این دستور به معنی ادامه کل مأموریت مصوب سامانه تا تحویل محصول یکپارچه است، نه فقط انجام یک زیرمرحله و بازگشت برای گرفتن دستور تکراری.
+- از آخرین commit تجمعی معتبر روی شاخه dev/shared-host-mysql-mariadb-20261203 و سند مرجع تجمعی Library در /SoknaEvents/SOKNA-EVENTS-CUMULATIVE-20261204-FA.md ادامه دهید. آزمون موفق را فقط در صورت تأثیر تغییر یا ضرورت پذیرش همان بسته دقیق تکرار کنید؛ نتیجه جدید، تکراری و تاریخی را جدا کنید.
+- هدف یک محصول قابل نصب روی هاست اشتراکی متعارف WordPress با PHP 8.3+ و MySQL/MariaDB، بدون الزام SSH/Root/Docker، در دامنه یا زیرپوشه، با نصب، ارتقا، پشتیبان و بازیابی استاندارد است؛ نه سازگاری صرفاً با یک مقصد مشخص. PostgreSQL و نسخه 0.4.75 مرجع تاریخی‌اند.
+- حفظ تجربه‌های کافه و dev26 و کارخانه موجود؛ عدم ایجاد مخزن، معماری یا زیرساخت موازی. امکانات مصوب را از UI تا هسته، پرداخت، پیامک، گزارش و بلیت به‌صورت تجمعی کامل کنید. فعالیت مستقل را به علت یک مانع محدود متوقف نکنید؛ از مسیر مجاز جایگزین استفاده کنید و فقط بخش وابسته نامطمئن را غیرفعال نگه دارید.
+- تا ظرفیت واقعی همان نوبت اجرای عملی را پیش ببرید، نه گزارش وضعیت یا وعده انجام بعدی. برای تصمیم فنی معمول و برگشت‌پذیر تأیید تکراری نخواهید. توقف فقط هنگام تحقق هدف، تصمیم مادی ضروری مالک یا محدودیت واقعی اجرا؛ هیچ پرداخت/SMS واقعی، انتشار عمومی، ادغام main یا نصب عملیاتی بدون مجوز مستقل انجام نشود.
+- در توقف اجباری، همان سند تجمعی مرجع را به‌روز کنید (نه تکثیر گزارش‌های جداگانه): HEAD، tree، تغییرات واقعی، هش فایل‌ها و بسته‌ها، رسید اجرا و وضعیت گیت‌ها، محدودیت واقعی و اولین اقدام بعدی. موفقیت QA را مجوز انتشار عملیاتی تلقی نکنید. اگر امکان اجرای پس‌زمینه وجود ندارد، چنین وعده‌ای ندهید.
