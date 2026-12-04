@@ -28,7 +28,7 @@ $hash=password_hash('disposable-payment-only',PASSWORD_ARGON2ID);
 q($p,"INSERT INTO users VALUES(?,'installation',?,?,1,1,UTC_TIMESTAMP(6))",[id(1),'qa-payment-staff',$hash]);
 q($p,"INSERT INTO users VALUES(?,'installation',?,?,0,1,UTC_TIMESTAMP(6))",[C::PUBLIC_AUDIT_ACTOR,C::PUBLIC_AUDIT_NAME,$hash]);
 q($p,"INSERT INTO roles VALUES(?,'installation-manager')",[id(2)]);
-foreach(['reservations.write','reservations.confirm','payments.manual','tickets.distribute'] as $perm)q($p,'INSERT INTO role_permissions VALUES(?,?)',[id(2),$perm]);q($p,'INSERT INTO user_roles VALUES(?,?)',[id(1),id(2)]);
+foreach(['reservations.write','reservations.confirm','payments.manual','tickets.distribute','reports.read','reports.finance'] as $perm)q($p,'INSERT INTO role_permissions VALUES(?,?)',[id(2),$perm]);q($p,'INSERT INTO user_roles VALUES(?,?)',[id(1),id(2)]);
 q($p,"INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at) VALUES(?,'installation',1,'QA historical','Events','{}',UTC_TIMESTAMP(6))",[id(31)]);
 q($p,"INSERT INTO active_brands VALUES('installation',?)",[id(31)]);
 for($n=10;$n<21;$n++){
@@ -99,6 +99,14 @@ check('concurrent writer used the same durable ticket key',strlen($g->retrievePu
 [$r9,$k9,$i9]=prep(18);check('ambiguous initiation fixture',$g->claimPaymentDispatch($i9));
 $wrong=proof($i7,'auth-16','receipt-16');$wrong['intent']=str_repeat('f',32);
 check('mismatched proof identifier retained for review',reconcile($i7,$wrong)['state']==='review');
+$report=$g->eventReport(id(1),'1',id(10));$online=$report['online_payments'];
+check('finance report distinguishes credited ledger from review flag',$online['total']===1&&$online['credited']===1&&$online['review_required']===1&&$online['receipts_irr']==='125000'&&$online['refunds_irr']==='0'&&$report['finance']['receipts_irr']==='125000');
+$report=$g->eventReport(id(1),'1',id(18));$online=$report['online_payments'];
+check('ambiguous initiation is not a receipt and other event stays excluded',$online['total']===1&&$online['dispatching']===1&&$online['credited']===0&&$online['receipts_irr']==='0');
+check('payment review report has no provider identifiers or customer data',array_keys($online)===['total','prepared','dispatching','pending','unknown','credited','review','failed','review_required','receipts_irr','refunds_irr']);
+q($p,"DELETE FROM role_permissions WHERE role_id=? AND permission='reports.finance'",[id(2)]);
+$report=$g->eventReport(id(1),'1',id(10));check('report-only actor receives no financial payment evidence',$report['finance']===null&&!isset($report['online_payments']));
+q($p,'INSERT INTO role_permissions VALUES(?,?)',[id(2),'reports.finance']);
 $root=sys_get_temp_dir().'/payment-backup-'.bin2hex(random_bytes(16));mkdir($root,0700);foreach(['media','work','target','bad'] as $d)mkdir($root.'/'.$d,0700);
 $pw='Synthetic payment recovery only 1405!';
 $release=Installer::RELEASE;

@@ -632,6 +632,14 @@ final class TransactionCore {
     $finance=array_map('strval',$sales+$ledger);
    }
    $result=['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>self::iso($moment),'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance];
+   // Finance-only aggregate: do not query online evidence for report-only staff.
+   if($this->paymentCandidate&&$finance!==null){
+    $online=$this->row("SELECT COUNT(*) total, COUNT(CASE WHEN p.state='prepared' THEN 1 END) prepared, COUNT(CASE WHEN p.state='dispatching' THEN 1 END) dispatching, COUNT(CASE WHEN p.state='pending' THEN 1 END) pending, COUNT(CASE WHEN p.state='unknown' THEN 1 END) unknown, COUNT(CASE WHEN p.state='credited' THEN 1 END) credited, COUNT(CASE WHEN p.state='review' THEN 1 END) review, COUNT(CASE WHEN p.state='failed' THEN 1 END) failed, COUNT(CASE WHEN p.review_required=1 THEN 1 END) review_required FROM payment_intents p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=?",[$event]);
+    $online=array_map('intval',$online);
+    // Ledger is authoritative; ambiguous intent amounts are never counted as receipts.
+    $actual=$this->row("SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE 0 END),0) receipts_irr, COALESCE(SUM(CASE WHEN p.kind='refund' THEN p.amount_irr ELSE 0 END),0) refunds_irr FROM payment_entries p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=? AND p.method='online'",[$event]);
+    $result['online_payments']=$online+array_map('strval',$actual);
+   }
    if($mediaRoot!==null)$result['visual']=(new VisualSnapshot(self::mediaRoot($mediaRoot)))->decode($this->visualDescriptor($this->activeBrand($ev['org_id'])));return $result;
   });
  }
