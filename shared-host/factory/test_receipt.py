@@ -12,7 +12,7 @@ COMMIT = 'a' * 40
 def fixtures():
     return [{'format': 1, 'source_commit': COMMIT, 'run_id': '12', 'run_attempt': '1',
              'engine': engine, 'checks': dict.fromkeys(CHECKS, 'PASS'),
-             'packages': {'clean': '1'*64, 'code_update': '2'*64, 'migration': str(i+3)*64, 'payment_clean': '5'*64, 'payment_migration': str(i+6)*64},
+             'packages': {'clean': '1'*64, 'code_update': '2'*64, 'migration': str(i+3)*64, 'payment_clean': '5'*64, 'payment_migration': str(i+6)*64, 'delivery_clean':'8'*64, 'delivery_migration':str(i+1)*64},
              'production_authorized': False} for i, engine in enumerate(ENGINES)]
 
 
@@ -32,7 +32,7 @@ class Receipts(unittest.TestCase):
                     aggregate(rows, COMMIT, '12', '1')
 
     def test_wrong_bytes(self):
-        for kind in ('clean', 'code_update', 'payment_clean'):
+        for kind in ('clean', 'code_update', 'payment_clean','delivery_clean'):
             rows = fixtures(); rows[0]['packages'][kind] = 'f'*64
             with self.assertRaises(ValueError):
                 aggregate(rows, COMMIT, '12', '1')

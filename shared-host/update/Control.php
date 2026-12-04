@@ -67,7 +67,7 @@ final class Control {
     $p->exec('SET TRANSACTION READ ONLY');$p->beginTransaction();
     try{
      $brand=$core->publishedBrand();$events=$core->publishedEvents();
-     $ok=isset($brand['display_name'])&&is_array($events)&&(int)$p->query('SELECT COUNT(*) FROM users')->fetchColumn()>=1&&(int)$p->query('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchColumn()===($paymentSchema?27:25);
+     $ok=isset($brand['display_name'])&&is_array($events)&&(int)$p->query('SELECT COUNT(*) FROM users')->fetchColumn()>=1&&(int)$p->query('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchColumn()===preg_match_all('/^CREATE TABLE [a-z_]+ \(/m',file_get_contents($dir.'/schema.sql'));
      $p->rollBack();
     }finally{if($p->inTransaction())$p->rollBack();}
     $this->slots->completeProbe(fn($path)=>$path===$dir&&$ok);return $this->status();

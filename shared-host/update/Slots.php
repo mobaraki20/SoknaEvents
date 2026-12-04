@@ -80,7 +80,7 @@ final class Slots {
    $sig=base64_decode($m['plan_sig'],true);if($sig===false)self::fail('migration signature');
    require_once __DIR__.'/MigrationJournal.php';
    $plan=(new MigrationJournal($this->root))->validatePlan($m['plan'],$sig,$m['source_schema'],$m['schema']);
-   if($plan['format']===MigrationJournal::PAYMENT_FORMAT)$this->verifyRescue();
+   if(in_array($plan['format'],[MigrationJournal::PAYMENT_FORMAT,MigrationJournal::DELIVERY_FORMAT],true))$this->verifyRescue();
    elseif($plan['format']!==MigrationJournal::FORMAT)self::fail('unsupported update');
   }
   return $m;
