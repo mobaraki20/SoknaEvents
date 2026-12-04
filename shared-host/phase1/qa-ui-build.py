@@ -44,9 +44,8 @@ for name,source in sources.items():
  if name=="reports.js":
   data=data.replace("show('sms-open',true);","show('sms-open',false);")
   data=data.replace("let csrf=", "let smsPollReady=false;let csrf=")
-  data=data.replace("auth=s.authenticated;","auth=s.authenticated;smsPollReady=s.sms_poll===true;")
+  data=data.replace("auth=s.authenticated;show('work',auth);","auth=s.authenticated;smsPollReady=s.sms_poll===true;show('sms-open',auth&&s.sms_report===true);show('work',auth);")
   data=data.replace("b=>request('sms/report',b),run);","b=>request('sms/report',b),run,b=>request('sms/refresh',b),()=>smsPollReady);")
-  data=data.replace("auth=s.authenticated;show('work',auth);","auth=s.authenticated;show('sms-open',auth&&s.sms_report===true);show('work',auth);")
   data=data.replace("smsHistory?.clear();","smsHistory?.clear();show('online-payments',false);$('online-payment-metrics').replaceChildren();")
   data=data.replace("function metric(root,label,value)", "function onlineRows(r){if(r.finance===null||r.online_payments===undefined)return [];const o=r.online_payments;const rows=[];for(const [k,l] of Object.entries({total:'کل درخواست‌ها',prepared:'آماده ارسال',dispatching:'ارسال نامشخص',pending:'در انتظار',unknown:'نتیجه نامشخص',credited:'ثبت قطعی',review:'متوقف برای بررسی',failed:'ناموفق',review_required:'نیازمند بررسی'})){if(!Number.isSafeInteger(o[k])||o[k]<0)throw Error('آمار پرداخت نامعتبر است.');rows.push([l,String(o[k]),'درخواست']);}for(const [k,l] of [['receipts_irr','دریافتی آنلاین قطعی'],['refunds_irr','برگشت آنلاین قطعی']]){if(typeof o[k]!=='string'||! /^\\d+$/.test(o[k]))throw Error('مبلغ پرداخت نامعتبر است.');rows.push([l,o[k],'ریال']);}return rows;}\nfunction metric(root,label,value)")
   data=data.replace("show('report',true);}","const online=onlineRows(r);if(online.length){for(const [label,value,unit] of online)metric('online-payment-metrics',label,unit==='ریال'?money(value)+' تومان':fa(Number(value)));show('online-payments',true);}show('report',true);}")
