@@ -1,0 +1,64 @@
+name: Shared hosting legacy fixed control and recovery upgrade
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/seating/test-fixed-upgrade.py','shared-host/seating/fixed-upgrade-fixture.php','shared-host/update/**','shared-host/recovery/**','shared-host/installer/**','.github/workflows/shared-host-fixed-upgrade.yml']
+permissions:
+  contents: read
+jobs:
+  signed-recovery-upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [mysql:8.0, mariadb:10.6]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root-only
+          MYSQL_DATABASE: sokna_upgrade_old
+          MYSQL_USER: events_qa
+          MYSQL_PASSWORD: disposable-ci-only
+        ports: [3306/tcp]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s --health-timeout 4s --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7d608965bfd989da05a6a284efe3f92dd8d0d747
+          path: _legacy28
+          persist-credentials: false
+      - name: Native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-zip php8.3-gd php8.3-mbstring php8.3-curl
+      - name: Actual old immutable fixed control, native backup and signed upgrade in fresh root
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+          DB_CONTAINER: ${{ job.services.db.id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_upgrade_reference; CREATE DATABASE sokna_upgrade_destination; CREATE DATABASE sokna_upgrade_restore; GRANT ALL ON sokna_upgrade_reference.* TO 'events_qa'@'%'; GRANT ALL ON sokna_upgrade_destination.* TO 'events_qa'@'%'; GRANT ALL ON sokna_upgrade_restore.* TO 'events_qa'@'%';"
+          php -r '$k=sodium_crypto_sign_keypair();file_put_contents($argv[1],sodium_crypto_sign_secretkey($k));echo base64_encode(sodium_crypto_sign_publickey($k));' "$RUNNER_TEMP/fixture-signer" > "$RUNNER_TEMP/fixture-pub"
+          export SOKNA_UPDATE_PUBLIC_KEY="$(cat "$RUNNER_TEMP/fixture-pub")"
+          (cd _legacy28; SOKNA_FACTORY_QA_COMMIT="$(git rev-parse HEAD)" SOKNA_FACTORY_SCHEMA=delivery-v3 python shared-host/installer/build.py "$RUNNER_TEMP/old28")
+          export SOKNA_FACTORY_QA_COMMIT="$GITHUB_SHA"
+          SOKNA_FACTORY_SCHEMA=delivery-v3 python shared-host/installer/build.py "$RUNNER_TEMP/new28"
+          SOKNA_FACTORY_SCHEMA=allocation-v5 python shared-host/installer/build.py "$RUNNER_TEMP/new31"
+          mkdir "$RUNNER_TEMP/fixed-upgrade-evidence"
+          python shared-host/seating/test-fixed-upgrade.py "$RUNNER_TEMP/old28/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip" "$RUNNER_TEMP/new28/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip" "$RUNNER_TEMP/new31/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip" "$RUNNER_TEMP/fixture-signer" "$RUNNER_TEMP/fixed-upgrade-evidence/receipt.json"
+          chmod 755 "$RUNNER_TEMP/fixed-upgrade-evidence"
+          chmod 644 "$RUNNER_TEMP/fixed-upgrade-evidence/receipt.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: events-fixed-upgrade-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixed-upgrade-evidence/receipt.json
+          if-no-files-found: error

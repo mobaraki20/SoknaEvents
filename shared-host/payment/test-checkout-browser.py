@@ -23,7 +23,7 @@ def capture(page,name):
   # Resize triggers the mobile drawer's CSS transition. Wait for the actual stable layout.
   page.wait_for_function("!document.body.classList.contains('product-menu-open')")
   page.evaluate("Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{})))")
-  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-quote","staff-ticket":"#ticket-capture"}.get(name)
+  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture"}.get(name)
   if selector: page.locator(selector).scroll_into_view_if_needed()
   fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
  page.set_viewport_size({"width":1440,"height":1000})
@@ -95,9 +95,10 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     if seat_mode:
      for place in manager["places"][:2]:page.locator(f'#customer-seat-selection [data-place="{place}"]').click()
      expect(page.locator("#customer-seat-selection .seat-summary")).to_contain_text("۱۲٬۵۰۰")
+     expect(page.locator("#customer-seat-selection .seat-row-label").first).to_be_visible()
      capture(page,"buyer-map")
-    capture(page,"buyer-checkout")
     page.locator("#customer-quote button[type=submit]").click();expect(page.locator("#customer-consent")).to_be_visible()
+    capture(page,"buyer-checkout")
     booking_key=page.locator("#customer-key").input_value();assert len(booking_key)==32
     page.locator("#customer-confirm").click();expect(page.locator("#customer-pay")).to_be_visible()
     page.locator("#customer-pay").click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
@@ -128,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      with manager_page.expect_download() as dl:manager_page.locator("#ticket-full").click()
      png=Path(dl.value.path()).read_bytes();check("staff downloads real PNG with seat label",png.startswith(b"\x89PNG\r\n\x1a\n") and manager_page.locator('#ticket-details').inner_text().find('سالن اصلی')>=0)
      (evidence/'staff-ticket.png').write_bytes(png);outputs.append('staff-ticket.png');capture(manager_page,"staff-ticket")
-     manager_page.goto(base+"/reports.html");expect(manager_page.locator("#seat-report")).to_be_visible(timeout=15000);capture(manager_page,"seating-report");manager_page.close()
+     manager_page.goto(base+"/reports.html");expect(manager_page.locator("#seat-report")).to_be_visible(timeout=15000);capture(manager_page,"seating-report");capture(manager_page,"seating-groups");manager_page.close()
     other=browser.new_context(ignore_https_errors=True);other.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
     op=other.new_page();op.goto(link);login_customer(op,"09120000001")
     expect(op.locator("#customer-note")).to_contain_text("در دسترس نیست")
