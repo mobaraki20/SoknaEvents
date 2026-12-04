@@ -46,7 +46,7 @@ function sokna_dispatch(?\Closure $customerComposition=null):void{
 try{
  [$origin,$prefix]=sokna_route();$root=sokna_root();
  $requestPath=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);
- $exclusive=in_array($requestPath,[$prefix.'/api/maintenance/backup',$prefix.'/api/maintenance/offsite',$prefix.'/api/providers/change'],true);
+ $exclusive=in_array($requestPath,[$prefix.'/api/maintenance/backup',$prefix.'/api/maintenance/offsite',$prefix.'/api/providers/change',$prefix.'/api/providers/recovery-review'],true);
  if(sokna_has_control($root)){require_once sokna_fixed($root,'Slots.php');$runtimeLock=\SoknaEvents\Update\Slots::runtimeLock($root,$exclusive);}
  else{require_once $root.'/core/Maintenance.php';$runtimeLock=\SoknaEvents\Recovery\Maintenance::lock($root,$exclusive);}
  $core=sokna_core($root);$i=sokna_load($root,$core);
@@ -81,10 +81,10 @@ try{
   require_once $core.'/ProviderSettings.php';$providers=new \SoknaEvents\SmsLab\ProviderSettings($root);
   if(\SoknaEvents\SmsLab\ProviderSettings::qualified('payment'))$paymentPoll=function($actor,$epoch,$b)use($providers,$cfg,$c,$ring){$service=$providers->paymentForReview($cfg,$c,$ring);if($service===null)throw new RuntimeException('payment unavailable');return $service->staffRefresh($actor,$epoch,$b);};
   if(\SoknaEvents\SmsLab\ProviderSettings::qualified('sms'))$poll=function($actor,$epoch,$event,$attempt)use($providers,$cfg,$c,$ring){
-   $services=$providers->services($cfg,$c,$ring);if($services===null)throw new RuntimeException('sms unavailable');
-   return $services['sms']->staffRefresh($actor,$epoch,$event,$attempt);
+   $service=$providers->smsForReview($cfg,$c,$ring);if($service===null)throw new RuntimeException('sms unavailable');
+   return $service->staffRefresh($actor,$epoch,$event,$attempt);
   };
  }
- (new \SoknaEvents\SharedHost\PortableWeb($c,$ring,$origin,$prefix,$root.'/sessions',$root.'/media',$cfg['dummy'],$cfg['rate'],function(string $password,string $mode)use($p,$root,$cfg,$runtimeLock){$r=$mode==='automatic'?\SoknaEvents\Recovery\BackupWorker::exportAutomatic($root,$cfg,$password):\SoknaEvents\Recovery\Maintenance::capture($p,$root,$cfg,$password);if(isset($r['work']))register_shutdown_function(fn()=>\SoknaEvents\Recovery\Maintenance::clean($r['work']));\SoknaEvents\Recovery\BackupWorker::recordPortable($root,$cfg,$r['receipt']);flock($runtimeLock,LOCK_UN);return $r;},fn()=>\SoknaEvents\Recovery\BackupWorker::status($root),fn(string $sha)=>\SoknaEvents\Recovery\BackupWorker::confirmOffsite($root,$cfg,$sha),false,$paymentSchema,is_file($core.'/TicketSmsService.php'),$providers===null?null:$providers->status(...),$providers===null?null:$providers->change(...),$poll,$paymentPoll))->serve();
+ (new \SoknaEvents\SharedHost\PortableWeb($c,$ring,$origin,$prefix,$root.'/sessions',$root.'/media',$cfg['dummy'],$cfg['rate'],function(string $password,string $mode)use($p,$root,$cfg,$runtimeLock){$r=$mode==='automatic'?\SoknaEvents\Recovery\BackupWorker::exportAutomatic($root,$cfg,$password):\SoknaEvents\Recovery\Maintenance::capture($p,$root,$cfg,$password);if(isset($r['work']))register_shutdown_function(fn()=>\SoknaEvents\Recovery\Maintenance::clean($r['work']));\SoknaEvents\Recovery\BackupWorker::recordPortable($root,$cfg,$r['receipt']);flock($runtimeLock,LOCK_UN);return $r;},fn()=>\SoknaEvents\Recovery\BackupWorker::status($root),fn(string $sha)=>\SoknaEvents\Recovery\BackupWorker::confirmOffsite($root,$cfg,$sha),false,$paymentSchema,is_file($core.'/TicketSmsService.php'),$providers===null?null:$providers->status(...),$providers===null?null:$providers->change(...),$poll,$paymentPoll,$providers===null?null:fn(array $review,string $actor)=>$providers->recoveryReview($p,$review,$actor)))->serve();
 }catch(Throwable){http_response_code(503);header('Cache-Control: no-store');header('Content-Type: application/json');echo '{"error":"unavailable"}';}
 }

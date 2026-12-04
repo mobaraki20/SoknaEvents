@@ -198,7 +198,8 @@ final class Installer {
    try{
     // Verify the complete authenticated archive before connecting to or modifying the target.
     $plain=$work.'/payload.zip';\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($archive,$plain,$password);
-    \SoknaEvents\Recovery\BusinessSnapshot::inspect($plain,$schema,self::RELEASE);
+    $manifest=\SoknaEvents\Recovery\BusinessSnapshot::inspect($plain,$schema,self::RELEASE);
+    $backupHash=hash_file('sha256',$archive);if(!is_string($backupHash))throw new RuntimeException('archive invalid');
     $p=self::installConnection($b,$schema);$dbLock='sokna-install-'.substr(hash('sha256',(string)$p->query('SELECT DATABASE()')->fetchColumn()),0,40);
     $s=$p->prepare('SELECT GET_LOCK(?,0)');$s->execute([$dbLock]);if((int)$s->fetchColumn()!==1)throw new RuntimeException('busy');
     try{
@@ -208,7 +209,9 @@ final class Installer {
      $state=['release'=>self::RELEASE,'schema'=>hash('sha256',$schema),'phase'=>'restore_running','next'=>0,'inventory'=>[]];$this->atomicFile('install-state.json',$state);
      foreach(self::statements($schema,self::databaseEngine($p)) as $sql)$p->exec($sql);
      $keys=\SoknaEvents\Recovery\BusinessSnapshot::restoreEmpty($p,$this->root.'/media',$plain,$schema,self::RELEASE);
-     $state['phase']='restored';$state['inventory']=self::inventory($p);$this->atomicFile('install-state.json',$state);
+     $state['phase']='restored';$state['inventory']=self::inventory($p);
+     $state['recovery_source']=['archive_sha256'=>$backupHash,'snapshot_started_at'=>$manifest['snapshot_started_at']??null,'snapshot_finished_at'=>is_string($manifest['created_at']??null)?$manifest['created_at']:null,'restored_at'=>gmdate('c')];
+     $this->atomicFile('install-state.json',$state);
      $config=['release'=>self::RELEASE,'schema'=>hash('sha256',$schema),'origin'=>$origin,'prefix'=>$prefix,'db'=>array_intersect_key($b,array_flip(['db_host','db_port','db_name','db_user','db_password'])),'keys'=>$keys,'dummy'=>password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID),'rate'=>bin2hex(random_bytes(32))];
      if(self::schemaHasPayment($schema)&&is_file(__DIR__.'/CustomerRuntime.php')){require_once __DIR__.'/CustomerRuntime.php';\SoknaEvents\OtpLab\CustomerRuntime::provision($this->root);}
      $this->atomicFile('config.json',$config);@unlink($this->file('install-token.json'));return ['installed'=>true];

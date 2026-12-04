@@ -48,11 +48,127 @@ final class ProviderSettings {
   }
   return $v;
  }
- private function restored():bool{
+ private function installationState():array{
   $p=$this->root.'/install-state.json';
   if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>65536)throw new RuntimeException('provider configuration');
   $v=json_decode(file_get_contents($p),true,16,JSON_THROW_ON_ERROR);
-  return ($v['phase']??null)!=='seeded';
+  if(!is_array($v)||!in_array($v['phase']??null,['seeded','restored'],true))throw new RuntimeException('provider configuration');
+  return $v;
+ }
+ private static function date(mixed $v):bool{
+  return is_string($v)&&preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/D',$v)&&strtotime($v)!==false&&gmdate('c',strtotime($v))===$v;
+ }
+ private static function digest(mixed $v):bool{return is_string($v)&&preg_match('/^[a-f0-9]{64}$/D',$v);}
+ private static function recoverySource(array $state):array{
+  $source=$state['recovery_source']??null;
+  if($source===null)return ['archive_sha256'=>null,'snapshot_started_at'=>null,'snapshot_finished_at'=>null,'restored_at'=>null];
+  if(!is_array($source))throw new RuntimeException('provider configuration');
+  self::fields($source,['archive_sha256','snapshot_started_at','snapshot_finished_at','restored_at']);
+  if(!self::digest($source['archive_sha256'])||!self::date($source['restored_at'])||($source['snapshot_started_at']!==null&&(!self::date($source['snapshot_started_at'])||!self::date($source['snapshot_finished_at'])||$source['snapshot_started_at']>$source['snapshot_finished_at'])))throw new RuntimeException('provider configuration');
+  return $source;
+ }
+ private static function sourceId(array $state):string{
+  return hash('sha256',json_encode([$state['schema']??null,$state['release']??null,self::recoverySource($state)],JSON_THROW_ON_ERROR));
+ }
+ private static function receiptValid(array $state):bool{
+  $r=$state['recovery_review']??null;
+  if(!is_array($r)||($r['mode']??null)!=='manager_attested_statement_comparison'||($r['source_id']??null)!==self::sourceId($state))return false;
+  foreach(['ledger_sha256','payment_statement_sha256','sms_statement_sha256'] as $k)if(!self::digest($r[$k]??null))return false;
+  return self::date($r['confirmed_at']??null)&&self::date($r['covered_through']??null)&&is_string($r['actor']??null)&&($r['external_unmatched']??null)===0&&($r['source_stopped']??null)===true&&($r['all_accounts']??null)===true;
+ }
+ private function restored():bool{
+  $s=$this->installationState();
+  return $s['phase']!=='seeded'&&!self::receiptValid($s);
+ }
+ /** A read-only local inventory; does not manufacture evidence for post-backup effects.
+  * Only installation manager can request these coordinates via PortableWeb. */
+ private static function inventorySql(string $kind):string{
+  return match($kind){
+   'payment'=>"SELECT i.id,r.event_id,i.reservation_id,i.provider,i.authority,i.receipt,i.amount_irr,i.state,i.review_required,i.updated_at FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id",
+   'refund'=>"SELECT f.id,r.event_id,returned.reservation_id,i.provider,i.receipt AS original_receipt,returned.method,returned.amount_irr,returned.source_key AS reference_digest,returned.occurred_at FROM refunds f JOIN payment_entries original ON original.id=f.receipt_entry_id JOIN payment_entries returned ON returned.id=f.refund_entry_id JOIN reservations r ON r.id=returned.reservation_id JOIN payment_intents i ON i.reservation_id=r.id AND original.source_key=CONCAT('online:',i.id)",
+   'sms'=>"SELECT id,event_id,reservation_id,provider,account_revision,message_id,state,recipient_mask,review_required,created_at,checked_at,delivered_at FROM ticket_sms_attempts",
+   default=>throw new RuntimeException('invalid fields')};
+ }
+ private static function localInventory(\PDO $p):array{
+  $h=hash_init('sha256');$counts=[];$paymentUnresolved=0;$smsUnresolved=0;
+  foreach(['payment','refund','sms'] as $kind){
+   $id=$kind==='payment'?'i.id':($kind==='refund'?'f.id':'id');$n=0;
+   hash_update($h,$kind."\n");
+   // Unbuffered cursor avoids loading a large installation's entire report.
+   $p->setAttribute(\PDO::MYSQL_ATTR_USE_BUFFERED_QUERY,false);
+   try{$q=$p->query(self::inventorySql($kind).' ORDER BY '.$id);try{
+    while($row=$q->fetch(\PDO::FETCH_ASSOC)){
+     // Drivers can differ on numeric representation; normalize for durable digest.
+     foreach($row as &$v)if($v!==null)$v=(string)$v;unset($v);
+     hash_update($h,json_encode($row,JSON_THROW_ON_ERROR)."\n");$n++;
+     if($kind==='payment'&&($row['review_required']==='1'||in_array($row['state'],['prepared','dispatching','pending','unknown','review'],true)))$paymentUnresolved++;
+     if($kind==='sms'&&($row['review_required']==='1'||in_array($row['state'],['requesting','unknown'],true)))$smsUnresolved++;
+    }
+   }finally{$q->closeCursor();}}finally{$p->setAttribute(\PDO::MYSQL_ATTR_USE_BUFFERED_QUERY,true);}
+   $counts[$kind]=$n;
+  }
+  return ['ledger_sha256'=>hash_final($h),'counts'=>$counts,'unresolved_payments'=>$paymentUnresolved,'unresolved_sms'=>$smsUnresolved];
+ }
+ /** Explicit manager-owned reconciliation of independent provider reports.
+  * A report hash/attestation is not a trusted provider proof. No ledger or SMS state is changed.
+  * Caller must hold the exclusive runtime lock and authorize manager.
+  * Known uncertain payments block completion; known uncertain SMS stay isolated/no resend. */
+ public function recoveryReview(\PDO $p,array $b,string $actor):array{
+  $s=$this->installationState();$action=$b['action']??null;
+  if($s['phase']!=='restored')throw new RuntimeException('recovery review unavailable');
+  $source=self::recoverySource($s);$sid=self::sourceId($s);
+  if($action==='status'){
+   self::fields($b,['action']);
+   return ['source_id'=>$sid,'source'=>$source,'full_history_required'=>$source['snapshot_started_at']===null,'completed'=>self::receiptValid($s),'receipt'=>self::receiptValid($s)?$s['recovery_review']:null]+self::localInventory($p);
+  }
+  if($action==='inventory'){
+   self::fields($b,['action','kind','after','limit']);$kind=$b['kind'];$after=$b['after'];$limit=$b['limit'];
+   if(!in_array($kind,['payment','refund','sms'],true)||($after!==null&&(!is_string($after)||!preg_match($kind==='payment'?'/^[a-f0-9]{32}$/D':'/^[a-f0-9-]{36}$/D',$after)))||!is_int($limit)||$limit<1||$limit>50)throw new RuntimeException('invalid fields');
+   $id=$kind==='payment'?'i.id':($kind==='refund'?'f.id':'id');
+   $q=$p->prepare(self::inventorySql($kind).($after===null?'':' WHERE '.$id.'>?').' ORDER BY '.$id.' LIMIT '.($limit+1));$q->execute($after===null?[]:[$after]);
+   $rows=$q->fetchAll(\PDO::FETCH_ASSOC);$more=count($rows)>$limit;if($more)array_pop($rows);
+   foreach($rows as &$row)foreach($row as &$v)if($v!==null)$v=(string)$v;unset($row,$v);
+   return ['kind'=>$kind,'rows'=>$rows,'next'=>$more?end($rows)['id']:null];
+  }
+  if($action==='compare'){
+   self::fields($b,['action','kind','account','reference','amount_irr','state','receipt','method']);
+   $kind=$b['kind'];$account=$b['account'];$ref=$b['reference'];$amount=$b['amount_irr'];$state=$b['state'];$receipt=$b['receipt'];$method=$b['method'];
+   if(!is_string($account)||strlen($account)>128||!is_string($ref)||!preg_match('/^[A-Za-z0-9._:-]{1,128}$/D',$ref)||!is_string($state))throw new RuntimeException('invalid fields');
+   if($kind==='sms'){
+    if(!preg_match('/^(kavenegar|smsir|melipayamak|faraz):[a-f0-9]{64}$/D',$account)||!preg_match('/^[1-9][0-9]{0,19}$/D',$ref)||!in_array($state,['accepted','sent','delivered','failed','unknown'],true)||$amount!==null||$receipt!==null||$method!==null)throw new RuntimeException('invalid fields');
+    [$provider,$revision]=explode(':',$account,2);
+    $q=$p->prepare('SELECT id,state,review_required FROM ticket_sms_attempts WHERE provider=? AND account_revision=? AND message_id=?');$q->execute([$provider,$revision,$ref]);$row=$q->fetch(\PDO::FETCH_ASSOC);
+    $match=$row&&$row['state']===$state&&!(bool)$row['review_required'];
+   }elseif($kind==='payment'||$kind==='refund'){
+    if(!preg_match('/^(zarinpal|zibal|vandar):[a-f0-9]{64}$/D',$account)||!is_string($amount)||!preg_match('/^(?:[1-9][0-9]{0,16}|100000000000000000)$/D',$amount))throw new RuntimeException('invalid fields');
+    if($kind==='payment'){
+     if(!in_array($state,['credited','failed','pending','unknown'],true)||($state==='credited'?(!is_string($receipt)||!preg_match('/^[A-Za-z0-9._:-]{1,128}$/D',$receipt)):$receipt!==null)||$method!==null)throw new RuntimeException('invalid fields');
+     $q=$p->prepare('SELECT id,state,amount_irr,receipt,review_required FROM payment_intents WHERE provider=? AND authority=?');$q->execute([$account,$ref]);$row=$q->fetch(\PDO::FETCH_ASSOC);
+     $match=$row&&$row['state']===$state&&(string)$row['amount_irr']===$amount&&$row['receipt']===$receipt&&!(bool)$row['review_required'];
+    }else{
+     if($state!=='completed'||!in_array($method,['cash','pos','card_to_card','online'],true)||!preg_match('/^[A-Za-z0-9_-]{6,80}$/D',$ref)||!is_string($receipt)||!preg_match('/^[A-Za-z0-9._:-]{1,128}$/D',$receipt))throw new RuntimeException('invalid fields');
+     $sourceKey='external-refund:'.hash('sha256',$method.'|'.strtoupper($ref));
+     $q=$p->prepare(self::inventorySql('refund').' WHERE returned.source_key=?');$q->execute([$sourceKey]);$row=$q->fetch(\PDO::FETCH_ASSOC);
+     $match=$row&&$row['provider']===$account&&$row['original_receipt']===$receipt&&(string)$row['amount_irr']===$amount&&$row['method']===$method;
+    }
+   }else throw new RuntimeException('invalid fields');
+   return ['result'=>!$row?'missing':($match?'matched':'mismatch'),'local_id'=>$row?$row['id']:null];
+  }
+  if($action!=='confirm')throw new RuntimeException('invalid fields');
+  self::fields($b,['action','source_id','ledger_sha256','payment_statement_sha256','sms_statement_sha256','covered_from','covered_through','source_stopped','all_accounts','external_unmatched','retain_unknown_sms','confirmed']);
+  if($b['source_id']!==$sid||!self::digest($b['ledger_sha256'])||!self::digest($b['payment_statement_sha256'])||!self::digest($b['sms_statement_sha256'])||!self::date($b['covered_through'])||$b['covered_through']>gmdate('c')||($source['restored_at']!==null&&$b['covered_through']<$source['restored_at'])||$b['source_stopped']!==true||$b['all_accounts']!==true||$b['external_unmatched']!==0||!is_bool($b['retain_unknown_sms'])||$b['confirmed']!==true)throw new RuntimeException('recovery reconciliation incomplete');
+  if($source['snapshot_started_at']===null?$b['covered_from']!==null:(!self::date($b['covered_from'])||$b['covered_from']>$source['snapshot_started_at']||$b['covered_from']>$b['covered_through']))throw new RuntimeException('recovery coverage incomplete');
+  $local=self::localInventory($p);
+  if(!hash_equals($local['ledger_sha256'],$b['ledger_sha256']))throw new RuntimeException('stale recovery inventory');
+  if($local['unresolved_payments']!==0||($local['unresolved_sms']!==0&&!$b['retain_unknown_sms']))throw new RuntimeException('recovery cases unresolved');
+  if(self::receiptValid($s)){
+   $old=$s['recovery_review'];foreach(['source_id','ledger_sha256','payment_statement_sha256','sms_statement_sha256','covered_from','covered_through','source_stopped','all_accounts','external_unmatched','retain_unknown_sms'] as $k)if($old[$k]!==$b[$k])throw new RuntimeException('recovery review already recorded');
+   return $old;
+  }
+  $r=array_intersect_key($b,array_flip(['source_id','ledger_sha256','payment_statement_sha256','sms_statement_sha256','covered_from','covered_through','source_stopped','all_accounts','external_unmatched','retain_unknown_sms']));
+  $r+=['mode'=>'manager_attested_statement_comparison','actor'=>$actor,'confirmed_at'=>gmdate('c'),'unresolved_sms_retained'=>$local['unresolved_sms']];
+  $s['recovery_review']=$r;Maintenance::writePrivate($this->root.'/install-state.json',$s,true);
+  return $r;
  }
  private function active(array $v,string $kind):bool{
   if(($kind==='sms'&&($v['sms']['credentials']['provider']??'kavenegar')==='faraz')||!self::qualified($kind)||!extension_loaded('curl')||($v[$kind]['enabled']??false)!==true)return false;
@@ -113,6 +229,10 @@ final class ProviderSettings {
   $payment=$v['payment']['credentials'];$url=$cfg['origin'].$cfg['prefix'].'/events-public.html';
   $kind=$payment['provider']??'zarinpal';$g=$kind==='zarinpal'?new ZarinpalGateway($payment['merchant_id'],$url):new AlternatePaymentGateway($kind,$payment['api_key'],$url);
   return new CustomerPayment($core,$ring,$g->provider(),$g,$g->redirect(...));
+ }
+ public function smsForReview(array $cfg,TransactionCore $core,TicketKeyring $ring):?TicketSmsService{
+  $v=$this->read();if(!self::qualified('sms')||!extension_loaded('curl')||$v['sms']===null||($v['sms']['credentials']['provider']??'kavenegar')==='faraz')return null;
+  return self::assemble($cfg,$core,$ring,$v['sms']['credentials'])['sms'];
  }
  public function services(array $cfg,TransactionCore $core,TicketKeyring $ring):?array{
   $v=$this->read();if(!$this->active($v,'sms'))return null;

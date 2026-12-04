@@ -57,6 +57,8 @@ final class BusinessSnapshot {
   if($opened!==true)self::fail('archive write');
   $files=[];$tables=[];$total=0;$temps=[];$closed=false;
   try{
+   // Conservative lower bound: capture before establishing the database read view.
+   $snapshotStarted=gmdate('c');
    $p->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');$p->beginTransaction();
    self::validateBusiness($p,$format);
    foreach($catalog as $t){
@@ -81,7 +83,7 @@ final class BusinessSnapshot {
    $p->commit();
    $keyPath=$work.'/keys.json';$f=self::openNew($keyPath);$temps[]=$keyPath;try{maintenance_secure_backup_write_all($f,self::json($keys));self::sync($f);}finally{fclose($f);}
    self::add($z,$files,'identity/ticket-keys.json',$keyPath,$total);
-   $manifest=['format'=>$format,'release'=>$release,'schema'=>hash('sha256',$schema),'created_at'=>gmdate('c'),'tables'=>$tables,'files'=>$files];
+   $manifest=['format'=>$format,'release'=>$release,'schema'=>hash('sha256',$schema),'created_at'=>gmdate('c'),'snapshot_started_at'=>$snapshotStarted,'tables'=>$tables,'files'=>$files];
    if(!$z->addFromString('manifest.json',self::json($manifest))||!$z->setCompressionName('manifest.json',ZipArchive::CM_STORE)||!$z->close())self::fail('archive write');$closed=true;
    chmod($zip,0600);
    maintenance_secure_backup_encrypt_file($zip,$sealed,$password);
@@ -101,6 +103,10 @@ final class BusinessSnapshot {
   try{
    $m=$z->getFromName('manifest.json',4194305);if(!is_string($m)||strlen($m)>4194304)self::fail('manifest invalid');$d=self::decode($m);
    if(($d['format']??null)!==$format||($d['release']??null)!==$release||($d['schema']??null)!==hash('sha256',$schema)||!is_array($d['files']??null)||!is_array($d['tables']??null)||array_keys($d['tables'])!==$catalog)self::fail('incompatible backup');
+   if(array_key_exists('snapshot_started_at',$d)){
+    foreach(['snapshot_started_at','created_at'] as $k)if(!is_string($d[$k]??null)||!preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/D',$d[$k])||strtotime($d[$k])===false)self::fail('snapshot time invalid');
+    if(strcmp($d['snapshot_started_at'],$d['created_at'])>0)self::fail('snapshot time invalid');
+   }
    $files=$d['files'];if(count($files)>10000||$z->numFiles!==count($files)+1)self::fail('entry set mismatch');
    $expected=['identity/ticket-keys.json'];foreach($catalog as $t)$expected[]='db/'.$t.'.rows';
    foreach($expected as $name)if(!isset($files[$name]))self::fail('entry set mismatch');
