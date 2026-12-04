@@ -37,6 +37,12 @@ assert len(head)<100000
 start=head.index("ini_set('display_errors','0');");end=head.index('function su_fail',start);head=head[:start]+head[end:]
 assert head.count('__FILE__')==5,head.count('__FILE__')
 head=head.replace('__FILE__','SZ_ENTRY')
+# Preserve the accepted inner wrapper identity; apply the new official PHP floor to the ZIP transport.
+assert head.count('PHP_VERSION_ID>=80200')==1
+head=head.replace('PHP_VERSION_ID>=80200','PHP_VERSION_ID>=80300').replace('PHP 8.2+ (64-bit)','PHP 8.3+ (64-bit)')
+a=" $r['Apache / LiteSpeed']=preg_match('/Apache|LiteSpeed/i',$_SERVER['SERVER_SOFTWARE']??'')===1;";assert head.count(a)==1;head=head.replace(a," // Server brand is not a capability; the real routing and protection proofs remain mandatory.")
+# apache_get_modules() can expose source names or identifiers. The HTTP probes, not this list, determine capability.
+a=" if(function_exists('apache_get_modules')){$mods=apache_get_modules();$r['Apache Rewrite / Headers']=in_array('mod_rewrite',$mods,true)&&in_array('mod_headers',$mods,true);}";assert head.count(a)==1;head=head.replace(a,"")
 start_empty=head.index('function su_empty_destination(');end_empty=head.index('function su_decrypt(',start_empty)
 head=head[:start_empty]+"function su_empty_destination(array $c):void{sz_dest($c,su_private($c),null); }\n"+head[end_empty:]
 # In the transport only, bind host plan to the authenticated payload under the existing lock.
@@ -54,7 +60,7 @@ for placeholder,value in {'@GUIDE_STYLE_HASH@':b64(hashlib.sha256(guide_style.en
  assert guide.count(placeholder)==1
  guide=guide.replace(placeholder,value)
 files={'guide.php':guide.encode(),'index.php':(zdir/'index.php').read_bytes(),'index.html':(zdir/'index.html').read_bytes(),'setup.php':(zdir/'setup.php').read_text().replace('@ZIP_TRUST@',values['PUBLIC_KEY']).encode(),'setup-engine.php':(head+(zdir/'host-policy.php').read_text()+(zdir/'engine-tail.php').read_text()).encode(),'INSTALL-FA.txt':(zdir/'INSTALL-FA.txt').read_bytes(),'setup-assets/tokens.css':(assets/'tokens.css').read_bytes(),'setup-assets/brand-icon.png':(assets/'brand-icon.png').read_bytes(),'setup-assets/setup.css':(zdir/'setup.css').read_bytes(),'setup-assets/setup.js':(zdir/'setup.js').read_bytes(),'setup-package/.htaccess':b'Options -Indexes\nRequire all denied\n','setup-package/payload.bin':payload,'setup-check/.htaccess':probe_ht,'setup-check/api.php':(zdir/'probe-api.php').read_bytes(),'setup-check/asset.php':(zdir/'probe-asset.php').read_bytes(),'setup-check/index.php':(zdir/'probe-index.php').read_bytes(),'setup-check/bootstrap.php':(zdir/'probe-protected.php').read_bytes()}
-manifest={'format':'sokna-setup-zip-v2','product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':sha(raw.encode()),'web_files':{n[4:]:v for n,v in m['files'].items() if n.startswith('web/')},'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
+manifest={'format':'sokna-setup-zip-v2','minimum_php_id':80300,'product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':sha(raw.encode()),'web_files':{n[4:]:v for n,v in m['files'].items() if n.startswith('web/')},'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
 mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached("sokna-setup-zip-v2\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
 sig=subprocess.run(['php','-r',sign],input=json.dumps({'sk':b64(secret),'manifest':b64(mraw)}).encode(),capture_output=True,check=True).stdout;del secret,inner
 files.update({'setup-package/manifest.json':mraw,'setup-package/manifest.sig':sig})
@@ -64,5 +70,5 @@ with zipfile.ZipFile(out,'x',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
   i=zipfile.ZipInfo(n,date_time=(2026,12,5,0,0,0));i.external_attr=0o100644<<16;i.compress_type=zipfile.ZIP_DEFLATED;z.writestr(i,b,compresslevel=9)
 out.chmod(0o600)
 with zipfile.ZipFile(out) as z:assert z.testzip() is None and set(z.namelist())==set(files)
-inv={'package_sha256':sha(out.read_bytes()),'package_bytes':out.stat().st_size,'source_commit':m['source_commit'],'inner_payload_sha256':manifest['inner_archive_sha256'],'inner_wrapper_sha256':manifest['inner_wrapper_sha256'],'schema_tables':31,'control_profile':'versioned-v2','outer_files':[{'path':n,'bytes':len(b),'sha256':sha(b)} for n,b in sorted(files.items())],'inner_product_files':inner_inventory,'inner_directories':m['directories'],'note':'Private paths describe the product after authenticated deployment; no private plaintext is included in outer ZIP.'}
+inv={'minimum_php_id':80300,'package_sha256':sha(out.read_bytes()),'package_bytes':out.stat().st_size,'source_commit':m['source_commit'],'inner_payload_sha256':manifest['inner_archive_sha256'],'inner_wrapper_sha256':manifest['inner_wrapper_sha256'],'schema_tables':31,'control_profile':'versioned-v2','outer_files':[{'path':n,'bytes':len(b),'sha256':sha(b)} for n,b in sorted(files.items())],'inner_product_files':inner_inventory,'inner_directories':m['directories'],'note':'Private paths describe the product after authenticated deployment; no private plaintext is included in outer ZIP.'}
 inventory.write_text(json.dumps(inv,ensure_ascii=False,indent=2));print(json.dumps({k:inv[k] for k in ('package_sha256','package_bytes','source_commit','inner_payload_sha256','inner_wrapper_sha256','schema_tables')}))

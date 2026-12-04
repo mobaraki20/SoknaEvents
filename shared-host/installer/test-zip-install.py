@@ -10,7 +10,8 @@ def check(n,v):
  checks.append(n);print('PASS '+n,flush=True)
 def port():
  with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
-usr=deps/'usr';native=os.getenv('SOKNA_QA_NATIVE_PHP')=='1';external=os.getenv('SOKNA_QA_EXTERNAL_DB')=='1'
+usr=deps/'usr';native=os.getenv('SOKNA_QA_NATIVE_PHP')=='1';external=os.getenv('SOKNA_QA_EXTERNAL_DB')=='1';fpm=os.getenv('SOKNA_QA_FPM')=='1'
+if fpm:assert native and external and os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
 if native:
  assert os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES' and deps==Path('/')
  env=os.environ.copy();php=[str(usr/'bin/php'),'-d','opcache.enable=1','-d','opcache.enable_cli=1','-d','opcache.file_update_protection=0','-d','opcache.revalidate_freq=60']
@@ -24,6 +25,7 @@ with zipfile.ZipFile(owner) as k:
 with zipfile.ZipFile(package) as z:
  entries={n:z.read(n) for n in z.namelist()};assert z.testzip() is None
  check('outer ZIP matches full inventory and no plaintext token, key, or inner ZIP',set(entries)=={x['path'] for x in meta['outer_files']} and all(digest(entries[x['path']])==x['sha256'] for x in meta['outer_files']) and all(token.encode() not in x and recovery.encode() not in x and sk not in x for x in entries.values()) and not entries['setup-package/payload.bin'].startswith(b'PK\x03\x04'))
+assert meta['minimum_php_id']==80300
 assert set(entries)=={'index.php','index.html','setup.php','setup-engine.php','INSTALL-FA.txt','guide.php','setup-assets/tokens.css','setup-assets/brand-icon.png','setup-assets/setup.css','setup-assets/setup.js','setup-package/.htaccess','setup-package/payload.bin','setup-package/manifest.json','setup-package/manifest.sig','setup-check/.htaccess','setup-check/api.php','setup-check/asset.php','setup-check/index.php','setup-check/bootstrap.php'}
 legacy=Path(os.environ['SOKNA_QA_LEGACY_WRAPPER']).read_bytes();assert digest(legacy)==meta['inner_wrapper_sha256']
 u=pwd.getpwnam('www-data');uid,gid=u.pw_uid,u.pw_gid
@@ -53,6 +55,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
  for wweb,htraw in hosts.items():
   put(wweb/'.htaccess',htraw);put(wweb/'.user.ini',ini);put(wweb/'sokna-install.php',legacy);mk(wweb/'.well-known');mk(wweb/'.well-known/acme-challenge');put(wweb/'.well-known/acme-challenge/sokna-qa-challenge',b'ACME challenge preserved')
  put(nested/'php.ini',ini);mk(nested/'cgi-bin')
+ if fpm:
+  put(lowlimits/'.user.ini',b'max_execution_time = 5\n')
+  inherited_parent=mk(main/'parent-limit');inherited=mk(inherited_parent/'child');extract(inherited);put(inherited_parent/'.user.ini',b'max_execution_time = 5\n')
  put(htconflict/'.htaccess',b'RewriteEngine On\nRewriteRule ^other$ /site.php [L]\n');put(iniconflict/'.user.ini',b'auto_prepend_file = /unrelated/app.php\n');put(legacyconflict/'sokna-install.php',b'<?php echo "unrelated";');put(existingsite/'index.php',site);put(existingsite/'index.html',b'existing website')
  q=bad/'setup-package/payload.bin';b=q.read_bytes();put(q,bytes([b[0]^1])+b[1:]);q=sigbad/'setup-package/manifest.sig';b=q.read_bytes();put(q,(b'A' if b[0]!=65 else b'B')+b[1:]);put(collision/'unrelated.html',b'keep existing');put(collision/'SOKNA-EVENTS-CLEAN-INSTALL.zip',b'not the released archive');
  def root(p):return home/('sokna-events-private-'+digest(str(p).encode())[:24])
@@ -80,11 +85,18 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    backend=port();log=(w/(host+'.log')).open('wb');logs.append(log);e=env|{'QA_DOC':str(doc)}
    if host=='unsafe.qa.invalid':e['SOKNA_PRIVATE_BASE']=str(main)
    cmd=php+(['-d','disable_functions=sodium_crypto_sign_verify_detached'] if host=='sodium.qa.invalid' else (['-d','max_execution_time=5'] if host=='limits.qa.invalid' else []))
-   proc=subprocess.Popen(['runuser','-u','www-data','--',*cmd,'-S',f'127.0.0.1:{backend}','-t',str(doc),str(router)],env=e,stdout=log,stderr=log,start_new_session=True);procs.append(proc)
+   if fpm:
+    pool=w/(host+'.fpm.conf')
+    pool.write_text(f'[global]\ndaemonize = no\nerror_log = {w}/{host}.fpm-error.log\npid = {w}/{host}.fpm.pid\n[fixture]\nuser = www-data\ngroup = www-data\nlisten = 127.0.0.1:{backend}\nlisten.allowed_clients = 127.0.0.1\npm = static\npm.max_children = 2\nclear_env = yes\ncatch_workers_output = yes\nphp_admin_flag[display_errors] = off\nphp_admin_flag[log_errors] = on\nphp_admin_value[upload_max_filesize] = 32M\nphp_admin_value[post_max_size] = 34M\nphp_admin_value[opcache.file_update_protection] = 0\nphp_admin_value[opcache.revalidate_freq] = 60\n'+(f'env[SOKNA_PRIVATE_BASE] = {main}\n' if host=='unsafe.qa.invalid' else '')+('php_admin_value[disable_functions] = sodium_crypto_sign_verify_detached\n' if host=='sodium.qa.invalid' else ''))
+    proc=subprocess.Popen(['/usr/sbin/php-fpm8.3','-F','-y',str(pool)],env=env,stdout=log,stderr=log,start_new_session=True)
+   else:
+    proc=subprocess.Popen(['runuser','-u','www-data','--',*cmd,'-S',f'127.0.0.1:{backend}','-t',str(doc),str(router)],env=e,stdout=log,stderr=log,start_new_session=True)
+   procs.append(proc)
    common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride {"None" if host=="routing.qa.invalid" else "All"}\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
+   if fpm:common=common.replace(f'proxy:http://127.0.0.1:{backend}/',f'proxy:fcgi://127.0.0.1:{backend}')
    configs.append(f'<VirtualHost 127.0.0.1:{httpsport}>\n'+common+f'SSLEngine on\nSSLCertificateFile "{cert}"\nSSLCertificateKeyFile "{key}"\nRequestHeader set X-Sokna-QA-TLS "on"\n</VirtualHost>\n<VirtualHost 127.0.0.1:{httpport}>\n'+common+'RequestHeader set X-Sokna-QA-TLS "off"\n</VirtualHost>\n')
   conf=w/'apache.conf';modules='/usr/lib/apache2/modules/'
-  conf.write_text(f'ServerRoot "{w}"\nPidFile "{w}/apache.pid"\nListen 127.0.0.1:{httpsport}\nListen 127.0.0.1:{httpport}\nServerName localhost\nUser www-data\nGroup www-data\nErrorLog "{w}/apache.log"\nLogLevel warn\n'+''.join(f'LoadModule {m}_module {modules}mod_{m}.so\n' for m in ['mpm_prefork','authz_core','authz_host','dir','mime','rewrite','headers','ssl','env','proxy','proxy_http'])+f'TypesConfig /etc/mime.types\n<Directory />\nAllowOverride None\nRequire all denied\n</Directory>\n'+''.join(configs))
+  conf.write_text(f'ServerRoot "{w}"\nPidFile "{w}/apache.pid"\nListen 127.0.0.1:{httpsport}\nListen 127.0.0.1:{httpport}\nServerName localhost\nUser www-data\nGroup www-data\nErrorLog "{w}/apache.log"\nLogLevel warn\n'+''.join(f'LoadModule {m}_module {modules}mod_{m}.so\n' for m in ['mpm_prefork','authz_core','authz_host','dir','mime','rewrite','headers','ssl','env','proxy','proxy_http','proxy_fcgi'])+f'TypesConfig /etc/mime.types\n<Directory />\nAllowOverride None\nRequire all denied\n</Directory>\n'+''.join(configs))
   subprocess.run(['apache2','-f',str(conf),'-t'],check=True,capture_output=True);apache=subprocess.Popen(['apache2','-f',str(conf),'-DFOREGROUND'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True);ctx=ssl._create_unverified_context()
   def request(host,path,fields=None,plain=False,extra=None,jsonbody=None,files=None):
    po=httpport if plain else httpsport;origin=('http' if plain else 'https')+'://'+host+':'+str(po);headers={'Host':host+':'+str(po),'Origin':origin};headers.update(extra or {});body=None
@@ -99,13 +111,17 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    try:conn.request('POST' if body is not None else 'GET',path,body=body,headers=headers);r=conn.getresponse();return r.status,r.read(),dict(r.getheaders())
    finally:conn.close()
   def fields(db,**kw):return {'mode':'install','token':token,'db_host':'127.0.0.1','db_port':str(dbport),'db_name':db,'db_user':'sz_qa','db_password':'disposable-ci-only','admin_user':'qa-manager','admin_password':'Synthetic manager password 1405!','brand':'رویدادهای آزمایشی سکنا'}|kw
-  def routing_proof(host,prefix,tok=token):
-   st,raw,_=request(host,prefix+'/setup-check/api/preflight',{'token':tok},extra={'Accept':'application/json'})
+  def routing_proof(host,prefix,tok=token,prepared=False):
+   st,raw,_=request(host,prefix+('/api/setup-preflight' if prepared else '/setup-check/api/preflight'),{'token':tok},extra={'Accept':'application/json'})
    return json.loads(raw)['proof'] if st==200 else ''
   def action(host,prefix,db,mode='install',**kw):
    b=fields(db,mode=mode,**kw)
    if mode=='test':b={k:v for k,v in b.items() if k not in ('brand','admin_user','admin_password')}
    else:b['routing_proof']=routing_proof(host,prefix,b['token'])
+   if mode=='install':
+    st,raw,_=request(host,prefix+'/setup.php',b|{'mode':'prepare'},extra={'Accept':'application/json'})
+    if st!=200:return st,json.loads(raw)
+    b['root_proof']=routing_proof(host,prefix,b['token'],prepared=True)
    st,raw,_=request(host,prefix+'/setup.php',b,extra={'Accept':'application/json'});return st,json.loads(raw)
   def tablecount(db):return int(sql(f"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='{db}'"))
   for _ in range(80):
@@ -115,6 +131,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    time.sleep(.1)
   else:
    st,b,_=request('root.qa.invalid','/setup.php');print('PREFLIGHT',st,b[-500:].decode(errors='replace'));raise RuntimeError('Apache/PHP preflight unavailable')
+  if fpm:
+   st,b,_=request('root.qa.invalid','/setup.php');check('actual native FastCGI PHP SAPI',st==200 and b'data-sapi="fpm-fcgi"' in b)
+   st,b,_=request('main.qa.invalid','/parent-limit/child/setup.php');check('actual inherited parent .user.ini resource limit before writes',st==400 and b'resource_limit' in b and not root(inherited).exists())
   modes=[('root.qa.invalid','',independent,'sz_root'),('events.qa.invalid','',sub,'sz_sub'),('main.qa.invalid','/nested',nested,'sz_nested')]
   for host,prefix,web,db in modes:
    st,b,_=request(host,prefix+'/setup.php');check(db+' ZIP preflight has six steps, no writes',st==200 and b'data-ready="1"' in b and len(re.findall(rb'data-step="[0-5]"',b))==6 and not root(web).exists() and tablecount(db)==0)
@@ -154,6 +173,10 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   check('DDL failure persists actual ambiguous intent checkpoint',json.loads((root(limited)/'install-state.json').read_text())['phase']=='ddl_running');sql('CREATE TABLE sz_limited.keep_data (id INT PRIMARY KEY);INSERT INTO sz_limited.keep_data VALUES(456)');st,b=action('main.qa.invalid','/limited','sz_limited',db_user='sz_read');check('ambiguous DDL checkpoint stops, preserves data',st==400 and b['code']=='ambiguous_install' and sql('SELECT id FROM sz_limited.keep_data')=='456' and not (root(limited)/'config.json').exists())
   for host,prefix,web,db in modes:
    st,b=action(host,prefix,db,'prepare');check(db+' actual file phase',st==200 and b['ok'] and tablecount(db)==0)
+   api_st,api_b,api_h=request(host,prefix+'/api/session');check(db+' actual root API pre-DDL',api_st==503 and json.loads(api_b)=={'error':'unavailable'} and 'no-store' in api_h.get('Cache-Control',''))
+   check(db+' actual root asset routing pre-DDL',all(request(host,prefix+'/'+n)[0]==200 and request(host,prefix+'/'+n)[2].get('X-Sokna-UI-Release')=='baseline' for n in ('events.html','events.js','tokens.css')))
+   check(db+' actual root protection pre-DDL',all(request(host,prefix+'/'+n)[0] in (403,404) for n in ('bootstrap.php','private-location.php','.htaccess','.user.ini','php.ini')))
+   st,raw,_=request(host,prefix+'/setup.php',fields(db,routing_proof=routing_proof(host,prefix),root_proof='0'*64),extra={'Accept':'application/json'});check(db+' missing valid prepared root proof stops DDL',st==400 and json.loads(raw)['code']=='routing_unverified' and tablecount(db)==0)
    st,b=action(host,prefix,db);check(db+' complete exact ZIP install',st==200 and b['installed'] and b['tables']==31)
    pr=root(web);cfg=json.loads((pr/'config.json').read_text());check(db+' isolated automatic private root and exact origin/prefix',pr.parent==home and cfg['origin']==f'https://{host}:{httpsport}' and cfg['prefix']==prefix and cfg['db']['db_name']==db)
    check(db+' 31 tables and exact accepted product payload bytes',tablecount(db)==31 and all(digest(((web/x['path'][4:]) if x['path'].startswith('web/') else (pr/x['path'][8:])).read_bytes())==x['sha256'] for x in meta['inner_product_files'] if not x['sha256'].startswith('withheld') and x['path']!='web/.htaccess'))
@@ -168,7 +191,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    check(db+' private/download exposure blocked',all(request(host,prefix+'/'+n)[0] in (403,404) for n in ('private/config.json','bootstrap.php','private-location.php','setup-package/manifest.json')))
   check('nested PHP ini and cgi-bin preserved', (nested/'php.ini').read_bytes()==ini and (nested/'cgi-bin').is_dir())
   check('independent private roots and existing main site preserved',len({root(x[2]) for x in modes})==3 and (main/'index.php').read_bytes()==site and (main/'.htaccess').read_bytes()==ht)
-  st,b,h=request('main.qa.invalid','/restore-target/setup.php',{'mode':'restore','token':token,'routing_proof':routing_proof('main.qa.invalid','/restore-target')});check('independent restore option delegates to accepted restore engine',st==303 and h.get('Location')=='restore.php' and not (root(restore)/'config.json').exists() and request('main.qa.invalid','/restore-target/restore.php')[0]==200)
+  st,b=action('main.qa.invalid','/restore-target','sz_restore','prepare');check('restore prepared root before redirect',st==200 and b['ok']);st,b,h=request('main.qa.invalid','/restore-target/setup.php',{'mode':'restore','token':token,'routing_proof':routing_proof('main.qa.invalid','/restore-target'),'root_proof':routing_proof('main.qa.invalid','/restore-target',prepared=True)});check('independent restore option delegates to accepted restore engine',st==303 and h.get('Location')=='restore.php' and not (root(restore)/'config.json').exists() and request('main.qa.invalid','/restore-target/restore.php')[0]==200)
   # Stage an owner-signed code-only fixture using the accepted unchanged updater, pin recovery, restore the actual encrypted export.
   source=Path(__file__).resolve().parents[2];private=root(sub);keypath=w/'offline-fixture.key';keypath.write_bytes(sk);keypath.chmod(0o600);upd=w/'fixture-update.zip'
   subprocess.run([*php,str(source/'shared-host/update/build-code.php'),str(private/'core'),'baseline','zip-install-fixture','1',str(keypath),str(upd)],env=env|{'SOKNA_COMPONENT_ROOT':str(private)},capture_output=True,check=True);keypath.unlink()
@@ -180,7 +203,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   st,b,h=request('main.qa.invalid','/restore-target/restore.php',params,files={'archive':('fixture.skb',archive)});check('actual restore in independently prepared ZIP destination',st==200 and b'id="restored"' in b and tablecount('sz_restore')==31 and json.loads(request('main.qa.invalid','/restore-target/api/public/brand')[1])['display_name']=='رویدادهای آزمایشی سکنا')
   gs,gb,gh=request('main.qa.invalid','/restore-target/guide.php');check('guide survives restore with explicit UTF-8',gs==200 and 'charset=utf-8' in gh.get('Content-Type','').lower() and (restore/'guide.php').read_bytes()==entries['guide.php'])
   st,b,h=request('main.qa.invalid','/restore-target/');check('restored destination root starts safe finalization',st==303 and h.get('Location')=='setup.php');
-  if native:
+  if native and not fpm:
    st,b,h=request('main.qa.invalid','/restore-target/');check('native PHP old entry actually cached before finalization',st==303 and h.get('Location')=='setup.php' and h.get('X-Sokna-QA-Cached')=='yes')
   st,b,h=request('main.qa.invalid','/restore-target/setup.php');print('RESTORE FINISH',st,h.get('Location'),'setup-present',(restore/'setup.php').exists(),'root-location',request('main.qa.invalid','/restore-target/')[2].get('Location'),'error',re.findall(rb'<small dir="ltr">([^<]+)</small>',b),'remaining',sorted(x.name for x in restore.iterdir()),flush=True);check('restored destination finalizes original product entry and cleans exact wizard',st==303 and h.get('Location')=='events.html' and not (restore/'setup.php').exists() and request('main.qa.invalid','/restore-target/')[2].get('Location')=='events.html' and (restore/'.user.ini').read_bytes()==ini)
   # Verify control selector and signed update status in actual installed bundle. Prior exact inner payload bytes were qualified in 7369953.
@@ -202,4 +225,4 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    except ProcessLookupError:pass
   if dbproc:dbproc.terminate();dbproc.wait(timeout=10);db_log.close()
   for l in logs:l.close()
-report.write_text(json.dumps({'zip_sha256':original,'inner_payload_sha256':meta['inner_payload_sha256'],'inner_wrapper_sha256':meta['inner_wrapper_sha256'],'source_commit':meta['source_commit'],'php_version':ver,'database':dbver,'scope':'Apache HTTPS actual rewrite/authz, matching PHP loopback backend; extracted ZIP in three modes; synthetic data, owner host not tested','checks':checks,'passed':len(checks),'visual':visual,'production_authorized':False,'provider_calls':'none'},ensure_ascii=False,indent=2));print('ALL PASS',len(checks),flush=True)
+report.write_text(json.dumps({'zip_sha256':original,'inner_payload_sha256':meta['inner_payload_sha256'],'inner_wrapper_sha256':meta['inner_wrapper_sha256'],'source_commit':meta['source_commit'],'php_version':ver,'php_backend':'native-fpm' if fpm else 'loopback-cli-server','database':dbver,'scope':'Apache HTTPS actual rewrite/authz; '+('native PHP-FPM' if fpm else 'PHP loopback CLI-server backend')+'; extracted ZIP in three modes; synthetic data, owner host not tested','checks':checks,'passed':len(checks),'visual':visual,'production_authorized':False,'provider_calls':'none'},ensure_ascii=False,indent=2));print('ALL PASS',len(checks),flush=True)

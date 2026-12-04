@@ -40,8 +40,10 @@ jobs:
         include:
           - engine: mysql-8.0
             image: mysql:8.0
+            fpm: '0'
           - engine: mariadb-10.6
             image: mariadb:10.6
+            fpm: '1'
     services:
       db:
         image: ${{ matrix.image }}
@@ -66,18 +68,19 @@ jobs:
           SOKNA_DISPOSABLE_DB: 'YES'
           DB_PORT: ${{ job.services.db.ports[3306] }}
           DB_ENGINE: ${{ matrix.engine }}
+          SOKNA_QA_FPM: ${{ matrix.fpm }}
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-zip php8.3-gd php8.3-mbstring php8.3-curl apache2 openssl default-mysql-client media-types
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-fpm php8.3-mysql php8.3-zip php8.3-gd php8.3-mbstring php8.3-curl apache2 openssl default-mysql-client media-types
           python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture"
-          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES SOKNA_QA_NATIVE_PHP=1 SOKNA_QA_EXTERNAL_DB=1 SOKNA_QA_LEGACY_WRAPPER="$RUNNER_TEMP/zip-input/fixture.php" DB_PORT="$DB_PORT" DB_ENGINE="$DB_ENGINE" python3 shared-host/installer/test-zip-install.py "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/fixture/fixture-keys.zip" "$RUNNER_TEMP/zip-input/inventory.json" / "$RUNNER_TEMP/receipt.json"
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES SOKNA_QA_NATIVE_PHP=1 SOKNA_QA_EXTERNAL_DB=1 SOKNA_QA_FPM="$SOKNA_QA_FPM" SOKNA_QA_LEGACY_WRAPPER="$RUNNER_TEMP/zip-input/fixture.php" DB_PORT="$DB_PORT" DB_ENGINE="$DB_ENGINE" python3 shared-host/installer/test-zip-install.py "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/fixture/fixture-keys.zip" "$RUNNER_TEMP/zip-input/inventory.json" / "$RUNNER_TEMP/receipt.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zip-receipt-${{ matrix.engine }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/receipt.json
           if-no-files-found: error
-  php82-browser:
+  php84-browser:
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 16
@@ -89,14 +92,14 @@ jobs:
         with:
           name: exact-setup-zip-${{ github.run_attempt }}
           path: ${{ runner.temp }}/zip-input
-      - name: PHP 8.2 native installation and real Chromium desktop/mobile
+      - name: PHP 8.4 native installation and real Chromium desktop/mobile
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/zip-evidence"
-          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_ZIP_BROWSER=1 -e SOKNA_QA_LEGACY_WRAPPER=/input/fixture.php -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/zip-input:/input:ro" -v "$RUNNER_TEMP/zip-evidence:/evidence" debian:bookworm-slim bash -euxc '
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_ZIP_BROWSER=1 -e SOKNA_QA_LEGACY_WRAPPER=/input/fixture.php -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/zip-input:/input:ro" -v "$RUNNER_TEMP/zip-evidence:/evidence" debian:trixie-slim bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 python3-venv ca-certificates media-types chromium libatomic1
+            apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 python3-venv ca-certificates media-types chromium libatomic1
             python3 -m venv /tmp/venv
             /tmp/venv/bin/pip install --disable-pip-version-check playwright
             export SOKNA_CHROMIUM=/usr/bin/chromium
@@ -108,7 +111,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: zip-receipt-php82-${{ github.run_attempt }}
+          name: zip-receipt-php84-${{ github.run_attempt }}
           path: ${{ runner.temp }}/zip-evidence/
           if-no-files-found: warn
   incompatible-environment:
@@ -128,29 +131,35 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP/old-runtime:/fixture:ro" php:7.4-cli sh -ec '
             php -r '\''ob_start(); require "/fixture/setup.php"; $b=ob_get_clean(); if(PHP_VERSION_ID>=80200||http_response_code()!==400||strpos($b,"php_version")===false||strpos($b,"نیاز به بررسی")===false)exit(1); echo "PHP ".PHP_VERSION." actionable old-version gate PASS\n";'\''
           '
-      - name: Native Sodium unavailable in PHP 8.2 (no ini); no PHP engine execution
+      - name: PHP 8.2 is below the new official ZIP floor
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/old-runtime:/fixture:ro" php:8.2-cli sh -ec '
+            php -r '\''ob_start(); require "/fixture/setup.php"; $b=ob_get_clean(); if(http_response_code()!==400||strpos($b,"php_version")===false)exit(1); echo "PHP 8.2 rejected by new ZIP floor PASS\n";'\''
+          '
+      - name: Native Sodium unavailable in PHP 8.3 (no ini); no PHP engine execution
         run: |
           set -euo pipefail
-          docker run --rm -v "$RUNNER_TEMP/old-runtime:/fixture:ro" php:8.2-cli sh -ec '
+          docker run --rm -v "$RUNNER_TEMP/old-runtime:/fixture:ro" php:8.3-cli sh -ec '
             php -n -r '\''if(extension_loaded("sodium"))exit(2); ob_start(); require "/fixture/setup.php"; $b=ob_get_clean(); if(http_response_code()!==400||strpos($b,"sodium_missing")===false||strpos($b,"نیاز به بررسی")===false)exit(1); echo "Native Sodium absent PASS\n";'\''
           '
   exact-decision:
-    needs: [package,engines,php82-browser,incompatible-environment]
+    needs: [package,engines,php84-browser,incompatible-environment]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/receipts
-      - name: Same exact ZIP on both database engines and PHP 8.2, visual evidence bound to receipt
+      - name: Same exact ZIP on both database engines and PHP 8.4, visual evidence bound to receipt
         run: |
           python3 - <<'PY'
           import os,json,hashlib
           from pathlib import Path
           root=Path(os.environ['RUNNER_TEMP'])/'receipts';a=os.environ['GITHUB_RUN_ATTEMPT'];z=root/f'exact-setup-zip-{a}'/'setup.zip';h=hashlib.sha256(z.read_bytes()).hexdigest()
-          files={x:root/f'zip-receipt-{x}-{a}'/'receipt.json' for x in ('mysql-8.0','mariadb-10.6','php82')};r={k:json.loads(p.read_text()) for k,p in files.items()}
+          files={x:root/f'zip-receipt-{x}-{a}'/'receipt.json' for x in ('mysql-8.0','mariadb-10.6','php84')};r={k:json.loads(p.read_text()) for k,p in files.items()}
           assert all(v['zip_sha256']==h and v['source_commit']==os.environ['GITHUB_SHA'] and v['passed']>=83 and v['production_authorized'] is False for v in r.values())
-          assert r['php82']['php_version'].startswith('8.2.') and len(r['php82']['visual']['outputs'])>=41
-          for x in r['php82']['visual']['outputs']:assert hashlib.sha256((files['php82'].parent/'visual'/x['name']).read_bytes()).hexdigest()==x['sha256']
+          assert r['mariadb-10.6']['php_backend']=='native-fpm' and r['mysql-8.0']['php_backend']=='loopback-cli-server'
+          assert r['php84']['php_version'].startswith('8.4.') and len(r['php84']['visual']['outputs'])>=41
+          for x in r['php84']['visual']['outputs']:assert hashlib.sha256((files['php84'].parent/'visual'/x['name']).read_bytes()).hexdigest()==x['sha256']
           (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'checks':{k:v['passed'] for k,v in r.items()},'production_authorized':False},indent=2))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

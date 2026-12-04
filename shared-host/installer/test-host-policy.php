@@ -45,12 +45,17 @@ $fixtures=[
 ];
 $passed=0;foreach($fixtures as $name=>[$expected,$raw]){
  unset($GLOBALS['sz_blocker']);$actual=true;
- try{sz_ht_safe($raw,'/Events');}catch(RuntimeException $e){if($e->getMessage()!=='host_settings_conflict')throw $e;$actual=false;}
+ try{sz_ht_safe($raw,'/Events');}catch(RuntimeException $e){if(!in_array($e->getMessage(),['host_settings_conflict','host_settings_unverified'],true))throw $e;$actual=false;}
  if($actual!==$expected)throw new RuntimeException('unexpected result '.$name.' '.json_encode($GLOBALS['sz_blocker']??[],JSON_UNESCAPED_UNICODE));
  if(!$actual&&str_contains($GLOBALS['sz_blocker']['reason']??'','/secret/path'))throw new RuntimeException('secret configuration value leaked');
  echo 'PASS '.$name."\n";++$passed;
 }
 foreach([[true,"max_execution_time=60\nauto_prepend_file = none ; disabled\nauto_append_file = \"\"\n"],[false,"auto_prepend_file = \"/private/code.php\"\n"],[false,"auto_append_file = '/private/code.php'\n"],[false,"auto_append_file = \"none; /private/code.php\"\n"]] as [$expected,$raw]){
- $actual=true;try{sz_ini_safe('.user.ini',$raw);}catch(RuntimeException $e){if($e->getMessage()!=='host_settings_conflict')throw $e;$actual=false;}if($actual!==$expected)throw new RuntimeException('unexpected INI result');++$passed;
+ $actual=true;try{sz_ini_safe('.user.ini',$raw);}catch(RuntimeException $e){if(!in_array($e->getMessage(),['host_settings_conflict','host_settings_unverified'],true))throw $e;$actual=false;}if($actual!==$expected)throw new RuntimeException('unexpected INI result');++$passed;
 }
+$raw="<IfModule !rewrite_module>\nCustomDirective /private/opaque\n<IfModule other_module>\nRewriteRule ^.*$ /other.php [L]\n</IfModule>\n</IfModule>\n";
+sz_ht_safe($raw,'/Events',['mod_rewrite']);++$passed;
+try{sz_ht_safe($raw,'/Events',[]);throw new LogicException('unknown module state must not pass');}catch(RuntimeException $e){if($e->getMessage()!=='host_settings_unverified')throw $e;}++$passed;
+try{sz_ht_safe("CustomHostingDirective /secret/path\n",'/Events',[]);throw new LogicException('unknown active directive must not pass');}catch(RuntimeException $e){if($e->getMessage()!=='host_settings_unverified'||str_contains($GLOBALS['sz_blocker']['reason'],'/secret/path'))throw $e;}++$passed;
+try{sz_ht_safe("# BEGIN SOKNA EVENTS MANAGED ROUTING\n",'/Events',[]);throw new LogicException('existing managed block must not pass');}catch(RuntimeException $e){if($e->getMessage()!=='host_settings_conflict')throw $e;}++$passed;
 echo "HOST_POLICY $passed/$passed PASS\n";
