@@ -169,6 +169,7 @@ final class Installer {
     if($state['phase']!=='seeded'||$state['next']!==count($sql))throw new RuntimeException('ambiguous_install');
     $s=$p->prepare('SELECT password_hash FROM users WHERE username=? AND enabled=1');$s->execute([$name]);$hash=$s->fetchColumn();if(!is_string($hash)||!password_verify($pass,$hash))throw new RuntimeException('admin_fields');
     $config=['release'=>self::RELEASE,'schema'=>$digest,'origin'=>$origin,'prefix'=>$prefix,'db'=>array_intersect_key($b,array_flip(['db_host','db_port','db_name','db_user','db_password'])),'keys'=>[['version'=>'initial','key'=>base64_encode(random_bytes(32))]],'dummy'=>password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID),'rate'=>bin2hex(random_bytes(32))];
+    if(self::schemaHasPayment($schema)&&is_file(__DIR__.'/CustomerRuntime.php')){require_once __DIR__.'/CustomerRuntime.php';\SoknaEvents\OtpLab\CustomerRuntime::provision($this->root);}
     // Single publication point: all API routes stay disabled until config exists.
     $this->atomicFile('config.json',$config);
     // Token is never usable again, even if unlink fails after publication.
@@ -202,6 +203,7 @@ final class Installer {
      $keys=\SoknaEvents\Recovery\BusinessSnapshot::restoreEmpty($p,$this->root.'/media',$plain,$schema,self::RELEASE);
      $state['phase']='restored';$state['inventory']=self::inventory($p);$this->atomicFile('install-state.json',$state);
      $config=['release'=>self::RELEASE,'schema'=>hash('sha256',$schema),'origin'=>$origin,'prefix'=>$prefix,'db'=>array_intersect_key($b,array_flip(['db_host','db_port','db_name','db_user','db_password'])),'keys'=>$keys,'dummy'=>password_hash(bin2hex(random_bytes(32)),PASSWORD_ARGON2ID),'rate'=>bin2hex(random_bytes(32))];
+     if(self::schemaHasPayment($schema)&&is_file(__DIR__.'/CustomerRuntime.php')){require_once __DIR__.'/CustomerRuntime.php';\SoknaEvents\OtpLab\CustomerRuntime::provision($this->root);}
      $this->atomicFile('config.json',$config);@unlink($this->file('install-token.json'));return ['installed'=>true];
     }finally{$s=$p->prepare('SELECT RELEASE_LOCK(?)');$s->execute([$dbLock]);}
    }finally{\SoknaEvents\Recovery\Maintenance::clean($work);}

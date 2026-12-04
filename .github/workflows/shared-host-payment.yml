@@ -2,7 +2,7 @@ name: Shared hosting payment transaction candidate
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/payment/**', 'shared-host/installer/Installer.php', 'shared-host/phase1/**', 'shared-host/update/MigrationJournal.php', 'shared-host/recovery/BusinessSnapshot.php', '.github/workflows/shared-host-payment.yml']
+    paths: ['shared-host/payment/**', 'shared-host/public-identity/**', 'shared-host/installer/build.py', 'shared-host/update/Slots.php', 'shared-host/installer/Installer.php', 'shared-host/phase1/**', 'shared-host/update/MigrationJournal.php', 'shared-host/recovery/BusinessSnapshot.php', '.github/workflows/shared-host-payment.yml']
   workflow_dispatch:
 permissions:
   contents: read

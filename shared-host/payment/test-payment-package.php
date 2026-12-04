@@ -5,6 +5,8 @@ if(PHP_SAPI!=='cli'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||getenv('GITHUB_ACTIO
 [$script,$root,$dest,$tokenPath]=$argv;
 require $root.'/control/Slots.php';
 require $root.'/core/TransactionCore.php';require $root.'/core/Installer.php';require $root.'/core/BackupWorker.php';
+require $root.'/core/CustomerRuntime.php';
+use SoknaEvents\OtpLab\{CustomerRuntime,OtpSmsSender,OtpLab,FileOtpStore,CustomerIdentity};
 use SoknaEvents\Install\Installer;use SoknaEvents\SharedHost\TransactionCore as C;
 use SoknaEvents\Recovery\{BackupWorker,Maintenance};use SoknaEvents\Update\Slots;use SoknaEvents\TicketKeyring;
 function check(string $n,bool $v):void{if(!$v)throw new RuntimeException($n);echo "PASS $n\n";}
@@ -16,6 +18,16 @@ $i=new Installer($root);$fields=db('sokna_pay_package')+['admin_user'=>'qa-manag
 $installed=$i->run($fields,$token,'https://source.invalid','',$schema);
 $cfg=$i->readPrivate('config.json');[$p,$payment]=Installer::installedConnection($cfg,$root.'/core/schema.sql');$c=new C($p,$payment);
 check('actual packaged installer and installed runtime use 27 tables',$installed['tables']===27&&$payment&&$c->publishedBrand()['display_name']==='Package QA');
+check('installed customer storage provisioned and provider off by default',is_file($root.'/customer/otp/challenges.json')&&is_dir($root.'/customer/sessions')&&CustomerRuntime::configuration($root)===null);
+$senderCalls=0;$otpCode=null;
+$sender=new OtpSmsSender(str_repeat('A',32),'qa-template',function($url,$body)use(&$senderCalls,&$otpCode){
+ $senderCalls++;parse_str($body,$b);if($url!=='https://api.kavenegar.com/v1/'.str_repeat('A',32).'/verify/lookup.json'||$b['receptor']!=='09120000000'||$b['template']!=='qa-template')throw new RuntimeException('fixture contract');
+ $otpCode=$b['token'];return [200,json_encode(['return'=>['status'=>200],'entries'=>[['messageid'=>12345,'status'=>1]]])];
+});
+$otp=new OtpLab(new FileOtpStore($root.'/customer/otp'),hash_hmac('sha256','sokna-customer-otp-v1',hex2bin($cfg['rate']),true));
+$identity=new CustomerIdentity($otp,fn()=>true);$session=$identity->fresh();
+check('exact packaged OTP sender and durable challenge use synthetic transport only',$identity->request($session,$session['csrf'],'09120000000','127.0.0.1',$sender->send(...))['pending']&&$senderCalls===1&&is_string($otpCode)&&$identity->verify($session,$session['csrf'],$otpCode)&&$identity->purchasePhone($session)==='+989120000000');
+check('OTP code and full mobile not persisted in private challenge state',!str_contains(file_get_contents($root.'/customer/otp/challenges.json'),'09120000000')&&!str_contains(file_get_contents($root.'/customer/otp/challenges.json'),'"'.$otpCode.'"'));
 $actor=$p->query('SELECT id FROM users WHERE enabled=1')->fetchColumn();
 $event='00000000-0000-4000-8000-000000000031';$start=(new DateTimeImmutable('now',new DateTimeZone('Asia/Tehran')))->modify('+1 day')->format('Y-m-d\TH:i');$end=(new DateTimeImmutable($start,new DateTimeZone('Asia/Tehran')))->modify('+2 hours')->format('Y-m-d\TH:i');
 $c->saveEvent($actor,'1',['id'=>$event,'version'=>0,'title'=>'QA package','venue'=>'QA','starts_at'=>$start,'ends_at'=>$end,'capacity'=>12,'slug'=>'qa-package','summary'=>'Synthetic','price_irr'=>'125000']);$c->eventAction($actor,'1',$event,1,'schedule');$c->eventAction($actor,'1',$event,2,'open');
@@ -30,6 +42,7 @@ $export=BackupWorker::exportAutomatic($root,$cfg,$pw);
 try{
  $restoreSlots=new Slots($dest);check('same exact package validates independent destination',$restoreSlots->activeCore()===$dest.'/core');
  $rest=new Installer($dest);$rest->restore(db('sokna_pay_package_restore'),$token,'https://restore.invalid','/events',$schema,$export['path'],$pw);
+ check('restored installation provisions fresh customer state with no provider credentials',is_file($dest.'/customer/otp/challenges.json')&&json_decode(file_get_contents($dest.'/customer/otp/challenges.json'),true)['rows']===[]&&count(scandir($dest.'/customer/sessions'))===2&&CustomerRuntime::configuration($dest)===null);
  $out=$rest->readPrivate('config.json');[$p2,$payment2]=Installer::installedConnection($out,$dest.'/core/schema.sql');$c2=new C($p2,$payment2);
  $r2=new TicketKeyring($out['keys'],'initial');
  check('actual 27-table package restores portable automatic backup',$payment2&&$out['keys']===$cfg['keys']&&$out['rate']!==$cfg['rate']&&$out['prefix']==='/events'&&$out['db']['db_name']==='sokna_pay_package_restore');

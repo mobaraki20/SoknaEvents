@@ -6,7 +6,7 @@ require __DIR__.'/Slots.php';
 use SoknaEvents\Update\Slots;
 [$script,$source,$from,$release,$sequence,$keyPath,$output]=$argv;
 if(realpath($source)!==$source||!is_dir($source)||!preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D',$from)||!preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D',$release)||$from===$release||$release==='baseline'||!ctype_digit($sequence)||(int)$sequence<1||(int)$sequence>2147483647||is_link($keyPath)||!is_file($keyPath)||(fileperms($keyPath)&0077)!==0||filesize($keyPath)!==SODIUM_CRYPTO_SIGN_SECRETKEYBYTES||file_exists($output)||is_link($output))throw new RuntimeException('factory inputs');
-$actual=array_values(array_diff(scandir($source),['.','..']));$expected=Slots::CORE_FILES;sort($actual);sort($expected);if($actual!==$expected)throw new RuntimeException('source catalog');
+$actual=array_values(array_diff(scandir($source),['.','..']));$expected=Slots::coreCatalog($actual);
 $m=['format'=>Slots::FORMAT,'product'=>'sokna-events','from'=>$from,'release'=>$release,'sequence'=>(int)$sequence,'schema'=>hash_file('sha256',$source.'/schema.sql'),'mode'=>'code-only','files'=>[]];
 $size=0;foreach($expected as $n){$p=$source.'/'.$n;if(!is_file($p)||is_link($p)||realpath($p)!==$p)throw new RuntimeException('source file');$bytes=filesize($p);$size+=$bytes;if($bytes<1||$size>Slots::MAX_BYTES)throw new RuntimeException('size');if(str_ends_with($n,'.php'))token_get_all(file_get_contents($p),TOKEN_PARSE);$m['files'][$n]=['bytes'=>$bytes,'sha256'=>hash_file('sha256',$p)];}
 $componentRoot=getenv('SOKNA_COMPONENT_ROOT');$componentPaths=[];

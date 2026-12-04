@@ -14,6 +14,11 @@ final class Slots {
  public const MAX_FILES=128;
  public const RESCUE_FILES=['BusinessSnapshot.php','Maintenance.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php'];
  public const CORE_FILES=['Appearance.php','AutomaticOffers.php','BackupPolicy.php','BackupWorker.php','BusinessSnapshot.php','EventCatalog.php','ImageCodec.php','Installer.php','Maintenance.php','PortableWeb.php','ReadBoundary.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php','TransactionCore.php','VisualSnapshot.php','backup-worker.php','schema.sql'];
+ public const CUSTOMER_FILES=['CheckoutRequest.php','CustomerIdentity.php','CustomerRuntime.php','CustomerWeb.php','FileOtpStore.php','OtpLab.php','OtpSmsSender.php','SmsContract.php','PaymentDecision.php','PaymentCoordinator.php'];
+ public static function coreCatalog(array $names):array{
+  sort($names);$legacy=self::CORE_FILES;sort($legacy);$complete=[...self::CORE_FILES,...self::CUSTOMER_FILES];sort($complete);
+  if($names!==$legacy&&$names!==$complete)self::fail('core catalog');return $names;
+ }
  public const UI_FILES=['brand-display.js','brand-icon.png','brand.html','brand.js','camera.js','components.css','events-public.html','events-public.js','events.css','events.html','events.js','maintenance.html','maintenance.js','qr-code.js','registration.css','registration.html','registration.js','reports.css','reports.html','reports.js','sms-report.js','staff.css','staff.html','staff.js','ticket-delivery.js','tokens.css','users.html','users.js','visual-snapshot.js'];
  public const ENGINE_FILES=['Control.php','MigrationControl.php'];
  private string $base;
@@ -65,7 +70,7 @@ final class Slots {
   if($m['format']!==self::FORMAT||$m['product']!=='sokna-events'||!in_array($m['mode'],['code-only','migration'],true))self::fail('unsupported update');
   self::id($m['from']);self::id($m['release']);self::digest($m['schema']);
   if($m['from']===$m['release']||!is_int($m['sequence'])||$m['sequence']<1||$m['sequence']>2147483647||!is_array($m['files']))self::fail('release contract');
-  self::exact($m['files'],self::CORE_FILES);$sum=0;
+  self::coreCatalog(array_keys($m['files']));$sum=0;
   foreach($m['files'] as $name=>$r){if(!is_array($r))self::fail('file entry');self::exact($r,['bytes','sha256']);self::digest($r['sha256']);if(!is_int($r['bytes'])||$r['bytes']<1||$r['bytes']>self::MAX_BYTES)self::fail('file size');$sum+=$r['bytes'];}
   if(isset($m['components'])){$sum+=$this->componentCatalog($m['components']);}
   if($sum>self::MAX_BYTES||$m['files']['schema.sql']['sha256']!==$m['schema'])self::fail('schema contract');
@@ -95,7 +100,7 @@ final class Slots {
   $schema=self::digest($schema);$this->publicKey();
   $dir=$this->root.'/core';self::privateDir($dir);
   if(hash_file('sha256',$dir.'/schema.sql')!==$schema)self::fail('schema contract');
-  $files=[];foreach(self::CORE_FILES as $n){$p=$dir.'/'.$n;$v=self::read($p,self::MAX_BYTES);if(str_ends_with($n,'.php'))token_get_all($v,TOKEN_PARSE);$files[$n]=['bytes'=>strlen($v),'sha256'=>hash('sha256',$v)];}
+  $files=[];foreach(self::coreCatalog(array_values(array_diff(scandir($dir),['.','..']))) as $n){$p=$dir.'/'.$n;$v=self::read($p,self::MAX_BYTES);if(str_ends_with($n,'.php'))token_get_all($v,TOKEN_PARSE);$files[$n]=['bytes'=>strlen($v),'sha256'=>hash('sha256',$v)];}
   self::put($this->root.'/baseline-core.json',json_encode(['schema'=>$schema,'files'=>$files],JSON_THROW_ON_ERROR));
   $this->writeState(['format'=>1,'current'=>'baseline','previous'=>null,'sequence'=>0,'high_water'=>0,'schema'=>$schema,'phase'=>'ready','candidate'=>null,'recovery'=>null]);
  }
@@ -140,7 +145,7 @@ final class Slots {
  public function verifySlot(string $id,string $schema):array{
   self::id($id);self::digest($schema);
   if($id==='baseline'){
-   $m=self::decode(self::read($this->root.'/baseline-core.json'));if(($m['schema']??null)!==$schema||!is_array($m['files']??null))self::fail('baseline contract');self::exact($m['files'],self::CORE_FILES);
+   $m=self::decode(self::read($this->root.'/baseline-core.json'));if(($m['schema']??null)!==$schema||!is_array($m['files']??null))self::fail('baseline contract');self::coreCatalog(array_keys($m['files']));
    $dir=$this->root.'/core';$this->verifyFiles($dir,$m['files']);$this->components($id,$schema);return ['path'=>$dir,'sequence'=>0,'schema'=>$schema];
   }
   $slot=$this->base.'/'.$id;self::privateDir($slot);
@@ -189,7 +194,7 @@ final class Slots {
    self::put($work.'/manifest.json',$raw);self::put($work.'/manifest.sig',$sig);$this->verifyFiles($work.'/core',$m['files']);
    if(!rename($work,$dest))self::fail('stage publish');$work=null;
    $s['candidate']=$m['release'];$s['phase']='staged';$s['high_water']=$m['sequence'];$this->writeState($s);return $s;
-  }finally{$z->close();if($work!==null&&is_dir($work)){foreach(self::CORE_FILES as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');foreach(['ui'=>self::UI_FILES,'engine'=>self::ENGINE_FILES] as $kind=>$names){if(is_dir($work.'/'.$kind)){foreach($names as $n)if(is_file($work.'/'.$kind.'/'.$n))unlink($work.'/'.$kind.'/'.$n);rmdir($work.'/'.$kind);}}rmdir($work);}}
+  }finally{$z->close();if($work!==null&&is_dir($work)){foreach([...self::CORE_FILES,...self::CUSTOMER_FILES] as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');foreach(['ui'=>self::UI_FILES,'engine'=>self::ENGINE_FILES] as $kind=>$names){if(is_dir($work.'/'.$kind)){foreach($names as $n)if(is_file($work.'/'.$kind.'/'.$n))unlink($work.'/'.$kind.'/'.$n);rmdir($work.'/'.$kind);}}rmdir($work);}}
  }
  /** Record the actual verified recovery artifact before any candidate is allowed to execute. */
  public function beginProbe(array $receipt):array{

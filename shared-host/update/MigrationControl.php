@@ -60,6 +60,7 @@ final class MigrationControl {
    if(!isset($brand['display_name'])||!is_array($events)||(int)$p->query('SELECT COUNT(*) FROM users')->fetchColumn()<1)throw new RuntimeException('health failed');
    $p->rollBack();
   }finally{if($p->inTransaction())$p->rollBack();}
+  if($paymentSchema&&is_file($dir.'/CustomerRuntime.php')){require_once $dir.'/CustomerRuntime.php';\SoknaEvents\OtpLab\CustomerRuntime::provision($this->root);}
   // The journal blocks runtime even if interruption occurs between these writes.
   $cfg['schema']=$j['to'];\SoknaEvents\Recovery\Maintenance::writePrivate($this->root.'/config.json',$cfg,true);
   $this->slots->publishMigrated($j);

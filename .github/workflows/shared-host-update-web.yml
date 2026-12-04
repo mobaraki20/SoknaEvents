@@ -2,7 +2,7 @@ name: Shared hosting exact-ZIP release factory QA
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/update/**','shared-host/installer/**','shared-host/recovery/**','shared-host/factory/**','shared-host/phase1/**','.github/workflows/shared-host-update-web.yml']
+    paths: ['shared-host/update/**','shared-host/public-identity/**','shared-host/payment/**','shared-host/installer/**','shared-host/recovery/**','shared-host/factory/**','shared-host/phase1/**','.github/workflows/shared-host-update-web.yml']
 permissions:
   contents: read
 jobs:

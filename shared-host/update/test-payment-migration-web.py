@@ -33,6 +33,8 @@ with sync_playwright() as p:
  if page.locator("#error").count():raise AssertionError("installer: "+page.locator("#error").inner_text())
  expect(page.locator("#installed")).to_be_visible(timeout=60000)
  check("27-table frozen ZIP installs through browser",api(clean,"public/brand")["display_name"]==d["brand"])
+ check("installed customer endpoint remains closed without authorized provider configuration",ctx.request.get(origin+clean+"/api/customer/session").status==404)
+ check("installed customer private storage exists",subprocess.run(["sudo","test","-f","/var/lib/sokna-first-payment-clean/customer/otp/challenges.json"]).returncode==0)
  s=api(src,"session");csrf=api(src,"login",{"username":b["admin_user"],"password":b["admin_password"]},s["csrf"])["csrf"]
  event=str(uuid.uuid4());start=datetime.now(ZoneInfo("Asia/Tehran"))+timedelta(days=2)
  api(src,"manage/save",{"id":event,"version":0,"title":"QA payment migration","venue":"Synthetic","starts_at":start.strftime("%Y-%m-%dT%H:%M"),"ends_at":(start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),"capacity":10,"slug":"payment-migration-qa","summary":"Synthetic","price_irr":"125000"},csrf)
@@ -48,6 +50,7 @@ with sync_playwright() as p:
   st=act("migrate");check("payment DDL checkpoint "+str(n),st["migration_next"]==n and st["migration_phase"]==("schema_complete" if n==3 else "checkpoint") and ctx.request.get(origin+src+"/api/session").status==503)
   control("rollback",400)
  st=act("probe");check("27-table candidate publishes without legacy rollback",st["current"]=="qa-payment-four" and st["phase"]=="ready" and st["previous"] is None and st["migration_phase"] is None)
+ check("migrated customer storage provisioned but endpoint disabled",subprocess.run(["sudo","test","-f",root+"/customer/otp/challenges.json"]).returncode==0 and ctx.request.get(origin+src+"/api/customer/session").status==404)
  check("historical ticket unchanged after payment migration",api(src,"ticket/retrieve",{"event":event,"reservation":res},csrf)==ticket)
  rr=api(src,"report/summary",{"event":event},csrf);check("payment migration preserves finance and participant count",rr["finance"]==report["finance"] and rr["confirmed_people"]==2)
  check("online finance report absent on legacy and zero on new manual-only site","online_payments" not in report and rr["online_payments"]["total"]==0 and rr["online_payments"]["receipts_irr"]=="0")
