@@ -18,9 +18,13 @@ out=Path(sys.argv[1]).resolve();out.mkdir(mode=0o700,parents=True,exist_ok=False
 root=out/"payload";web=root/"web";private=root/"private";core=private/"core"
 core.mkdir(mode=0o700,parents=True);private.chmod(0o700)
 src=Path("shared-host/phase1");ins=Path("shared-host/installer")
-subprocess.run([sys.executable,str(src/"qa-ui-build.py"),str(web)],check=True)
-(web/"_qa.php").unlink()
-for name in ["bootstrap.php","install.php","api.php","index.php","install.css","maintenance.html","maintenance.js","restore.php"]:shutil.copyfile(ins/name,web/name)
+# Product assets are canonical, never assembled from historical QA directories.
+product=Path("shared-host/product-ui")
+web.mkdir()
+for asset in sorted(product.iterdir()):
+ if not asset.is_file() or asset.is_symlink():raise RuntimeError("product UI catalog")
+ shutil.copyfile(asset,web/asset.name)
+for name in ["bootstrap.php","install.php","api.php","index.php","install.css","restore.php"]:shutil.copyfile(ins/name,web/name)
 for name in ["TransactionCore.php","AutomaticOffers.php","EventCatalog.php","Appearance.php","ImageCodec.php","VisualSnapshot.php","TicketKeyring.php","TicketCrypto.php","ReadBoundary.php","PortableWeb.php","schema.sql"]:shutil.copyfile(src/name,core/name)
 shutil.copyfile(ins/"Installer.php",core/"Installer.php")
 schema_profile=os.environ.get("SOKNA_FACTORY_SCHEMA","legacy-v1")
@@ -35,8 +39,6 @@ if schema_profile=="delivery-v3":
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/sms/candidate.sql").read_bytes())
  for name in ["TicketSmsService.php","KavenegarTicketGateway.php","ProviderSettings.php"]:shutil.copyfile(Path("shared-host/sms")/name,core/name)
 for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php","BackupWorker.php","backup-worker.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
-p=web/"events.html";p.write_text(p.read_text().replace('<button class="btn" id="logout"','<a class="btn" id="maintenance-link" href="maintenance.html" hidden>نگهداری و تنظیمات سرویس‌ها</a><button class="btn" id="logout"'))
-p=web/"events.js";p.write_text(p.read_text().replace("show('iam-link',false);","show('maintenance-link',false);show('iam-link',false);").replace("show('brand-link',authenticated&&s.brand_settings===true);","show('brand-link',authenticated&&s.brand_settings===true);show('maintenance-link',authenticated&&s.maintenance===true);"))
 (web/".htaccess").write_text("""Options -Indexes -MultiViews
 DirectoryIndex index.php
 RewriteEngine On
@@ -59,7 +61,6 @@ if trust:
  control=private/"control";control.mkdir(mode=0o700);(private/"releases").mkdir(mode=0o700)
  for name in ["Slots.php","worker.php","MigrationJournal.php","FixedGate.php","Dispatch.php","EmergencyExport.php"]:shutil.copyfile(Path("shared-host/update")/name,control/name)
  shutil.copyfile(ins/"update.php",web/"update.php")
- p=web/"maintenance.html";p.write_text(p.read_text().replace('<a href="events.html">بازگشت</a>','<a href="update.php">به‌روزرسانی و بازیابی مستقل</a> · <a href="events.html">بازگشت</a>'))
  p=web/".htaccess";p.write_text(p.read_text().replace("install|restore","install|restore|update"))
  ui=private/"ui";engine=private/"engine";rescue=private/"rescue"
  for d in [ui,engine,rescue]:d.mkdir(mode=0o700)

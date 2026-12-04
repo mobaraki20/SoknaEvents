@@ -1,0 +1,105 @@
+'use strict';
+const $=id=>document.getElementById(id),show=(id,v)=>$(id).hidden=!v,fa=n=>n.toLocaleString('fa-IR');
+let smsPollReady=false;let csrf='',auth=false,busy=false;
+const statusLabels={draft:'پیش‌نویس',scheduled:'برنامه‌ریزی‌شده',active:'فعال',completed:'پایان‌یافته',cancelled:'لغوشده'};
+function note(msg,error=false){$('note').textContent=msg;$('note').classList.toggle('error',error);}
+function clear(){window.SoknaPaymentWorklist?.clear();const brand=$('report-brand');if(brand)brand.replaceChildren();smsHistory?.clear();show('online-payments',false);$('online-payment-metrics').replaceChildren();show('finance-panel',true);show('report',false);for(const id of ['capacity','categories','bookings','attendance','finance'])$(id).replaceChildren();$('event-title').textContent=$('as-of').textContent=$('finance-note').textContent='';}
+function lock(v){busy=v;for(const el of document.querySelectorAll('button,select,input'))el.disabled=v||el.id==='event'&&!el.options.length;}
+async function request(path,b){const r=await fetch('api/'+path,{method:b===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',...(b===undefined?{}:{headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(b)})});if(!r.ok){if(r.status===401){auth=false;window.SoknaShell?.session({authenticated:false});clear();$('event').replaceChildren();show('work',false);show('logout',false);show('login',true);}const error=Error(r.status===403?'مجوز مشاهده این گزارش را ندارید.':r.status===401?'لطفاً دوباره وارد شوید.':'دریافت گزارش ممکن نیست؛ دوباره تلاش کنید.');error.status=r.status;throw error;}return r.json();}
+async function run(fn){if(busy)return;lock(true);try{await fn();}catch(e){clear();note(e.message||'خطا در دریافت گزارش',true);}finally{lock(false);}}
+function money(s){if(typeof s!=='string'||! /^-?\d+$/.test(s))throw Error('مبلغ گزارش نامعتبر است.');const n=BigInt(s),a=n<0n?-n:n;return(n<0n?'−':'')+fa(a/10n)+(a%10n?'٫'+fa(a%10n):'');}
+function onlineRows(r){if(r.finance===null||r.online_payments===undefined)return [];const o=r.online_payments;const rows=[];for(const [k,l] of Object.entries({total:'کل درخواست‌ها',prepared:'آماده ارسال',dispatching:'ارسال نامشخص',pending:'در انتظار',unknown:'نتیجه نامشخص',credited:'ثبت قطعی',review:'متوقف برای بررسی',failed:'ناموفق',review_required:'نیازمند بررسی'})){if(!Number.isSafeInteger(o[k])||o[k]<0)throw Error('آمار پرداخت نامعتبر است.');rows.push([l,String(o[k]),'درخواست']);}for(const [k,l] of [['receipts_irr','دریافتی آنلاین قطعی'],['refunds_irr','برگشت آنلاین قطعی']]){if(typeof o[k]!=='string'||! /^\d+$/.test(o[k]))throw Error('مبلغ پرداخت نامعتبر است.');rows.push([l,o[k],'ریال']);}return rows;}
+function metric(root,label,value){const d=document.createElement('div'),l=document.createElement('small'),v=document.createElement('strong');d.className='report-metric';l.textContent=label;v.textContent=value;d.append(l,v);$(root).append(d);}
+async function render(r){clear();if(r.visual!==undefined){const v=r.visual;if(!SoknaVisualSnapshot.validate(v))throw Error('هویت گزارش نامعتبر است.');const logo=await SoknaVisualSnapshot.logo(v);const head=$('report-brand');if(!auth||document.hidden)throw Error('گزارش در دسترس نیست.');if(logo){logo.alt='';logo.width=64;logo.height=64;logo.style.objectFit='contain';head.append(logo);}const label=document.createElement('b'),revision=document.createElement('small');label.textContent=v.display_name+' · '+v.product_name;revision.textContent='نسخه هویت '+fa(v.revision);label.style.color=SoknaVisualSnapshot.colors[v.palette];head.append(label,revision);head.style.borderBottom='3px solid '+SoknaVisualSnapshot.colors[v.palette];}if(typeof r.title!=='string'||typeof r.as_of!=='string'||!Number.isFinite(Date.parse(r.as_of)))throw Error('پاسخ گزارش نامعتبر است.');$('event-title').textContent=r.title+' · '+(statusLabels[r.status]||'—');$('as-of').textContent='زمان محاسبه: '+new Intl.DateTimeFormat('fa-IR',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tehran'}).format(new Date(r.as_of));
+ const counts=[['capacity','ظرفیت کل','capacity'],['capacity','نفرات قطعی','confirmed_people'],['capacity','موقت معتبر','held_people'],['capacity',r.status==='cancelled'?'ظرفیت آزاد (غیرقابل رزرو)':'ظرفیت آزاد','available'],['categories','پولی','paid_people'],['categories','رایگان','free_people'],['categories','دعوتی','invited_people'],['bookings','قطعی','confirmed_bookings'],['bookings','موقت معتبر','held_bookings'],['bookings','منقضی','expired_bookings'],['bookings','لغوشده','cancelled_bookings'],['attendance','حاضر','admitted_people'],['attendance','مانده پذیرش','remaining_people'],['attendance','غایب پس از پایان','absent_people']];for(const [root,label,key] of counts){const v=r[key];if(v!==null&&(!Number.isSafeInteger(v)||v<0))throw Error('آمار نامعتبر است.');metric(root,label,v===null?'—':fa(v));}metric('attendance','نرخ حضور',r.confirmed_people?new Intl.NumberFormat('fa-IR',{style:'percent',maximumFractionDigits:1}).format(r.admitted_people/r.confirmed_people):'—');
+ if(r.finance!==null){for(const [label,key] of [['فروش قطعی پولی','sales_irr'],['دریافتی ناخالص','receipts_irr'],['مبالغ برگشتی','refunds_irr'],['دریافتی خالص','net_irr']])metric('finance',label,money(r.finance[key]));if(r.finance.discount_irr!==undefined)metric('finance','تخفیف رزروهای پولی قطعی',money(r.finance.discount_irr));if(r.finance.complimentary_value_irr!==undefined)metric('finance','ارزش اسمی رایگان و دعوتی قطعی',money(r.finance.complimentary_value_irr));$('finance-note').textContent='دریافتی و برگشت رزروهای لغوشده نیز در گزارش مالی لحاظ می‌شود. دریافتی خالص، سود نیست.';}else $('finance-note').textContent='مشاهده مبالغ نیازمند مجوز مالی گزارش است.';const online=onlineRows(r);if(online.length){for(const [label,value,unit] of online)metric('online-payment-metrics',label,unit==='ریال'?money(value)+' تومان':fa(Number(value)));show('online-payments',true);window.SoknaPaymentWorklist?.ready(r.event);}show('report',true);}
+async function loadReport(){clear();const id=$('event').value;if(!id){note('رویداد مجازی برای گزارش وجود ندارد.');return;}const r=await request('report/summary',{event:id});if(r.event!==id)throw Error('پاسخ گزارش نامعتبر است.');await render(r);note('گزارش به‌روز است.');return r;}
+async function load(){clear();const old=$('event').value;$('event').replaceChildren();const r=await request('report/events',{});for(const e of r.events)$('event').append(new Option(e.title,e.id));if(r.events.some(e=>e.id===old))$('event').value=old;await loadReport();}
+async function session(){const s=await request('session');window.SoknaShell?.session(s);csrf=s.csrf;auth=s.authenticated;window.SoknaPaymentWorklist?.capability(s);smsPollReady=s.sms_poll===true;show('sms-open',auth&&s.sms_report===true);show('work',auth);show('logout',auth);show('login',!auth);if(auth)await load();else{clear();$('event').replaceChildren();note('برای مشاهده گزارش وارد شوید.');}}
+const smsHistory=window.SoknaSmsReport?.create($('sms-history'),b=>request('sms/report',b),run,b=>request('sms/refresh',b),()=>smsPollReady);if(smsHistory){show('sms-open',false);$('sms-open').onclick=()=>run(()=>smsHistory.open($('event').value,null,$('event').selectedOptions[0]?.textContent||''));}
+// Export a freshly authorized summary only. No raw payload, personal data or SMS rows.
+function csvText(v){let s=String(v);if(/^[\s\uFEFF\u200B-\u200F\u202A-\u202E\u2060-\u206F]*[=+@-]/u.test(s)||/^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';}
+function reportCsv(r){
+ const rows=[['رویداد',r.title,''],['وضعیت',statusLabels[r.status]||'—',''],['زمان محاسبه (UTC)',new Date(r.as_of).toISOString(),'']];
+ if(r.visual!==undefined){const v=r.visual;if(!SoknaVisualSnapshot.validate(v))throw Error('هویت گزارش نامعتبر است.');rows.push(['مجموعه',v.display_name,''],['محصول',v.product_name,''],['نسخه هویت',String(v.revision),'']);}
+ const fields=[['ظرفیت کل','capacity','نفر'],['نفرات قطعی','confirmed_people','نفر'],['موقت معتبر','held_people','نفر'],['ظرفیت آزاد','available','نفر'],['پولی قطعی','paid_people','نفر'],['رایگان قطعی','free_people','نفر'],['دعوتی قطعی','invited_people','نفر'],['رزرو قطعی','confirmed_bookings','پرونده'],['رزرو موقت','held_bookings','پرونده'],['رزرو منقضی','expired_bookings','پرونده'],['رزرو لغوشده','cancelled_bookings','پرونده'],['حاضر','admitted_people','نفر'],['مانده پذیرش','remaining_people','نفر'],['غایب پس از پایان','absent_people','نفر']];
+ for(const [label,key,unit] of fields){const v=r[key];if(v!==null&&(!Number.isSafeInteger(v)||v<0))throw Error('آمار نامعتبر است.');rows.push([label,v===null?'نامشخص':String(v),unit]);}
+ if(r.finance!==null){for(const [label,key] of [['فروش قطعی پولی','sales_irr'],['دریافتی ناخالص','receipts_irr'],['مبالغ برگشتی','refunds_irr'],['دریافتی خالص','net_irr'],['تخفیف رزروهای پولی قطعی','discount_irr'],['ارزش اسمی رایگان و دعوتی قطعی','complimentary_value_irr']]){const v=r.finance[key];if(v===undefined&&['discount_irr','complimentary_value_irr'].includes(key))continue;if(typeof v!=='string'||! /^-?\d+$/.test(v))throw Error('مبلغ گزارش نامعتبر است.');rows.push([label,v,'ریال']);}}
+ rows.push(...onlineRows(r));
+ return '\uFEFF'+[['شاخص','مقدار','واحد'],...rows].map(row=>row.map((v,i)=>i===1&&row[2]==='ریال'?'"'+v+'"':csvText(v)).join(',')).join('\r\n')+'\r\n';
+}
+function downloadSummary(r){const blob=new Blob([reportCsv(r)],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='event-summary.csv';try{document.body.append(a);a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}}
+$('report-csv').onclick=()=>run(async()=>{if(!auth||$('report').hidden)return;const r=await loadReport();if(r)downloadSummary(r);});
+$('report-print').onclick=()=>run(async()=>{if(!auth||$('report').hidden)return;const r=await loadReport();if(r)window.print();});
+$('login').onsubmit=e=>{e.preventDefault();run(async()=>{try{const s=await request('login',{username:$('username').value,password:$('password').value});csrf=s.csrf;await session();}finally{$('password').value='';}});};$('logout').onclick=()=>run(async()=>{clear();$('event').replaceChildren();await request('logout',{});await session();});$('refresh').onclick=()=>run(session);$('event').onchange=()=>run(loadReport);run(session);
+
+// Uses the existing report session and request boundary.
+window.SoknaPaymentWorklist=(()=>{
+ const root=$('payment-worklist');if(!root)return {clear(){},ready(){}};
+ const form=$('external-refund-form'),rows=$('payment-rows'),msg=$('payment-work-note');
+ let event=null,next=null,selected=null,stamp=0,draft=null,detail=null,noteDraft=null;
+ const reviewForm=$('payment-review-note'),reconcileForm=$('payment-reconcile-form');
+ let pollAllowed=false;
+ const states={prepared:'آماده ارسال',dispatching:'ارسال نامشخص',pending:'در انتظار',unknown:'نامشخص',credited:'دریافتی قطعی',review:'نیازمند بررسی',failed:'ناموفق'};
+ function clearDetail(){detail=null;noteDraft=null;reconcileForm.reset();reconcileForm.hidden=true;reviewForm.reset();reviewForm.hidden=true;$('payment-evidence').replaceChildren();$('payment-detail').hidden=true;}
+ function resetForm(){selected=null;draft=null;form.reset();form.hidden=true;}
+ function clear(){stamp++;event=null;next=null;rows.replaceChildren();resetForm();clearDetail();root.hidden=true;msg.textContent='';$('payment-next').hidden=true;}
+ function ready(id){event=id;root.hidden=false;}
+ function capability(s){pollAllowed=s?.payment_poll===true;}
+ function line(text){const p=document.createElement('p');p.textContent=text;return p;}
+ async function load(after=null){
+  if(!event)return;const id=event,generation=++stamp,filter=$('payment-filter').value;
+  resetForm();clearDetail();rows.replaceChildren();next=null;$('payment-next').hidden=true;
+  const r=await request('payment/worklist',{event:id,filter,after,limit:30});
+  if(event!==id||stamp!==generation)return;
+  if(r.event!==id||!Array.isArray(r.rows))throw Error('پاسخ تراکنش نامعتبر است.');
+  for(const x of r.rows){
+   const el=document.createElement('div');el.className='report-metric';
+   el.append(line(states[x.state]||'—'),line('رزرو: '+x.reservation_id),line('درخواست: '+money(x.amount_irr)+' تومان · دریافتی: '+money(x.received_irr)+' تومان · برگشت: '+money(x.refunded_irr)+' تومان'),line('مشاهدات درگاه: '+fa(x.observations)+(x.review_required?' · نیازمند بررسی مسئول':'')+(!x.has_authority?' · شناسه درگاه ثبت نشده':'')));
+   const inspect=document.createElement('button');inspect.type='button';inspect.className='btn';inspect.textContent='جزئیات و یادداشت بررسی';inspect.onclick=()=>run(async()=>{try{await showDetail(x.id);}catch(e){msg.textContent=e.message;}});el.append(inspect);
+   if(x.can_record_external_refund===true){const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='ثبت برگشت انجام‌شده';b.onclick=()=>{resetForm();selected=x;form.hidden=false;$('refund-description').textContent='مانده قابل ثبت: '+money(x.remaining_irr)+' تومان';};el.append(b);}
+   rows.append(el);
+  }
+  next=r.next;$('payment-next').hidden=!next;msg.textContent=r.rows.length?'تراکنش‌های این صفحه: '+fa(r.rows.length):'تراکنشی در این فهرست نیست.';
+ }
+ async function showDetail(id){
+  clearDetail();const ev=event,g=stamp,r=await request('payment/detail',{event:ev,intent:id});
+  if(event!==ev||stamp!==g||r.intent!==id)return;
+  detail=r;const target=$('payment-evidence');
+  target.append(line('وضعیت: '+(states[r.state]||'—')+(r.review?' · نیازمند بررسی':'')),line('درگاه: '+r.provider+' · مرجع: '+(r.authority||'ثبت نشده')+' · رسید: '+(r.receipt||'ثبت نشده')));
+  for(const o of r.observations)target.append(line(new Date(o.observed_at).toLocaleString('fa-IR')+' · '+({verified:'پاسخ تأییدشده',unknown:'نامشخص',definite_failure:'ناموفق'}[o.outcome]||o.outcome)+' · '+({eligible_to_commit:'ثبت قطعی',review:'بررسی لازم',credited_unchanged:'حفظ رسید',failed_unchanged:'حفظ وضعیت',unknown:'نامشخص',failed:'ناموفق'}[o.decision]||o.decision)+(o.coordinates_match?'':' · اطلاعات مرجع ناسازگار')+(o.amount_irr?' · '+money(o.amount_irr)+' تومان':'')));
+  for(const n of r.notes)target.append(line(new Date(n.created_at).toLocaleString('fa-IR')+' · یادداشت: '+n.reason));
+  $('payment-detail').hidden=false;reviewForm.hidden=r.can_note!==true;
+  reconcileForm.hidden=!(pollAllowed&&r.can_note&&r.authority);reconcileForm.elements.reconcile_operation.options[1].disabled=!(r.state==='credited'&&r.review);
+ }
+ reconcileForm.onsubmit=e=>{e.preventDefault();run(async()=>{
+  if(!detail||!event||!pollAllowed)return;const r=detail,resolve=reconcileForm.elements.reconcile_operation.value==='resolve';
+  const reason=resolve?reconcileForm.elements.reconcile_reason.value.trim():'';
+  if(resolve&&!reason){msg.textContent='علت رفع تناقض را وارد کنید.';return;}
+  const key=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+  try{const s=await request('payment/reconcile',{event,intent:r.intent,resolve,reason,key,username:reconcileForm.elements.reconcile_username.value,password:reconcileForm.elements.reconcile_password.value});if(s.intent!==r.intent)throw Error();await showDetail(r.intent);msg.textContent='وضعیت دریافت شد؛ فقط شواهد قطعی درگاه معتبر است.';}
+  catch{msg.textContent='نتیجه قطعی دریافت نشد؛ پرونده را بررسی کنید.';}
+  finally{reconcileForm.elements.reconcile_password.value='';}
+ });};
+ reviewForm.onsubmit=e=>{e.preventDefault();run(async()=>{
+  if(!detail||!event)return;
+  const reason=reviewForm.elements.review_reason.value.trim(),r=detail;
+  if(noteDraft&&noteDraft.reason!==reason){msg.textContent='ابتدا نتیجه ثبت قبلی را بررسی کنید.';return;}
+  if(!noteDraft)noteDraft={reason,key:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')};
+  try{const n=await request('payment/review-note',{event,intent:r.intent,state:r.state,review:r.review,reason,key:noteDraft.key});if(n.noted!==true)throw Error();await showDetail(r.intent);msg.textContent='یادداشت ثبت شد؛ وضعیت و مبالغ مالی تغییر نکرد.';}catch{msg.textContent='ثبت یادداشت تأیید نشد؛ وضعیت را بررسی کنید یا همان درخواست را تکرار کنید.';}
+ });};
+ function safeLoad(after){return run(async()=>{try{await load(after);}catch(e){msg.textContent=e.message;}});}
+ $('payment-load').onclick=()=>safeLoad(null);$('payment-next').onclick=()=>safeLoad(next);$('payment-filter').onchange=()=>safeLoad(null);$('refund-dismiss').onclick=resetForm;
+ form.onsubmit=e=>{e.preventDefault();run(async()=>{
+  if(!selected||!event)return;
+  const v={event,intent:selected.id,version:selected.reservation_version,amount_irr:form.elements.amount.value.trim(),method:form.elements.method.value,reference:form.elements.reference.value.trim(),reason:form.elements.reason.value.trim(),confirmed:form.elements.confirmed.checked,username:form.elements.refund_username.value};
+  const fingerprint=JSON.stringify(v);
+  if(draft&&draft.fingerprint!==fingerprint){msg.textContent='نتیجه درخواست قبلی را بررسی کنید؛ برای جلوگیری از ثبت تکراری، همان درخواست را پیگیری کنید.';return;}
+  if(!draft)draft={fingerprint,key:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')};
+  try{const r=await request('payment/external-refund',{...v,key:draft.key,password:form.elements.refund_password.value});if(r.mode!=='manager_attested_external')throw Error('نتیجه نامشخص');await loadReport();await load();msg.textContent='برگشت انجام‌شده در دفتر مالی ثبت شد. هیچ انتقال وجهی انجام نشد.';}
+  catch{msg.textContent='ثبت تأیید نشد. وضعیت دفتر مالی را بررسی کنید یا همان درخواست را دوباره ارسال کنید.';}
+  finally{form.elements.refund_password.value='';}
+ });};
+ window.addEventListener('pagehide',clear);
+ return {clear,ready,capability};
+})();
