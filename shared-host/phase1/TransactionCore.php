@@ -778,6 +778,42 @@ final class TransactionCore {
    return ['event'=>$event,'filter'=>$filter,'rows'=>$rows,'next'=>$more?end($rows)['id']:null];
   });
  }
+ /** Exact observations for a single scoped finance case. No raw provider payload,
+  * account credentials or customer identity. Full coordinates only to the scoped manager. */
+ public function paymentDetail(string $actor,string $epoch,array $b):array{
+  if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');
+  self::fields($b,['event','intent']);$event=self::id($b['event']);$id=$b['intent'];self::payId($id);
+  return $this->atomic(function()use($actor,$epoch,$event,$id){
+   $this->lockScope($actor,$epoch,$event,'reports.read');$this->requirePermission($actor,$event,'reports.finance');
+   $i=$this->row('SELECT i.*,r.status reservation_status,r.version reservation_version FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=?',[$id,$event]);
+   if(!$i)throw new RuntimeException('forbidden');
+   $manager=$this->hasPermission($actor,$event,'iam.manage');
+   $mask=static fn($v)=>$v===null?null:($manager?$v:'…'.substr($v,-6));
+   $obs=$this->q('SELECT proof_intent,provider,authority,outcome,amount_irr,receipt,decision,observed_at FROM payment_observations WHERE intent_id=? ORDER BY observed_at DESC,proof_sha256 DESC LIMIT 50',[$id])->fetchAll(PDO::FETCH_ASSOC);
+   $safe=[];foreach($obs as $o)$safe[]=['outcome'=>$o['outcome'],'decision'=>$o['decision'],'amount_irr'=>$o['amount_irr']===null?null:(string)$o['amount_irr'],'receipt'=>$mask($o['receipt']),'coordinates_match'=>$o['proof_intent']===$id&&$o['provider']===$i['provider']&&$o['authority']===$i['authority'],'observed_at'=>self::iso($o['observed_at'])];
+   $notes=$this->q("SELECT reason,created_at FROM audit_events WHERE entity_type='reservation' AND entity_id=? AND action='payment.review_noted' ORDER BY created_at DESC,id DESC LIMIT 50",[$i['reservation_id']])->fetchAll(PDO::FETCH_ASSOC);
+   foreach($notes as &$n)$n['created_at']=self::iso($n['created_at']);unset($n);
+   return $this->paySafe($i)+['event'=>$event,'reservation_status'=>$i['reservation_status'],'reservation_version'=>(int)$i['reservation_version'],'provider'=>str_starts_with($i['provider'],'zarinpal:')?'zarinpal':'other','authority'=>$mask($i['authority']),'receipt'=>$mask($i['receipt']),'observations'=>$safe,'notes'=>$notes,'can_note'=>$manager];
+  });
+ }
+ /** Operator note is an audit event, not an override of verified bank evidence. */
+ public function notePaymentReview(string $actor,string $epoch,array $b):array{
+  if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');
+  self::fields($b,['event','intent','state','review','reason','key']);$event=self::id($b['event']);$id=$b['intent'];self::payId($id);$key=$b['key'];self::payId($key);
+  $reason=$b['reason'];
+  if(!in_array($b['state'],['prepared','dispatching','pending','unknown','credited','review','failed'],true)||!is_bool($b['review'])||!is_string($reason)||!self::privateNote(trim($reason),250))throw new RuntimeException('invalid fields');
+  $reason=trim($reason);
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$key,$b,$reason){
+   $ev=$this->lockScope($actor,$epoch,$event,'reports.read');
+   foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
+   $m=$this->moment();$old=$this->idem('payment-review-note',$actor,$key,[$event,$id,$b['state'],$b['review'],$reason],$m);if($old!==null)return $old;
+   $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$id,$event]);
+   if(!$i)throw new RuntimeException('forbidden');
+   if($i['state']!==$b['state']||(bool)$i['review_required']!==$b['review'])throw new RuntimeException('stale payment');
+   $safe=$this->paySafe($i);$this->auditAdjustment($ev,$actor,'payment.review_noted','reservation',$i['reservation_id'],$key,$m,$reason,$safe,$safe);
+   return $this->finish('payment-review-note',$actor,$key,['intent'=>$id,'noted'=>true,'state'=>$i['state'],'review'=>(bool)$i['review_required']]);
+  });
+ }
  /** Record a refund already completed OUTSIDE the application by the manager.
   * This is a manual ledger entry, not gateway verification or a money transfer.
   * Original online receipt/intent remain immutable; existing refunds relation links the entries.

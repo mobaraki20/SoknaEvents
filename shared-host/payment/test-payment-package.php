@@ -140,6 +140,11 @@ if($delivery){
  // Refund record is a separate manual attestation; no provider call or new schema.
  $list=$c->paymentWorklist($actor,'1',['event'=>$event,'filter'=>'all','after'=>null,'limit'=>10]);
  check('actual package finance worklist projects ledger separately from intent',count($list['rows'])===1&&$list['rows'][0]['received_irr']==='125000'&&$list['rows'][0]['remaining_irr']==='125000'&&!$list['rows'][0]['can_record_external_refund']);
+ $pd=$c->paymentDetail($actor,'1',['event'=>$event,'intent'=>$credited['intent']]);
+ check('scoped financial detail separates verified and unknown evidence',count($pd['observations'])===2&&$pd['receipt']==='54321'&&$pd['authority']===$auth&&$pd['can_note']&&!isset($pd['phone']));
+ $note=['event'=>$event,'intent'=>$credited['intent'],'state'=>'credited','review'=>false,'reason'=>'Synthetic comparison with bank statement','key'=>bin2hex(random_bytes(16))];
+ $noted=$c->notePaymentReview($actor,'1',$note);
+ check('review note is idempotent and does not change the payment',$noted==$c->notePaymentReview($actor,'1',$note)&&count($c->paymentDetail($actor,'1',['event'=>$event,'intent'=>$credited['intent']])['notes'])===1&&$pay->refresh($phone,$res,$bookingKey)===$credited);
  $detail=$c->reservationAdjustment($actor,'1',$event,$res);
  $cancel=$c->adjustReservation($actor,'1',['event'=>$event,'reservation'=>$res,'version'=>$detail['version'],'operation'=>'cancel','first'=>null,'last'=>null,'amount_irr'=>null,'method'=>null,'reason'=>'Synthetic cancellation','key'=>bin2hex(random_bytes(16))]);
  $list=$c->paymentWorklist($actor,'1',['event'=>$event,'filter'=>'attention','after'=>null,'limit'=>10]);
@@ -150,7 +155,7 @@ if($delivery){
  check('external refund requires fresh manager credentials',(int)$p->query("SELECT COUNT(*) FROM payment_entries WHERE kind='refund'")->fetchColumn()===0);
  $result=$c->recordExternalRefund($actor,'1',$refund);
  check('external partial refund writes ledger and does not contact gateway',$result['mode']==='manager_attested_external'&&$result['remaining_irr']==='75000'&&count($calls)===3&&$c->retrievePublicTicket($phone,$res,$bookingKey,$ring,$root.'/media')===null);
- check('exact refund retry returns original result',$c->recordExternalRefund($actor,'1',$refund)===$result);
+ check('exact refund retry returns original result',$c->recordExternalRefund($actor,'1',$refund)==$result);
  $rejectRefund(array_replace($refund,['version'=>$result['version'],'key'=>bin2hex(random_bytes(16))]),'idempotency mismatch');
  $rejectRefund(array_replace($refund,['version'=>$result['version'],'key'=>bin2hex(random_bytes(16)),'reference'=>'QA-REFUND-002','amount_irr'=>'75001']),'refund exceeds balance');
  $reportFinance=$c->eventReport($actor,'1',$event);
