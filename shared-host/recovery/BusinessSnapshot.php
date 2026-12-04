@@ -181,14 +181,15 @@ final class BusinessSnapshot {
   $bad=$p->query("SELECT COUNT(*) FROM (SELECT x.reservation_id,x.event_id,x.ticket_type_id,SUM(x.quantity) AS qty FROM seat_allocations x GROUP BY x.reservation_id,x.event_id,x.ticket_type_id) a WHERE a.qty<>(SELECT COALESCE(SUM(i.quantity),0) FROM reservation_items i WHERE i.reservation_id=a.reservation_id AND i.event_id=a.event_id AND i.ticket_type_id=a.ticket_type_id)")->fetchColumn();if((int)$bad!==0)self::fail('allocation financial line mismatch');
   foreach($p->query('SELECT v.layout_json FROM venue_layouts v') as $v)\SoknaEvents\SharedHost\VenueLayout::inspect(self::decode($v['layout_json']));
   $events=$p->query('SELECT s.*,e.org_id AS event_org,e.capacity AS event_capacity,v.layout_json FROM event_seating s JOIN events e ON e.id=s.event_id JOIN venue_layouts v ON v.venue_id=s.venue_id AND v.revision=s.layout_revision AND v.org_id=s.org_id')->fetchAll(PDO::FETCH_ASSOC);
-  $types=$p->prepare('SELECT id,price_irr FROM ticket_types WHERE event_id=? AND enabled=1');
+  $types=$p->prepare('SELECT id,price_irr,quota FROM ticket_types WHERE event_id=? AND enabled=1');
   $rows=$p->prepare('SELECT DISTINCT place_key,ticket_type_id,label_snapshot,quantity FROM seat_allocations WHERE event_id=?');
-  $live=$p->prepare("SELECT x.place_key,SUM(x.quantity) qty FROM seat_allocations x JOIN reservations r ON r.id=x.reservation_id WHERE x.event_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>UTC_TIMESTAMP(6))) GROUP BY x.place_key");
+  $live=$p->prepare("SELECT x.place_key,x.ticket_type_id,SUM(x.quantity) qty FROM seat_allocations x JOIN reservations r ON r.id=x.reservation_id LEFT JOIN payment_intents i ON i.reservation_id=r.id WHERE x.event_id=? AND ".\SoknaEvents\SharedHost\VenueLayout::OCCUPIED_SQL." GROUP BY x.place_key,x.ticket_type_id");
+  $moment=$p->query('SELECT UTC_TIMESTAMP(6)')->fetchColumn();
   foreach($events as $e){
    $info=\SoknaEvents\SharedHost\VenueLayout::inspect(self::decode($e['layout_json']));if($e['event_org']!==$e['org_id']||(int)$e['event_capacity']!==$info['capacity'])self::fail('allocation venue mismatch');
-   $types->execute([$e['event_id']]);$tariffs=[];foreach($types as $t)$tariffs[$t['id']]=(string)$t['price_irr'];$resolved=\SoknaEvents\SharedHost\VenueLayout::prices($info,$e['base_type_id'],self::decode($e['rules_json']),$tariffs)['resolved'];
+   $types->execute([$e['event_id']]);$tariffs=[];$quotas=[];foreach($types as $t){$tariffs[$t['id']]=(string)$t['price_irr'];$quotas[$t['id']]=$t['quota']===null?null:(int)$t['quota'];}$resolved=\SoknaEvents\SharedHost\VenueLayout::prices($info,$e['base_type_id'],self::decode($e['rules_json']),$tariffs)['resolved'];
    $rows->execute([$e['event_id']]);foreach($rows as $r){$k=$r['place_key'];$place=$info['places'][$k]??null;if(!$place||$place['state']!=='available'||(int)$r['quantity']<1||(int)$r['quantity']>$place['capacity']||$place['label']!==$r['label_snapshot']||$resolved[$k]['type']!==$r['ticket_type_id'])self::fail('allocation historical identity mismatch');}
-   $live->execute([$e['event_id']]);foreach($live as $r)if((int)$r['qty']>($info['places'][$r['place_key']]['capacity']??0))self::fail('allocation active capacity mismatch');
+   $live->execute([$e['event_id'],$moment]);$places=[];$used=[];foreach($live as $r){$k=$r['place_key'];$t=$r['ticket_type_id'];$places[$k]=($places[$k]??0)+(int)$r['qty'];$used[$t]=($used[$t]??0)+(int)$r['qty'];if($places[$k]>($info['places'][$k]['capacity']??0)||!array_key_exists($t,$quotas)||($quotas[$t]!==null&&$used[$t]>$quotas[$t]))self::fail('allocation active capacity mismatch');}
   }
  }
  /** Applies only to a newly provisioned empty schema and empty media directory.

@@ -42,7 +42,7 @@ async function printSummary(r){
  for(const panel of $('report').querySelectorAll(':scope > .panel:not([hidden]):not(#sms-history), :scope > .report-print-foot')){
   if(panel.id==='finance-panel'&&r.finance===null)continue;
   const copy=panel.cloneNode(true);
-  for(const node of copy.querySelectorAll('[hidden],#payment-worklist,#payment-detail,#external-refund-form,button,input,select,textarea,form'))node.remove();
+  for(const node of copy.querySelectorAll('[hidden],#payment-worklist,#payment-detail,#external-refund-form,#seat-report-map,button,input,select,textarea,form'))node.remove();
   copy.removeAttribute('id');for(const node of copy.querySelectorAll('[id]'))node.removeAttribute('id');
   snapshot.append(copy);
  }

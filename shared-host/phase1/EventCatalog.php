@@ -129,6 +129,9 @@ trait EventCatalog {
  * No price or buyer data belongs to a reusable layout. UUIDs are opaque identity, labels are display only. */
 final class VenueLayout {
  public const MAX_SEATS=1200;
+ /** Count reservations whose places cannot be resold. A contradiction after definitive failure
+  * is a financial review, not a reinstated reservation after expiry. SQL aliases r/i are fixed. */
+ public const OCCUPIED_SQL="(r.status='confirmed' OR (r.status='held' AND r.expires_at>?) OR ((i.state IN('prepared','dispatching','pending','unknown','review') OR i.review_required=1) AND NOT EXISTS(SELECT 1 FROM payment_observations o WHERE o.intent_id=i.id AND o.decision='failed')) OR (r.status='cancelled' AND (r.admitted_count>0 OR (SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE -p.amount_irr END),0) FROM payment_entries p WHERE p.reservation_id=r.id)>0)))";
  private static function fields(array $b,array $names):void{if(count($b)!==count($names)||array_diff($names,array_keys($b)))throw new RuntimeException('invalid layout fields');}
  private static function id(mixed $v):string{if(!is_string($v)||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$v))throw new RuntimeException('invalid layout identifier');return $v;}
  private static function label(mixed $v,int $max=80):string{if(!is_string($v)||trim($v)!==$v||!preg_match('/\A[^\p{Cc}]{1,'.$max.'}\z/u',$v))throw new RuntimeException('invalid layout label');return $v;}
@@ -222,6 +225,21 @@ trait VenueCatalog {
    if((int)$ev['version']!==$v)throw new RuntimeException('stale event');$this->venueEventEditable($ev);$layout=$this->venueRow($venue,$rev,$ev['org_id']);$info=VenueLayout::inspect($layout['layout']);$rules=VenueLayout::prices($info,$base,$b['rules'],$this->venueTariffs($event))['rules'];
    $this->q('DELETE FROM event_seating WHERE event_id=?',[$event]);$this->q('INSERT INTO event_seating(event_id,venue_id,layout_revision,org_id,base_type_id,rules_json) VALUES(?,?,?,?,?,?)',[$event,$venue,$rev,$ev['org_id'],$base,json_encode($rules,JSON_THROW_ON_ERROR)]);
    $this->q('UPDATE events SET capacity=?,version=version+1 WHERE id=?',[$info['capacity'],$event]);$this->audit($ev,$actor,'event.seating.planned','event',$event,$key,$now,['venue'=>$venue,'revision'=>$rev,'capacity'=>$info['capacity']]);return $this->finish('event-seating',$actor,$key,['id'=>$event,'version'=>$v+1,'capacity'=>$info['capacity'],'sales_enabled'=>$this->seatSalesEnabled()]);
+  });
+ }
+ /** Copy immutable map and tariff definitions, never bookings, codes or discounts. Target must be an unconfigured draft. */
+ public function venueCopyPricing(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','version','source','key']);$this->requireVenueSchema();$event=self::id($b['event']);$source=self::id($b['source']);$v=$b['version'];$key=$b['key'];
+  if($event===$source||!is_int($v)||$v<1||$v>=2147483647||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid seating copy');
+  return $this->atomic(function()use($actor,$epoch,$event,$source,$v,$key){
+   $ids=[$event,$source];sort($ids,SORT_STRING);$locked=[];foreach($ids as $id)$locked[$id]=$this->lockScope($actor,$epoch,$id,'events.manage');$ev=$locked[$event];$now=$this->moment();$prior=$this->idem('venue-copy-pricing',$actor,$key,[$event,$v,$source],$now);if($prior!==null)return $prior;
+   if((int)$ev['version']!==$v)throw new RuntimeException('stale event');$this->venueEventEditable($ev);
+   $target=$this->tariffRows($event);if(count($target)!==1||$target[0]['name']!=='بلیت عمومی'||$target[0]['quota']!==null||!$target[0]['enabled']||$this->row('SELECT event_id FROM event_seating WHERE event_id=?',[$event]))throw new RuntimeException('copy requires fresh draft');
+   $a=$this->row('SELECT * FROM event_seating WHERE event_id=?',[$source]);if(!$a)throw new RuntimeException('seating unavailable');$layout=$this->venueRow($a['venue_id'],(int)$a['layout_revision'],$ev['org_id']);$info=VenueLayout::inspect($layout['layout']);$rules=json_decode($a['rules_json'],true,32,JSON_THROW_ON_ERROR);VenueLayout::prices($info,$a['base_type_id'],$rules,$this->venueTariffs($source));
+   $this->q('DELETE FROM ticket_types WHERE id=? AND event_id=?',[$target[0]['id'],$event]);$ids=[];foreach($this->tariffRows($source) as $t){$id=self::uuid();$ids[$t['id']]=$id;$this->q('INSERT INTO ticket_types(id,event_id,name,price_irr,enabled,quota) VALUES(?,?,?,?,?,?)',[$id,$event,$t['name'],$t['price_irr'],$t['enabled']?1:0,$t['quota']]);}
+   foreach($rules as &$rule)$rule['type']=$ids[$rule['type']];unset($rule);
+   $this->q('INSERT INTO event_seating(event_id,venue_id,layout_revision,org_id,base_type_id,rules_json) VALUES(?,?,?,?,?,?)',[$event,$a['venue_id'],$a['layout_revision'],$ev['org_id'],$ids[$a['base_type_id']],json_encode($rules,JSON_THROW_ON_ERROR)]);
+   $this->q('UPDATE events SET capacity=?,version=version+1 WHERE id=?',[$info['capacity'],$event]);$this->audit($ev,$actor,'event.seating.pricing_copied','event',$event,$key,$now,['source_event'=>$source,'revision'=>(int)$a['layout_revision'],'capacity'=>$info['capacity']]);return $this->finish('venue-copy-pricing',$actor,$key,['id'=>$event,'version'=>$v+1,'capacity'=>$info['capacity']]);
   });
  }
  public function venueDetach(string $actor,string $epoch,array $b):array{

@@ -20,6 +20,11 @@ def capture(page,name):
  for width in (1440,390):
   page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844})
   page.evaluate("document.fonts.ready")
+  # Resize triggers the mobile drawer's CSS transition. Wait for the actual stable layout.
+  page.wait_for_function("!document.body.classList.contains('product-menu-open')")
+  page.evaluate("Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{})))")
+  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-quote","staff-ticket":"#ticket-capture"}.get(name)
+  if selector: page.locator(selector).scroll_into_view_if_needed()
   fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
  page.set_viewport_size({"width":1440,"height":1000})
 with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
@@ -99,10 +104,11 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     check("browser callback is only a hint; stored gateway authority verified",len(external)==1 and (fixture/"payment-verify.json").is_file() and "Authority" not in page.url and booking_key not in external[0])
     found=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"]);res=found["reservation_id"]
     if seat_mode:check("verified buyer has two allocated seats",len(found["seats"])==2)
-    mgr=browser.new_context(ignore_https_errors=True);st=api(mgr,"session");st=api(mgr,"login",{"username":manager["username"],"password":manager["password"]},st["csrf"]);csrf=st["csrf"]
+    mgr=browser.new_context(ignore_https_errors=True,accept_downloads=True);st=api(mgr,"session");st=api(mgr,"login",{"username":manager["username"],"password":manager["password"]},st["csrf"]);csrf=st["csrf"]
     check("exact package financial report confirms one online credit",found["status"]=="confirmed" and api(mgr,"report/summary",{"event":manager["event"]},csrf)["online_payments"]["receipts_irr"]=="125000")
     f={"event":manager["event"],"reservation":res,"before":None,"before_id":None,"limit":20}
     report=api(mgr,"sms/report",f,csrf);link=json.loads((fixture/"send.json").read_text())["link"]
+    if seat_mode:check("synthetic delivery contains both seat labels",json.loads((fixture/"send.json").read_text())["seat_labels"] is True)
     check("automatic one-attempt ticket link; accepted is not delivered",report["counts"]["attempts"]==1 and report["counts"]["accepted"]==1 and report["counts"]["delivered"]==0 and link.endswith("#ticket="+booking_key))
     page.locator("#customer-ticket").click();expect(page.locator("#ticket-card")).to_be_visible()
     expect(page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
@@ -114,6 +120,14 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      expect(page.locator("#ticket-details")).to_contain_text("سالن اصلی / A / 1")
      manager_page=mgr.new_page();manager_page.goto(base+"/registration.html");expect(manager_page.locator("#event")).to_be_visible(timeout=15000);manager_page.locator("#event").select_option(manager["event"]);expect(manager_page.locator("#seat-selection")).to_be_visible();capture(manager_page,"staff-map")
      manager_page.locator(f'#seat-selection [data-place="{manager["places"][2]}"]').click();manager_page.locator("#first").fill("مهمان");manager_page.locator("#last").fill("آزمایش");manager_page.locator("#submit-hold").click();expect(manager_page.locator("#rows")).to_contain_text("مهمان آزمایش",timeout=15000);capture(manager_page,"staff-reservation")
+     row=manager_page.locator('.reservation-row').filter(has_text='مهمان آزمایش');row.locator('.confirm-open').click()
+     staff_quote=api(mgr,"registration/page",{"event":manager["event"],"after":None,"limit":20},csrf)
+     staff_row=next(r for r in staff_quote['rows'] if r['first']=='مهمان' and r['last']=='آزمایش')
+     rial=int(staff_row['amount_irr']);manager_page.locator("#received").fill(str(rial//10)+(f'.{rial%10}' if rial%10 else ''));manager_page.locator("#method").select_option('cash');manager_page.locator("#ack").check();manager_page.locator("#submit-confirm").click()
+     expect(row.locator('.ticket-open')).to_be_visible(timeout=15000);row.locator('.ticket-open').click();expect(manager_page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
+     with manager_page.expect_download() as dl:manager_page.locator("#ticket-full").click()
+     png=Path(dl.value.path()).read_bytes();check("staff downloads real PNG with seat label",png.startswith(b"\x89PNG\r\n\x1a\n") and manager_page.locator('#ticket-details').inner_text().find('سالن اصلی')>=0)
+     (evidence/'staff-ticket.png').write_bytes(png);outputs.append('staff-ticket.png');capture(manager_page,"staff-ticket")
      manager_page.goto(base+"/reports.html");expect(manager_page.locator("#seat-report")).to_be_visible(timeout=15000);capture(manager_page,"seating-report");manager_page.close()
     other=browser.new_context(ignore_https_errors=True);other.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
     op=other.new_page();op.goto(link);login_customer(op,"09120000001")

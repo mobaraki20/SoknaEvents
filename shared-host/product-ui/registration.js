@@ -7,7 +7,7 @@ function seatMode(data){seatPicker=null;const root=$('seat-selection');root.hidd
 const selectedType=()=>seatPicker?types[0]:types.find(t=>t.id===$('type').value);
 const selectedQty=()=>seatPicker?String(seatPicker.qty()):digits($('quantity').value.trim());
 const selectedGross=(t,q)=>seatPicker?seatPicker.gross():BigInt(t.price_irr)*BigInt(q);
-let smsReady=false,smsPollReady=false,ticketManage=false,reissueDraft=null;
+let smsReady=false,smsPollReady=false,ticketManage=false,reissueDraft=null,reissuePicker=null;
 let csrf='',auth=false,busy=false,events=[],types=[],next=null,uncertain=true,selected='',confirmDraft=null,adjustDraft=null;
 const pendingHold=(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1'),pendingConfirm=(location.pathname.replace(/[^/]+$/, '')+'confirmation-pending-v1');
 const cap=100000000000000000n;
@@ -70,7 +70,7 @@ function rosterCsvCell(v){let s=String(v);if(/^[\s\uFEFF\u200B-\u200F\u202A-\u20
 function downloadRoster(){const lines=[['ردیف','رویداد','زمان پایان دریافت (UTC)','نام سرپرست رزرو','نوع ثبت‌نام','تعداد نفرات','حاضر (دستی)','یادداشت'],...filteredRoster().map((x,i)=>[i+1,rosterEvent.title,rosterReadAt.toISOString(),x.name,categoryLabels[x.category]||'نامشخص',x.quantity,'',''])];const csv='\uFEFF'+lines.map(row=>row.map(rosterCsvCell).join(',')).join('\r\n')+'\r\n';const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='admission-list.csv';try{document.body.append(a);a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}}
 async function rosterAction(action='review',keepFilter=false){try{await readRoster(keepFilter);if(action==='print'){document.body.classList.add('roster-print-active');try{window.print();}finally{document.body.classList.remove('roster-print-active');}}else if(action==='csv')downloadRoster();else $('roster-panel').scrollIntoView({block:'start'});note('فهرست رزروهای قطعی از سرور دریافت شد.');}catch{clearRoster();note('فهرست کامل دریافت نشد؛ خروجی تهیه نشد. مجوز، وضعیت رویداد و تعداد رزروها را بررسی کنید (سقف ۲٬۰۰۰ رزرو در این خروجی).');}}
 $('roster-open').onclick=()=>run(()=>rosterAction());$('roster-reload').onclick=()=>run(()=>rosterAction('review',true));$('roster-print').onclick=()=>run(()=>rosterAction('print',true));$('roster-csv').onclick=()=>run(()=>rosterAction('csv',true));$('roster-close').onclick=clearRoster;$('roster-search').oninput=renderRoster;$('roster-category').onchange=renderRoster;window.addEventListener('pagehide',clearRoster);window.addEventListener('afterprint',()=>document.body.classList.remove('roster-print-active'));
-function clearReissue(){reissueDraft=null;show('ticket-management',false);show('reissue-fields',false);for(const n of ['reissue-person','reissue-state'])$(n).textContent='';for(const n of ['reissue-reason','reissue-user','reissue-password'])$(n).value='';$('reissue-ack').checked=false;}
+function clearReissue(){reissueDraft=null;reissuePicker=null;show('reissue-seat-options',false);$('reissue-seat-map').replaceChildren();show('ticket-management',false);show('reissue-fields',false);for(const n of ['reissue-person','reissue-state'])$(n).textContent='';for(const n of ['reissue-reason','reissue-user','reissue-password'])$(n).value='';$('reissue-ack').checked=false;}
 function openReissue(row){
  if(busy||!auth||!ticketManage||uncertain||confirmDraft||adjustDraft||reissueDraft)return;
  clearRoster();window.SoknaDelivery?.clear();
@@ -82,6 +82,7 @@ function openReissue(row){
   $('reissue-state').textContent=d.can_reissue?'نسخه فعال بلیت: '+fmt(d.ticket_version):'صدور مجدد این بلیت مجاز نیست.';
   show('ticket-management',true);show('reissue-fields',d.can_reissue);
   if(d.can_reissue)reissueDraft={event,reservation:row.id,ticket_version:d.ticket_version,key:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),reason:null};
+  if(d.can_reissue&&d.seat_move){show('reissue-seat-options',true);reissuePicker=SoknaSeats.mount($('reissue-seat-map'),d.seat_move.map,{max:d.seat_move.current.reduce((n,r)=>n+r.quantity,0),initial:d.seat_move.current});reissueDraft.originalPlaces=JSON.stringify([...d.seat_move.current].sort((a,b)=>a.place.localeCompare(b.place)));}
   $('ticket-management').scrollIntoView({block:'nearest'});
  });
 }
@@ -92,10 +93,10 @@ $('ticket-management').onsubmit=e=>{
  $('reissue-password').value='';if(!reason||!username||!password||d.event!==$('event').value)return;
  // An ambiguous result can only repeat the exact original reason and key.
  if(d.reason!==null&&d.reason!==reason){note('نتیجه قبلی نامشخص است؛ علت همان درخواست را تغییر ندهید.');return;}
- d.reason=reason;
+ const selected=reissuePicker?.selection().sort((a,b)=>a.place.localeCompare(b.place));const places=selected&&JSON.stringify(selected)!==d.originalPlaces?selected:null;const requestKey=JSON.stringify(places);if(d.placesKey!==undefined&&d.placesKey!==requestKey){note('نتیجه قبلی نامشخص است؛ انتخاب همان درخواست را تغییر ندهید.');return;}d.placesKey=requestKey;d.reason=reason;
  run(async()=>{
   try{
-   const r=await api('api/ticket/reissue-authorized',{...d,username,password},true);
+   const r=await api('api/ticket/reissue-authorized',{event:d.event,reservation:d.reservation,ticket_version:d.ticket_version,key:d.key,reason,username,password,...(places===null?{}:{places})},true);
    if(r.reservation_id!==d.reservation||r.ticket_version!==d.ticket_version+1||r.status!=='reissued')throw Error('replacement response');
    clearReissue();await page();note('بلیت جدید صادر و QR قبلی باطل شد. برای دریافت، نمایش بلیت را انتخاب کنید.');
   }catch(e){note(e.status===403?'مجوز یا اطلاعات ورود مدیر معتبر نیست.':e.status===409?'نسخه یا وضعیت بلیت تغییر کرده است؛ فهرست را دوباره بررسی کنید.':'نتیجه نامشخص است؛ همان درخواست را دوباره بررسی کنید.');}

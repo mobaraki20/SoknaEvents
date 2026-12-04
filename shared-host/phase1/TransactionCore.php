@@ -81,7 +81,7 @@ final class TransactionCore {
   $resolved=VenueLayout::prices($info,$a['base_type_id'],json_decode($a['rules_json'],true,32,JSON_THROW_ON_ERROR),$this->venueTariffs($event))['resolved'];
   // Single reservation per intent; event mutex serializes all writers. Keep ambiguous
   // payment and outstanding cancellation balance occupied, even after expiry.
-  $rows=$this->q("SELECT x.place_key,x.ticket_type_id,SUM(x.quantity) AS occupied,SUM(CASE WHEN r.status='confirmed' THEN x.quantity ELSE 0 END) AS sold FROM seat_allocations x JOIN reservations r ON r.id=x.reservation_id LEFT JOIN payment_intents i ON i.reservation_id=r.id WHERE x.event_id=? AND (r.status='confirmed' OR (r.status='held' AND r.expires_at>?) OR i.state IN('prepared','dispatching','pending','unknown','review') OR i.review_required=1 OR (r.status='cancelled' AND (r.admitted_count>0 OR (SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE -p.amount_irr END),0) FROM payment_entries p WHERE p.reservation_id=r.id)>0))) GROUP BY x.place_key,x.ticket_type_id",[$event,$moment])->fetchAll(PDO::FETCH_ASSOC);
+  $rows=$this->q("SELECT x.place_key,x.ticket_type_id,SUM(x.quantity) AS occupied,SUM(CASE WHEN r.status='confirmed' THEN x.quantity ELSE 0 END) AS sold FROM seat_allocations x JOIN reservations r ON r.id=x.reservation_id LEFT JOIN payment_intents i ON i.reservation_id=r.id WHERE x.event_id=? AND ".VenueLayout::OCCUPIED_SQL." GROUP BY x.place_key,x.ticket_type_id",[$event,$moment])->fetchAll(PDO::FETCH_ASSOC);
   $occupied=[];$sold=[];$used=[];foreach($rows as $r){$k=$r['place_key'];$t=$r['ticket_type_id'];$occupied[$k]=($occupied[$k]??0)+(int)$r['occupied'];$sold[$k]=($sold[$k]??0)+(int)$r['sold'];$used[$t]=($used[$t]??0)+(int)$r['occupied'];if(!isset($info['places'][$k])||$occupied[$k]>$info['places'][$k]['capacity'])throw new RuntimeException('allocation capacity inconsistent');}
   $quotas=[];foreach($this->tariffRows($event) as $t)if($t['enabled'])$quotas[$t['id']]=$t['quota'];
   return compact('v','info','resolved','occupied','sold','used','quotas');
@@ -607,7 +607,7 @@ final class TransactionCore {
    if($old)return ['id'=>$old['id'],'claimed'=>false,'state'=>$old['state'],'review'=>(bool)$old['review_required'],'version'=>(int)$old['version']];
    $id=self::uuid();$local='0'.substr($phone,3);$mask=substr($local,0,4).'*****'.substr($local,-2);
    $this->q("INSERT INTO ticket_sms_attempts(id,event_id,reservation_id,ticket_id,actor_id,provider,account_revision,template_revision,recipient_mask,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,'requesting',?)",[$id,$event,$res,$t['id'],$actor,$provider,$account,$template,$mask,$m]);
-   return ['id'=>$id,'claimed'=>true,'state'=>'requesting','review'=>false,'version'=>1];
+   $seats=$this->allocationLabels($event,$res);return ['id'=>$id,'claimed'=>true,'state'=>'requesting','review'=>false,'version'=>1]+($seats?['seats'=>$seats]:[]);
   });
  }
  /** Internal provider observation only, never a browser assertion. */
@@ -648,6 +648,27 @@ final class TransactionCore {
    return ['event'=>$event,'reservation'=>$res,'ticket_state'=>$ticket,'counts'=>array_map('intval',$counts),'rows'=>$rows];
   });
  }
+ /** Confirmed ticket moves are same-tariff only, preserving original ledger and discount. */
+ private function seatMoveContext(array $ev,string $res,string $moment):?array{
+  if(!$this->seatSalesEnabled())return null;
+  $current=$this->q('SELECT place_key,ticket_type_id,quantity,label_snapshot FROM seat_allocations WHERE reservation_id=? AND event_id=? ORDER BY place_key',[$res,$ev['id']])->fetchAll(PDO::FETCH_ASSOC);if(!$current)return null;
+  if($this->row("SELECT 1 FROM payment_intents WHERE reservation_id=? AND (state<>'credited' OR review_required=1)",[$res])||$this->row("SELECT 1 FROM payment_entries WHERE reservation_id=? AND kind='refund'",[$res]))return null;
+  $d=$this->seatingInventory($ev,$moment);if(!$d)return null;
+  foreach($current as &$a){$a['quantity']=(int)$a['quantity'];$k=$a['place_key'];$t=$a['ticket_type_id'];$n=$a['quantity'];if(($d['occupied'][$k]??0)<$n||($d['sold'][$k]??0)<$n||($d['used'][$t]??0)<$n)throw new RuntimeException('allocation capacity inconsistent');$d['occupied'][$k]-=$n;$d['sold'][$k]-=$n;$d['used'][$t]-=$n;}unset($a);
+  return ['inventory'=>$d,'current'=>$current];
+ }
+ private function moveMap(array $context):array{
+  $d=$context['inventory'];$map=[];foreach($d['info']['places'] as $k=>$p){$t=$d['resolved'][$k]['type'];$quota=$d['quotas'][$t];$remaining=max(0,$p['capacity']-($d['occupied'][$k]??0));if($quota!==null)$remaining=min($remaining,max(0,$quota-($d['used'][$t]??0)));$map[$k]=$p+['price_irr'=>$d['resolved'][$k]['price_irr'],'type'=>$t,'remaining'=>$remaining,'quota_remaining'=>$quota===null?null:max(0,$quota-($d['used'][$t]??0)),'occupied'=>$d['occupied'][$k]??0,'sold'=>$d['sold'][$k]??0];}
+  return ['map'=>['name'=>$d['v']['name'],'layout'=>$d['v']['layout'],'places'=>$map],'current'=>array_map(fn($a)=>['place'=>$a['place_key'],'quantity'=>$a['quantity']],$context['current'])];
+ }
+ private function moveConfirmedPlaces(array $ev,array $r,array $selection,string $moment):array{
+  $ctx=$this->seatMoveContext($ev,$r['id'],$moment);if(!$ctx)throw new RuntimeException('reissue unavailable');$d=$ctx['inventory'];$chosen=VenueLayout::selection($d['info'],$d['resolved'],$selection,$d['occupied']);
+  $expected=[];foreach($this->q('SELECT ticket_type_id,SUM(quantity) qty FROM reservation_items WHERE reservation_id=? GROUP BY ticket_type_id',[$r['id']]) as $line)$expected[$line['ticket_type_id']]=(int)$line['qty'];ksort($expected,SORT_STRING);
+  if($chosen['quantity']!==(int)$r['quantity']||array_map(fn($l)=>$l['quantity'],$chosen['lines'])!==$expected)throw new RuntimeException('seat move requires identical tariff quantities');
+  foreach($chosen['lines'] as $tid=>$line){$q=$d['quotas'][$tid];if($q!==null&&($d['used'][$tid]??0)+$line['quantity']>$q)throw new RuntimeException('capacity insufficient');}
+  $this->q('DELETE FROM seat_allocations WHERE reservation_id=? AND event_id=?',[$r['id'],$ev['id']]);$after=[];foreach($chosen['places'] as $a){$this->q('INSERT INTO seat_allocations(reservation_id,event_id,place_key,ticket_type_id,quantity,label_snapshot) VALUES(?,?,?,?,?,?)',[$r['id'],$ev['id'],$a['key'],$a['type'],$a['quantity'],$a['label']]);$after[]=['place_key'=>$a['key'],'ticket_type_id'=>$a['type'],'quantity'=>$a['quantity'],'label_snapshot'=>$a['label']];}
+  return ['before'=>$ctx['current'],'after'=>$after];
+ }
  /** Safe, event-scoped management detail. No token, key or financial data. */
  public function ticketManagement(string $actor,string $epoch,string $event,string $res):array{
   self::id($res);
@@ -659,11 +680,11 @@ final class TransactionCore {
    $t=$this->row("SELECT version FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);
    if(!$r)throw new RuntimeException('reissue unavailable');
    $ok=$r['status']==='confirmed'&&(int)$r['admitted_count']===0&&$t!==null&&in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']>$this->moment();
-   return ['reservation'=>$res,'ticket_version'=>$t===null?null:(int)$t['version'],'can_reissue'=>$ok];
+   return ['reservation'=>$res,'ticket_version'=>$t===null?null:(int)$t['version'],'can_reissue'=>$ok]+($ok&&($move=$this->seatMoveContext($ev,$res,$this->moment()))?['seat_move'=>$this->moveMap($move)]:[]);
   });
  }
  public function reissueAuthorized(string $actor,string $epoch,array $b,TicketCrypto $crypto):array{
-  self::fields($b,['event','reservation','ticket_version','reason','key','username','password']);
+  self::fields($b,['event','reservation','ticket_version','reason','key','username','password',...(array_key_exists('places',$b)?['places']:[])]);
   if(!is_string($b['username'])||!is_string($b['password']))throw new RuntimeException('invalid fields');
   $this->ticketManagement($actor,$epoch,$b['event'],$b['reservation']);
   $hash=$this->managerReauth($actor,$epoch,$b['username'],$b['password'],null);
@@ -672,23 +693,26 @@ final class TransactionCore {
  /** Privileged replacement, never a new sale. Keep immutable display/brand and ledger.
   * No replacement after any admission; exact retry returns only safe IDs, never a token. */
  public function reissueTicket(string $actor,string $epoch,array $b,TicketCrypto $crypto,?string $verifiedHash=null):array{
-  self::fields($b,['event','reservation','ticket_version','reason','key']);
+  self::fields($b,['event','reservation','ticket_version','reason','key',...(array_key_exists('places',$b)?['places']:[])]);
+  $move=null;if(array_key_exists('places',$b)){if($verifiedHash===null||!is_array($b['places']))throw new RuntimeException('reissue unavailable');$move=VenueLayout::normalizeSelection($b['places']);}
   $event=self::id($b['event']);$res=self::id($b['reservation']);$version=$b['ticket_version'];$reason=$b['reason'];$key=$b['key'];
   if(!is_int($version)||$version<1||$version>=2147483647||!is_string($reason)||!self::privateNote($reason,250)||trim($reason)===''||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
-  return $this->atomic(function()use($actor,$epoch,$event,$res,$version,$reason,$key,$crypto,$verifiedHash){
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$version,$reason,$key,$crypto,$verifiedHash,$move){
    $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'tickets.distribute');
    if($verifiedHash!==null){
     $this->requirePermission($actor,$event,'iam.manage');$u=$this->row('SELECT password_hash FROM users WHERE id=?',[$actor]);
     if(!$u||!hash_equals($u['password_hash'],$verifiedHash))throw new RuntimeException('invalid reauthentication');
    }
-   $moment=$this->moment();$old=$this->idem('ticket-reissue',$actor,$key,[$event,$res,$version,$reason],$moment);if($old!==null)return $old;
+   $moment=$this->moment();$old=$this->idem('ticket-reissue',$actor,$key,[$event,$res,$version,$reason,...($move===null?[]:[$move])],$moment);if($old!==null)return $old;
    $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
    if(!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']!==0||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$moment)throw new RuntimeException('reissue unavailable');
    $t=$this->row("SELECT * FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);if(!$t)throw new RuntimeException('reissue unavailable');
    if((int)$t['version']!==$version)throw new RuntimeException('stale ticket');
+   $history=$move===null?null:$this->moveConfirmedPlaces($ev,$r,$move,$moment);
    $m=$crypto->issue($event,$res);$tid=self::uuid();
    if($this->q("UPDATE tickets SET status='revoked',revoked_at=? WHERE id=? AND status='active'",[$moment,$t['id']])->rowCount()!==1)throw new RuntimeException('reissue unavailable');
    $this->q("INSERT INTO tickets(id,reservation_id,event_id,version,token_hash,token_ciphertext,key_version,brand_profile_id,display_snapshot_json,status,issued_at) VALUES(?,?,?,?,?,?,?,?,?,'active',?)",[$tid,$res,$event,$version+1,$m['hash'],$m['ciphertext'],$m['version'],$t['brand_profile_id'],$t['display_snapshot_json'],$moment]);
+   if($history!==null)$this->auditAdjustment($ev,$actor,'reservation.seats_moved','reservation',$res,$key,$moment,$reason,['ticket'=>$t['id'],'places'=>$history['before']],['ticket'=>$tid,'places'=>$history['after']]);
    $this->audit($ev,$actor,'ticket.reissued','ticket',$tid,$key,$moment,['previous_ticket'=>$t['id'],'previous_version'=>$version,'version'=>$version+1,'reason'=>$reason]);
    return $this->finish('ticket-reissue',$actor,$key,['reservation_id'=>$res,'ticket_id'=>$tid,'ticket_version'=>$version+1,'status'=>'reissued']);
   });

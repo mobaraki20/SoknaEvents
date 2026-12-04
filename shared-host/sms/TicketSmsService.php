@@ -11,7 +11,7 @@ final class TicketSmsService {
  public function request(string $phone,string $res,string $key):array{
   $a=$this->core->claimTicketSms($phone,$res,$key,$this->provider,$this->account,$this->template);
   if(!$a['claimed'])return ['state'=>$a['state'],'review'=>$a['review']];
-  try{$r=($this->send)($phone,$this->base.'#ticket='.$key);}
+  try{$r=($this->send)($phone,$this->base.'#ticket='.$key,$a['seats']??[]);}
   catch(Throwable){$r=SmsContract::result($this->provider,'unknown');}
   $r=$this->core->observeTicketSms($a['id'],$a['version'],$this->account,$this->template,$r);
   return ['state'=>$r['state'],'review'=>$r['review']];

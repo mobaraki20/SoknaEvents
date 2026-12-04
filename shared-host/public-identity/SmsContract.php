@@ -39,6 +39,12 @@ final class SmsContract {
         };
     }
     private static function line(?string $v): string {self::require(is_string($v)&&preg_match('/^[0-9]{5,20}$/D',$v)===1);return $v;}
+    /** Bounded delivery text for the verified recipient. Large groups retain the complete list on the ticket. */
+    public static function ticketMessage(string $link,array $seats=[]):string {
+        $parts=[];$count=0;foreach($seats as $row){if(!is_array($row)||!is_string($row['label']??null)||!preg_match('/\A[^\p{Cc}]{1,160}\z/u',$row['label'])||!is_int($row['quantity']??null)||$row['quantity']<1||$row['quantity']>100000)throw new InvalidArgumentException('SMS seat labels');$parts[]=$row['label'].($row['quantity']>1?' × '.$row['quantity']:'');$count+=$row['quantity'];}
+        $summary=implode('، ',$parts);$line=$summary===''?'':(preg_match('/\A.{1,140}\z/u',$summary)?'جایگاه: '.$summary."\n":'تعداد جایگاه‌ها: '.$count."؛ فهرست کامل در بلیت.\n");
+        return "بلیت رویداد شما آماده است. ".$line."برای دریافت بلیت با شماره همراه خود وارد شوید:\n".$link;
+    }
     public static function reportRequest(string $provider,string $messageId): array {
         self::require(self::identifier($messageId)!==null);
         return match($provider) {

@@ -17,9 +17,9 @@ final class KavenegarTicketGateway {
   [$status,$raw]=$this->transport?($this->transport)($url,$form,$method):OtpSmsSender::post($url,$form,$method);
   return SmsContract::kavenegarResponse($status,$raw,$id);
  }
- public function send(string $phone,#[\SensitiveParameter] string $link):array{
+ public function send(string $phone,#[\SensitiveParameter] string $link,array $seats=[]):array{
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9_-]+)*/events-public\.html#ticket=[a-f0-9]{32}$~D',$link))throw new RuntimeException('sms link');
-  return $this->sendRequest('send',['receptor'=>SmsContract::mobile($phone),'sender'=>$this->line,'message'=>"بلیت رویداد شما آماده است. برای دریافت بلیت با شماره همراه خود وارد شوید:\n".$link]);
+  return $this->sendRequest('send',['receptor'=>SmsContract::mobile($phone),'sender'=>$this->line,'message'=>SmsContract::ticketMessage($link,$seats)]);
  }
  public function status(string $id):array{
   SmsContract::reportRequest('kavenegar',$id);
@@ -74,9 +74,9 @@ final class AlternateSmsGateway {
   if($this->provider==='melipayamak'){unset($b['username'],$b['password']);}
   $r=$this->wire('otp',$b);if($r['state']!=='accepted')throw new RuntimeException('SMS submission not confirmed');
  }
- public function send(string $phone,#[\SensitiveParameter] string $link):array{
+ public function send(string $phone,#[\SensitiveParameter] string $link,array $seats=[]):array{
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9_-]+)*/events-public\.html#ticket=[a-f0-9]{32}$~D',$link))throw new RuntimeException('sms link');
-  $m=SmsContract::mobile($phone);$message="بلیت رویداد شما آماده است. برای دریافت بلیت با شماره همراه خود وارد شوید:\n".$link;
+  $m=SmsContract::mobile($phone);$message=SmsContract::ticketMessage($link,$seats);
   $b=match($this->provider){'smsir'=>['lineNumber'=>(int)$this->credentials['sender'],'messageText'=>$message,'mobiles'=>[$m],'sendDateTime'=>null],
    'melipayamak'=>['to'=>$m,'from'=>$this->credentials['sender'],'text'=>$message,'isFlash'=>'false'],'faraz'=>['text'=>$message,'recipients'=>[$m],'line_number'=>$this->credentials['sender'],'number_format'=>'english'],default=>throw new RuntimeException('SMS operation')};
   return $this->wire('send',$b);

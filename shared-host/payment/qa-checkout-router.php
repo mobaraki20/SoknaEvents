@@ -36,7 +36,7 @@ try{
    if(is_file($fixture.'/send.json'))throw new RuntimeException('duplicate synthetic dispatch');
    $pattern='~'.preg_quote($origin.$prefix.'/events-public.html#ticket=','~').'[a-f0-9]{32}$~D';
    if(!preg_match($pattern,$v['message'],$m))throw new RuntimeException('fixture link');
-   $record('send.json',['link'=>$m[0]]);
+   if(getenv('SOKNA_QA_SEAT_CHECKOUT')==='1'&&(!str_contains($v['message'],'جایگاه:')||!str_contains($v['message'],'A / 1')||!str_contains($v['message'],'A / 2')))throw new RuntimeException('fixture seat delivery');$record('send.json',['link'=>$m[0],'seat_labels'=>str_contains($v['message'],'جایگاه:')]);
    return [200,json_encode(['return'=>['status'=>200],'entries'=>[['messageid'=>22222,'status'=>1]]])];
   }
   if($url===$base.'sms/status.json'&&$method==='GET'&&$v===['messageid'=>'22222']){
