@@ -20,6 +20,15 @@ core.mkdir(mode=0o700,parents=True);private.chmod(0o700)
 src=Path("shared-host/phase1");ins=Path("shared-host/installer")
 # Product assets are canonical, never assembled from historical QA directories.
 product=Path("shared-host/product-ui")
+# The upstream variable font is part of the signed UI component; reject missing,
+# substituted or corrupted font bytes and missing OFL notice at build time.
+tokens=(product/"tokens.css").read_text(encoding="utf-8")
+font=re.search(r"@font-face\s*\{[^}]*src:url\(data:font/woff2;base64,([A-Za-z0-9+/=]+)\)",tokens)
+if not font or "SIL OPEN FONT LICENSE" not in tokens or "font-weight:100 900" not in tokens:
+ raise RuntimeError("licensed Vazirmatn UI font required")
+font_bytes=base64.b64decode(font.group(1),validate=True)
+if font_bytes[:4]!=b"wOF2" or hashlib.sha1(f"blob {len(font_bytes)}\0".encode()+font_bytes).hexdigest()!="a501289a85595158570b0c2badcb4608b042e748":
+ raise RuntimeError("Vazirmatn upstream identity mismatch")
 web.mkdir()
 for asset in sorted(product.iterdir()):
  if not asset.is_file() or asset.is_symlink():raise RuntimeError("product UI catalog")
