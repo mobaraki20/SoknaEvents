@@ -43,21 +43,21 @@ jobs:
         run: |
           docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_allocation_restore; GRANT ALL ON sokna_allocation_restore.* TO 'events_qa'@'%'; CREATE DATABASE sokna_venue_restore; CREATE DATABASE sokna_venue_migrate; GRANT ALL ON sokna_venue_restore.* TO 'events_qa'@'%'; GRANT ALL ON sokna_venue_migrate.* TO 'events_qa'@'%';"
           php8.3 shared-host/seating/test-allocation.php
-  php82-visual:
+  php84-visual:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Exact candidate installed on PHP 8.2 and exercised in Chromium
+      - name: Exact candidate installed on PHP 8.4 and exercised in Chromium
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/venue-evidence"
-          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_VENUE_BROWSER=1 -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/venue-evidence:/evidence" debian:bookworm-slim bash -euxc '
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_VENUE_BROWSER=1 -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/venue-evidence:/evidence" debian:trixie-slim bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 python3-venv git ca-certificates media-types chromium libatomic1
+            apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 python3-venv git ca-certificates media-types chromium libatomic1
             python3 -m venv /tmp/venv
             /tmp/venv/bin/pip install --disable-pip-version-check playwright
             export SOKNA_CHROMIUM=/usr/bin/chromium
