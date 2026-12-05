@@ -50,7 +50,41 @@ function sz_module_present(string $name,array $modules):bool{
  foreach($known as $id=>$file)if($name===$file.'.c')$aliases=array_merge($aliases,[$id,$file]);
  return (bool)array_intersect($aliases,$modules);
 }
-function sz_ht_safe(string $raw,?string $prefix=null,?array $modules=null):void{
+function sz_probe_catalog():array{return ['php_module','php5_module','php7_module','php8_module','mod_php.c','mod_php5.c','mod_php7.c','mod_php8.c','lsapi_module','mod_lsapi.c','suphp_module','mod_suphp.c','proxy_fcgi_module','mod_proxy_fcgi.c','fcgid_module','mod_fcgid.c','rewrite_module','mod_rewrite.c','headers_module','mod_headers.c','mime_module','mod_mime.c','dir_module','mod_dir.c','ssl_module','mod_ssl.c','expires_module','mod_expires.c','deflate_module','mod_deflate.c','filter_module','mod_filter.c','security2_module','mod_security2.c','brotli_module','mod_brotli.c','pagespeed_module','mod_pagespeed.c','LiteSpeed'];}
+function sz_probe_mask():string{
+ $mask='';foreach(sz_probe_catalog() as $i=>$name){
+  $key='SOKNA_INSTALL_MODULE_'.str_pad((string)$i,2,'0',STR_PAD_LEFT);
+  // Only server environment variables, never HTTP_* or a client-supplied header.
+  $values=[];foreach([$key,'REDIRECT_'.$key] as $k)if(isset($_SERVER[$k]))$values[]=$_SERVER[$k];
+  $v=count(array_unique($values,SORT_REGULAR))===1?$values[0]:null;
+  $mask.=in_array($v,['1','2'],true)?$v:'0';
+ }return $mask;
+}
+function sz_inactive_modules(string $mask):array{
+ $names=sz_probe_catalog();if(strlen($mask)!==count($names)||!preg_match('/^[012]+$/D',$mask))su_fail('routing_unverified');
+ $inactive=[];foreach($names as $i=>$name){if($mask[$i]==='1')$inactive[]=$name;elseif($mask[$i]==='2')$inactive[]='!'.$name;}return $inactive;
+}
+function sz_metadata_directive(string $name,array $a):bool{
+ // Standard metadata-only directives, constrained to non-executable extensions.
+ // Do not infer safety for unknown handlers, auth, proxy, filters, code loaders,
+ // redirects or arbitrary Header values. Preserve original bytes in all cases.
+ $extensions=['.txt','.html','.htm','.css','.js','.json','.xml','.png','.jpg','.jpeg','.gif','.webp','.avif','.ico','.svg','.woff','.woff2','.ttf','.otf','.pdf','.mp4','.webm','.mp3','.ogg','.wav','.gz','.br'];
+ $exts=fn(array $v)=>$v&&!array_diff(array_map('strtolower',$v),$extensions);
+ $token=fn(string $v)=>preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/D',$v)===1;
+ if($name==='addlanguage'&&count($a)>=2&&$token($a[0])&&$exts(array_slice($a,1)))return true;
+ if($name==='defaultlanguage'&&count($a)===1&&$token($a[0]))return true;
+ if($name==='languagepriority'&&$a&&count(array_filter($a,$token))===count($a))return true;
+ if($name==='fileetag'&&$a&&!array_diff(array_map(fn($v)=>strtolower(ltrim($v,'+-')),$a),['none','all','inode','mtime','size']))return true;
+ if($name==='addencoding'&&count($a)>=2&&in_array(strtolower($a[0]),['gzip','x-gzip','br','compress','x-compress'],true)&&!array_diff(array_slice($a,1),['.gz','.br']))return true;
+ if($name==='addtype'&&count($a)>=2){
+  // Type-to-extension mapping, not a list of complete directive lines. No PHP,
+  // CGI or executable handler MIME, and product extensions keep their proper type.
+  $types=['text/plain'=>['.txt'],'text/html'=>['.html','.htm'],'text/css'=>['.css'],'text/javascript'=>['.js'],'application/javascript'=>['.js'],'application/json'=>['.json'],'application/xml'=>['.xml'],'text/xml'=>['.xml'],'application/pdf'=>['.pdf'],'image/png'=>['.png'],'image/jpeg'=>['.jpg','.jpeg'],'image/gif'=>['.gif'],'image/webp'=>['.webp'],'image/avif'=>['.avif'],'image/x-icon'=>['.ico'],'image/vnd.microsoft.icon'=>['.ico'],'image/svg+xml'=>['.svg'],'font/woff'=>['.woff'],'font/woff2'=>['.woff2'],'font/ttf'=>['.ttf'],'font/otf'=>['.otf'],'video/mp4'=>['.mp4'],'video/webm'=>['.webm'],'audio/mpeg'=>['.mp3'],'audio/ogg'=>['.ogg'],'audio/wav'=>['.wav'],'application/gzip'=>['.gz']];
+  return isset($types[strtolower($a[0])])&&!array_diff(array_map('strtolower',array_slice($a,1)),$types[strtolower($a[0])]);
+ }
+ return false;
+}
+function sz_ht_safe(string $raw,?string $prefix=null,?array $modules=null,array $inactiveEvidence=[],bool $inspection=false):void{
  if($modules===null&&PHP_SAPI==='apache2handler'&&function_exists('apache_get_modules'))$modules=apache_get_modules();
  $modules??=[];
  if(preg_match('/^\s*#\s*(?:BEGIN|END) SOKNA EVENTS MANAGED ROUTING\s*$/mi',$raw))sz_block('.htaccess','بلوک مدیریت‌شده قبلی شناسایی شد؛ نصب تازه روی مقصد موجود مجاز نیست.');
@@ -77,7 +111,7 @@ function sz_ht_safe(string $raw,?string $prefix=null,?array $modules=null):void{
    if(count($a)!==1)$bad('ساختار بخش تنظیمات قابل بررسی نیست.');
    if($name==='ifmodule'&&preg_match('/^!?[a-z0-9_][a-z0-9_.-]*$/iD',$a[0])){
     // A negated condition whose module is positively known loaded is inactive.
-    $inactive=str_starts_with($a[0],'!')&&sz_module_present(substr($a[0],1),$modules);
+    $inactive=$inspection||in_array($a[0],$inactiveEvidence,true)||(str_starts_with($a[0],'!')&&sz_module_present(substr($a[0],1),$modules));
     $stack[]=['name'=>$name,'scope'=>$inactive?'inactive':'root'];continue;
    }
    if($scope!=='root')$bad('بخش تودرتوی فایل قابل بررسی نیست.');
@@ -110,6 +144,7 @@ function sz_ht_safe(string $raw,?string $prefix=null,?array $modules=null):void{
    $bad('PHP handler باید محدود به PHP و پردازشگر محلی مشخص باشد.');
   }
   if($scope!=='root')$bad('دستور مسیریابی یا دسترسی در بخش PHP قابل ادغام نیست.');
+  if(sz_metadata_directive($name,$a))continue;
   if($name==='rewriteengine'&&array_map('strtolower',$a)===['on'])continue;
   if($name==='rewritebase'&&count($a)===1&&preg_match('~^/(?:[a-zA-Z0-9_-]+/)*$~D',$a[0])&&($prefix===null||$a[0]===$prefix.'/'))continue;
   if($name==='rewritecond'&&count($a)>=2&&count($a)<=3&&(count($a)===2||strtoupper($a[2])==='[NC]')){
@@ -159,7 +194,7 @@ function sz_host_plan(string $root):?array{
  $plan=json_decode(file_get_contents($p),true,8,JSON_THROW_ON_ERROR);
  if(!is_array($plan)||($plan['format']??null)!=='sokna-host-plan-v1'||($plan['archive']??null)!==SU_ARCHIVE_SHA||!in_array($plan['mode']??null,[0600,0640,0644],true))su_fail('private_conflict');
  foreach(['merged','index','stub'] as $k){$plan[$k]=base64_decode($plan[$k]??'',true);if(!is_string($plan[$k])||$plan[$k]==='')su_fail('private_conflict');}
- if($plan['original']!==null){$plan['original']=base64_decode($plan['original'],true);if(!is_string($plan['original']))su_fail('private_conflict');sz_ht_safe($plan['original']);}
+ if($plan['original']!==null){$plan['original']=base64_decode($plan['original'],true);if(!is_string($plan['original']))su_fail('private_conflict');sz_ht_safe($plan['original'],null,null,sz_inactive_modules($plan['module_mask']??str_repeat('0',count(sz_probe_catalog()))));}
  if(!hash_equals(SZ_WEB_FILES['index.php']['sha256'],hash('sha256',$plan['index']))||!hash_equals(SZ_ARCHIVE_FILES['index.php']['sha256'],hash('sha256',$plan['stub'])))su_fail('private_conflict');
  return $plan;
 }
@@ -169,11 +204,15 @@ function sz_merged_ht(?string $original,string $product,string $prefix):string{
  // Proof route is active only while the exact installer probe file exists.
  if(!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix))su_fail('invalid_destination');
  $verification="RewriteCond %{DOCUMENT_ROOT}".$prefix."/setup-check/api.php -f\nRewriteRule ^api/setup-preflight$ setup-check/api.php [END]\n";
+ // Keep the accepted legacy entry points, but only the wizard may authorize a
+ // restore before DDL. The marker contains no credential and dotfile access is denied.
+ $verification.="RewriteCond %{REQUEST_METHOD} =POST\nRewriteRule ^install\\.php(?:/|$) - [NC,F,END]\n";
+ $verification.="RewriteCond %{REQUEST_METHOD} =POST\nRewriteCond %{DOCUMENT_ROOT}".$prefix."/.sokna-events-restore-ready !-f\nRewriteRule ^restore\\.php(?:/|$) - [NC,F,END]\n";
  $product=str_replace("RewriteEngine On\n","RewriteEngine On\n".$verification,$product,$count);if($count!==1)su_fail('invalid_package');
  $product.="\n<FilesMatch \"^(?:php\\.ini|user\\.ini|sokna-install\\.php)$\">\n Require all denied\n</FilesMatch>\n";
  return ($original===null?'':$original.(str_ends_with($original,"\n")?'':"\n"))."\n# BEGIN SOKNA EVENTS MANAGED ROUTING\n".$product."# END SOKNA EVENTS MANAGED ROUTING\n";
 }
-function sz_dest(array $c,string $root,?array $st):array{
+function sz_dest(array $c,string $root,?array $st,bool $inspection=false):array{
  $web=$c['web'];$plan=sz_host_plan($root);if($plan!==null&&$st===null)su_fail('private_conflict');$host=[];
  foreach(new FilesystemIterator($web,FilesystemIterator::SKIP_DOTS) as $f){$n=$f->getFilename();$p=$f->getPathname();
   if($f->isLink())sz_block($n,'پیوند نمادین در مقصد نصب مجاز نیست.','destination_not_empty');
@@ -183,25 +222,28 @@ function sz_dest(array $c,string $root,?array $st):array{
   if($n==='SOKNA-EVENTS-CLEAN-INSTALL.zip'&&sz_retained_archive())continue;
   if($n==='.well-known'&&$f->isDir()){$host[]=$n;continue;}
   if($n==='cgi-bin'&&$f->isDir()&&!(new FilesystemIterator($p))->valid()){$host[]=$n;continue;}
+  if($n==='.sokna-events-restore-ready'&&$plan!==null&&($st['phase']??null)==='ready'&&su_matches($p,sz_restore_marker(),0644))continue;
   if($n==='sokna-install.php'){if(!sz_legacy($p))sz_block($n,'این فایل با نصاب تک‌فایلی معتبر همین محصول تطبیق ندارد؛ برای بررسی محفوظ بماند.','destination_not_empty');$host[]=$n;continue;}
   if(in_array($n,['.user.ini','php.ini'],true)){sz_ini_safe($n,sz_read_host($p));$host[]=$n;continue;}
   if($n==='.htaccess'){
    $v=sz_read_host($p,131072);if($plan!==null){if(!su_matches($p,$plan['merged'],$plan['mode'])&&!($st['phase']==='deploying'&&$plan['original']!==null&&su_matches($p,$plan['original'],$plan['mode'])))sz_block($n,'تنظیمات بعد از ثبت نسخه پشتیبان تغییر کرده است. ادامه نصب بدون بررسی مجاز نیست.');}
-   else{if(!in_array(fileperms($p)&0777,[0600,0640,0644],true))sz_block($n,'مجوز فایل مسیریابی با انتشار امن سازگار نیست.');sz_ht_safe($v,$c['prefix']);}
+   else{if(!in_array(fileperms($p)&0777,[0600,0640,0644],true))sz_block($n,'مجوز فایل مسیریابی با انتشار امن سازگار نیست.');try{sz_ht_safe($v,$c['prefix'],null,$GLOBALS['sz_inactive_evidence']??[],$inspection);}catch(RuntimeException $e){if(!$inspection||$e->getMessage()!=='host_settings_unverified')throw $e;$GLOBALS['sz_deferred_host']=true;unset($GLOBALS['sz_blocker']);}}
    $host[]=$n;continue;
   }
   if($st!==null&&isset(SZ_WEB_FILES[$n])){if(!$f->isFile()||realpath($p)!==$p||(fileperms($p)&0777)!==0644||filesize($p)!==SZ_WEB_FILES[$n]['bytes']||!hash_equals(SZ_WEB_FILES[$n]['sha256'],hash_file('sha256',$p)))sz_block($n,'فایل مرحله قبلی با بسته امضاشده تطبیق ندارد.','file_conflict');continue;}
   if($st!==null&&$n==='private-location.php'&&su_matches($p,"<?php\nreturn ".var_export($root,true).";\n",0644))continue;
   sz_block($n,'فایل متعلق به میزبان یا بسته معتبر شناسایی نشد؛ برای حفاظت از سایت موجود دست‌نخورده باقی می‌ماند.','destination_not_empty');
  }
+ if($plan!==null&&isset($plan['host_snapshot'])&&!hash_equals($plan['host_snapshot'],sz_host_snapshot($c,$plan)))sz_block('.user.ini / PHP','تنظیم میزبان پس از تأیید تغییر کرده است.');
  if($plan!==null&&$st['phase']==='ready'&&!su_matches($web.'/.htaccess',$plan['merged'],$plan['mode']))sz_block('.htaccess','فایل مسیریابی مرحله آماده‌سازی تغییر کرده است.');
  sort($host);return $host;
 }
 function sz_plan_data(array $c,string $root,array $data):array{
  $p=$c['web'].'/.htaccess';$plan=sz_host_plan($root);
- if($plan===null){$original=su_exists($p)?sz_read_host($p,131072):null;if($original!==null)sz_ht_safe($original,$c['prefix']);$mode=$original===null?0644:fileperms($p)&0777;if(!in_array($mode,[0600,0640,0644],true))sz_block('.htaccess','مجوز فعلی با انتشار امن سازگار نیست.');
+ if($plan===null){$original=su_exists($p)?sz_read_host($p,131072):null;if($original!==null)sz_ht_safe($original,$c['prefix'],null,$GLOBALS['sz_inactive_evidence']??[]);
+  if(!isset($GLOBALS['sz_host_snapshot'],$GLOBALS['sz_module_mask'])||!hash_equals($GLOBALS['sz_host_snapshot'],sz_host_snapshot($c,null)))su_fail('routing_unverified');$mode=$original===null?0644:fileperms($p)&0777;if(!in_array($mode,[0600,0640,0644],true))sz_block('.htaccess','مجوز فعلی با انتشار امن سازگار نیست.');
   $stub=sz_read_host($c['web'].'/index.php');if(!hash_equals(SZ_ARCHIVE_FILES['index.php']['sha256'],hash('sha256',$stub)))sz_block('index.php','ورودی اولیه با بسته معتبر تطبیق ندارد.','file_conflict');
-  $plan=['format'=>'sokna-host-plan-v1','archive'=>SU_ARCHIVE_SHA,'mode'=>$mode,'original'=>$original===null?null:base64_encode($original),'merged'=>base64_encode(sz_merged_ht($original,$data['web/.htaccess'],$c['prefix'])),'index'=>base64_encode($data['web/index.php']),'stub'=>base64_encode($stub)];
+  $plan=['format'=>'sokna-host-plan-v1','archive'=>SU_ARCHIVE_SHA,'mode'=>$mode,'module_mask'=>$GLOBALS['sz_module_mask'],'host_snapshot'=>$GLOBALS['sz_host_snapshot'],'original'=>$original===null?null:base64_encode($original),'merged'=>base64_encode(sz_merged_ht($original,$data['web/.htaccess'],$c['prefix'])),'index'=>base64_encode($data['web/index.php']),'stub'=>base64_encode($stub)];
   su_write($root.'/.setup-host-plan.json',json_encode($plan,JSON_THROW_ON_ERROR),0600,false);$plan=sz_host_plan($root);
  }
  if(!hash_equals($plan['merged'],sz_merged_ht($plan['original'],$data['web/.htaccess'],$c['prefix']))||!hash_equals($plan['index'],$data['web/index.php']))su_fail('private_conflict');
@@ -218,11 +260,48 @@ function sz_publish_ht(array $c,string $root):void{
  if($plan['original']===null)su_write($p,$plan['merged'],$plan['mode'],true);else sz_replace_known($root,$p,$plan['original'],$plan['merged'],$plan['mode']);
 }
 function sz_rollback_ht_if_safe(array $c,string $root):void{
- $st=su_state($root,$c);if(($st['phase']??null)!=='deploying'||su_exists($root.'/install-state.json')||su_exists($root.'/config.json'))return;
+ $st=su_state($root,$c);if(($st['phase']??null)!=='deploying'||su_exists($root.'/install-state.json')||su_exists($root.'/config.json')||su_exists($root.'/.setup-ddl-start'))return;
  $plan=sz_host_plan($root);if(!$plan)return;$p=$c['web'].'/.htaccess';
  if(!su_matches($p,$plan['merged'],$plan['mode']))return; // Never replace external edits.
+ // Remove only exact staged public product files before removing protective rules.
+ // Do not remove the signed wizard, original index stub or any unrelated collision.
+ foreach(SZ_WEB_FILES as $name=>$v){
+  if(in_array($name,['index.php','.htaccess'],true))continue;$f=$c['web'].'/'.$name;
+  if(!su_exists($f))continue;
+  if(!is_file($f)||is_link($f)||realpath($f)!==$f||filesize($f)!==$v['bytes']||!hash_equals($v['sha256'],hash_file('sha256',$f)))sz_block($name,'فایل آماده‌شده پس از نصب تغییر کرده است؛ بازگشت خودکار مجاز نیست.','file_conflict');
+  if(!@unlink($f))su_fail('write_failed');
+ }
+ $pointer=$c['web'].'/private-location.php';if(su_exists($pointer)){
+  if(!su_matches($pointer,"<?php\nreturn ".var_export($root,true).";\n",0644))su_fail('file_conflict');
+  if(!@unlink($pointer))su_fail('write_failed');
+ }
  if($plan['original']===null){if(!@unlink($p))su_fail('write_failed');}
  else sz_replace_known($root,$p,$plan['merged'],$plan['original'],$plan['mode']);
+}
+function sz_restore_marker():string{return "SOKNA-RESTORE-READY-V1\n".SU_ARCHIVE_SHA."\n";}
+function sz_begin_db(array $c,string $root,string $mode):void{
+ if(!in_array($mode,['install','restore'],true))su_fail('invalid_request');
+ $p=$root.'/.universal.lock';if(!is_file($p)||is_link($p)||realpath($p)!==$p)su_fail('private_conflict');
+ $lock=@fopen($p,'r+b');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB))su_fail('busy');
+ try{
+  $st=su_state($root,$c);$plan=sz_host_plan($root);
+  if(!$plan||($st['phase']??null)!=='ready'||su_exists($root.'/config.json')||!su_matches($c['web'].'/.htaccess',$plan['merged'],$plan['mode'])||!hash_equals($plan['host_snapshot'],sz_host_snapshot($c,$plan)))su_fail('routing_unverified');
+  // Durable, mode-specific boundary under the same lock as cancel. Once the
+  // database entry is authorized, rollback of host rules is no longer automatic.
+  su_write($root.'/.setup-ddl-start',$mode."\n",0600,true);
+  if($mode==='restore')su_write($c['web'].'/.sokna-events-restore-ready',sz_restore_marker(),0644,true);
+ }finally{flock($lock,LOCK_UN);fclose($lock);}
+}
+function sz_cancel_prepared(array $c,string $root,string $token):void{
+ sz_route_proof($c,$token);$p=$root.'/.universal.lock';
+ if(!is_file($p)||is_link($p)||realpath($p)!==$p)su_fail('routing_unverified');
+ $lock=@fopen($p,'r+b');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB))su_fail('busy');
+ try{
+  $st=su_state($root,$c);$plan=sz_host_plan($root);
+  if(!$plan||($st['phase']??null)!=='ready'||su_exists($root.'/install-state.json')||su_exists($root.'/config.json')||su_exists($root.'/.setup-ddl-start')||su_exists($c['web'].'/.sokna-events-restore-ready'))su_fail('routing_unverified');
+  if(!su_matches($c['web'].'/.htaccess',$plan['merged'],$plan['mode'])||!hash_equals($plan['host_snapshot'],sz_host_snapshot($c,$plan)))su_fail('host_settings_conflict');
+  $st['phase']='deploying';su_mark($root,$st);sz_rollback_ht_if_safe($c,$root);
+ }finally{flock($lock,LOCK_UN);fclose($lock);}
 }
 function sz_complete(array $c,string $root):array{
  // Only the authenticated installation's own, exact public files may be removed.
@@ -247,6 +326,7 @@ function sz_complete(array $c,string $root):array{
   if(sz_legacy(SZ_ROOT.'/sokna-install.php'))@unlink(SZ_ROOT.'/sokna-install.php');
   // Publish first. Keep a verified cleanup entry until nonessential owned files are removed.
   $essential=['setup.php','setup-engine.php','setup-package/manifest.json','setup-package/manifest.sig'];$pending=[];
+  $marker=SZ_ROOT.'/.sokna-events-restore-ready';if(su_exists($marker)){if(su_matches($marker,sz_restore_marker(),0644))@unlink($marker);if(su_exists($marker))$pending[]=basename($marker);}
   foreach(array_keys(SZ_ARCHIVE_FILES) as $n){if($n==='guide.php'){if(!sz_owned($n,SZ_ROOT.'/'.$n))$pending[]=$n;continue;}if($n==='index.php'||in_array($n,$essential,true))continue;$p=SZ_ROOT.'/'.$n;if(sz_owned($n,$p))@unlink($p);if(su_exists($p))$pending[]=$n;}
   foreach(['setup-assets','setup-check'] as $n){$p=SZ_ROOT.'/'.$n;if(is_dir($p)&&!is_link($p))@rmdir($p);if(su_exists($p))$pending[]=$n;}
   foreach(['SOKNA-EVENTS-CLEAN-INSTALL.zip','sokna-install.php'] as $n)if(su_exists(SZ_ROOT.'/'.$n))$pending[]=$n;
@@ -258,6 +338,34 @@ function sz_complete(array $c,string $root):array{
 function sz_route_proof(array $c,string $token):string{
  if(!preg_match('/^[a-f0-9]{64}$/D',$token)||!hash_equals(SU_TOKEN_HASH,hash('sha256',$token)))su_fail('invalid_token');
  return hash_hmac('sha256',"sokna-routing-proof-v2\0".SU_ARCHIVE_SHA."\0".$c['origin']."\0".$c['prefix'],$token);
+}
+
+function sz_host_snapshot(array $c,?array $plan):string{
+ $v=[];foreach(['.htaccess','.user.ini','php.ini'] as $name){
+  $path=$c['web'].'/'.$name;
+  if($name==='.htaccess'&&$plan!==null){$raw=$plan['original'];$mode=$raw===null?null:$plan['mode'];}
+  else{$raw=su_exists($path)?sz_read_host($path,$name==='.htaccess'?131072:65536):null;$mode=$raw===null?null:fileperms($path)&0777;}
+  $v[$name]=[$raw===null?null:hash('sha256',$raw),$mode];
+ }return hash('sha256',json_encode($v,JSON_THROW_ON_ERROR));
+}
+function sz_initial_proof(array $c,string $root,string $token):string{
+ $route=sz_route_proof($c,$token);$plan=sz_host_plan($root);$mask=sz_probe_mask();
+ $inactive=sz_inactive_modules($mask);
+ // The route can be tested even if static inspection deferred a setting;
+ // only a server-proved inactive branch or bounded active setting may proceed.
+ $GLOBALS['sz_inactive_evidence']=$inactive;
+ if($plan!==null&&isset($plan['module_mask'])&&!hash_equals($plan['module_mask'],$mask))su_fail('routing_unverified');
+ sz_dest($c,$root,su_state($root,$c));$snapshot=sz_host_snapshot($c,$plan);
+ return $mask.'.'.hash_hmac('sha256',"sokna-routing-evidence-v1\0".$route."\0".$snapshot."\0".$mask,$token);
+}
+function sz_accept_initial_proof(array $c,string $root,string $token,string $proof):void{
+ $route=sz_route_proof($c,$token);$parts=explode('.',$proof);
+ if(count($parts)!==2||!preg_match('/^[a-f0-9]{64}$/D',$parts[1]))su_fail('routing_unverified');
+ [$mask,$mac]=$parts;$inactive=sz_inactive_modules($mask);$plan=sz_host_plan($root);$snapshot=sz_host_snapshot($c,$plan);
+ if(!hash_equals(hash_hmac('sha256',"sokna-routing-evidence-v1\0".$route."\0".$snapshot."\0".$mask,$token),$mac))su_fail('routing_unverified');
+ if($plan!==null&&isset($plan['module_mask'])&&!hash_equals($plan['module_mask'],$mask))su_fail('routing_unverified');
+ $GLOBALS['sz_module_mask']=$mask;$GLOBALS['sz_host_snapshot']=$snapshot;$GLOBALS['sz_inactive_evidence']=$inactive;
+ sz_dest($c,$root,su_state($root,$c));
 }
 
 // Binds the prepared host-plan bytes; does not replace the browser's HTTP checks.

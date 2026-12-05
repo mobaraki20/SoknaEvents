@@ -91,22 +91,22 @@ jobs:
           name: events-seat-receipt-${{ matrix.engine }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/seat-receipt.json
           if-no-files-found: error
-  php82-sales:
+  php84-sales:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Real Debian PHP 8.2 universal installer, core lifecycle and actual browser checkout
+      - name: Real Debian PHP 8.4 universal installer, core lifecycle and actual browser checkout
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/seat82"
-          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_SEAT_CHECKOUT=1 -e SOKNA_QA_PHP=php8.2 -e SOKNA_QA_EXPECT_PHP=8.2 -e GITHUB_SHA="$GITHUB_SHA" -e GITHUB_RUN_ID="$GITHUB_RUN_ID" -e GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/seat82:/evidence" debian:bookworm-slim bash -euc '
+          mkdir -p "$RUNNER_TEMP/seat84"
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_SEAT_CHECKOUT=1 -e SOKNA_QA_PHP=php8.4 -e SOKNA_QA_EXPECT_PHP=8.4 -e GITHUB_SHA="$GITHUB_SHA" -e GITHUB_RUN_ID="$GITHUB_RUN_ID" -e GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/seat84:/evidence" debian:trixie-slim bash -euc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 python3-venv git ca-certificates media-types chromium libatomic1
-            php -r "if(PHP_VERSION_ID<80200 || PHP_VERSION_ID>=80300 || !extension_loaded(\"sodium\"))exit(1); echo PHP_VERSION,PHP_EOL;"
+            apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 python3-venv git ca-certificates media-types chromium libatomic1
+            php -r "if(PHP_VERSION_ID<80400 || PHP_VERSION_ID>=80500 || !extension_loaded(\"sodium\"))exit(1); echo PHP_VERSION,PHP_EOL;"
             python3 -m venv /tmp/venv
             /tmp/venv/bin/pip install --disable-pip-version-check playwright
             cp -a /source /work;cd /work;git config --global --add safe.directory /work
@@ -125,39 +125,29 @@ jobs:
             mariadb -uroot -e "CREATE USER '\''events_qa'\''@'\''127.0.0.1'\'' IDENTIFIED BY '\''disposable-ci-only'\'';"
             for db in sokna_venue_qa sokna_venue_restore sokna_venue_migrate sokna_allocation_restore sokna_checkout_browser; do mariadb -uroot -e "CREATE DATABASE $db; GRANT ALL ON $db.* TO '\''events_qa'\''@'\''127.0.0.1'\'';"; done
             export DB_PORT=3306
-            set -o pipefail;php8.2 shared-host/seating/test-sales.php | tee /evidence/seat-core.log
+            set -o pipefail;php8.4 shared-host/seating/test-sales.php | tee /evidence/seat-core.log
             python3 -c "import zipfile,os; from pathlib import Path; p=Path(\"/tmp/checkout-browser\"); zipfile.ZipFile(\"/tmp/seat-package/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip\").extractall(p); q=p/\"private\"; q.chmod(0o700); [(x.chmod(0o700 if x.is_dir() else 0o600)) for x in q.rglob(\"*\")]"
             export CHECKOUT_PRIVATE=/tmp/checkout-browser/private CHECKOUT_TOKEN_FILE=/tmp/seat-package/install-token.txt
             /tmp/venv/bin/python shared-host/payment/test-checkout-browser.py
             sha256sum -c /tmp/seat.sha
-            python3 shared-host/factory/seat_release_receipt.py emit "$archive" /evidence/buyer-visual /evidence/seat-core.log php-8.2 "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" shared-host/installer/universal.php --universal /evidence/universal-receipt.json >/evidence/seat-receipt.json
-            # Only public Debian dependencies, for offline testing of the exact owner wrapper outside CI.
-            mkdir -p /evidence/public-runtime;cd /evidence/public-runtime
-            apt-get download php8.2-cli php8.2-common php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl libonig5 libzip4 libxml2 libssl3 libcurl4 libgd3 libmagic1 libpcre2-8-0 libargon2-1 libsodium23
-            sha256sum *.deb > SHA256SUMS
+            python3 shared-host/factory/seat_release_receipt.py emit "$archive" /evidence/buyer-visual /evidence/seat-core.log php-8.4 "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" shared-host/installer/universal.php --universal /evidence/universal-receipt.json >/evidence/seat-receipt.json
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: events-seat-php82-visual-${{ github.run_attempt }}
+          name: events-seat-php84-visual-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/seat82/buyer-visual/
-            ${{ runner.temp }}/seat82/universal-receipt.json
-            ${{ runner.temp }}/seat82/seat-core.log
+            ${{ runner.temp }}/seat84/buyer-visual/
+            ${{ runner.temp }}/seat84/universal-receipt.json
+            ${{ runner.temp }}/seat84/seat-core.log
           if-no-files-found: warn
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: events-seat-receipt-php-8.2-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/seat82/seat-receipt.json
+          name: events-seat-receipt-php-8.4-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/seat84/seat-receipt.json
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: events-public-php82-runtime-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/seat82/public-runtime/
-          if-no-files-found: error
-          retention-days: 1
   exact-allocation-decision:
-    needs: [synthetic-sales, php82-sales]
+    needs: [synthetic-sales, php84-sales]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

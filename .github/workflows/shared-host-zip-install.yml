@@ -156,7 +156,7 @@ jobs:
           from pathlib import Path
           root=Path(os.environ['RUNNER_TEMP'])/'receipts';a=os.environ['GITHUB_RUN_ATTEMPT'];z=root/f'exact-setup-zip-{a}'/'setup.zip';h=hashlib.sha256(z.read_bytes()).hexdigest()
           files={x:root/f'zip-receipt-{x}-{a}'/'receipt.json' for x in ('mysql-8.0','mariadb-10.6','php84')};r={k:json.loads(p.read_text()) for k,p in files.items()}
-          assert all(v['zip_sha256']==h and v['source_commit']==os.environ['GITHUB_SHA'] and v['passed']>=83 and v['production_authorized'] is False for v in r.values())
+          assert all(v['zip_sha256']==h and v['source_commit']==os.environ['GITHUB_SHA'] and v['transport_source_commit']==os.environ['GITHUB_SHA'] and v['passed']>=83 and v['production_authorized'] is False for v in r.values())
           assert r['mariadb-10.6']['php_backend']=='native-fpm' and r['mysql-8.0']['php_backend']=='loopback-cli-server'
           assert r['php84']['php_version'].startswith('8.4.') and len(r['php84']['visual']['outputs'])>=41
           for x in r['php84']['visual']['outputs']:assert hashlib.sha256((files['php84'].parent/'visual'/x['name']).read_bytes()).hexdigest()==x['sha256']

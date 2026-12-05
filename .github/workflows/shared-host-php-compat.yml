@@ -1,4 +1,4 @@
-name: Shared hosting PHP 8.2 native compatibility
+name: Shared hosting PHP 8.4 native compatibility
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
@@ -6,22 +6,22 @@ on:
 permissions:
   contents: read
 jobs:
-  php82-universal:
+  php84-universal:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Exact disposable universal installation under Debian PHP 8.2
+      - name: Exact disposable universal installation under Debian PHP 8.4
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/php82-evidence"
-          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/php82-evidence:/evidence" debian:bookworm-slim bash -euxc '
+          mkdir -p "$RUNNER_TEMP/php84-evidence"
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/php84-evidence:/evidence" debian:trixie-slim bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 git ca-certificates media-types
-            php -r "if(PHP_VERSION_ID<80200 || PHP_VERSION_ID>=80300 || !extension_loaded(\"sodium\"))exit(1); echo PHP_VERSION,PHP_EOL;"
+            apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 git ca-certificates media-types
+            php -r "if(PHP_VERSION_ID<80400 || PHP_VERSION_ID>=80500 || !extension_loaded(\"sodium\"))exit(1); echo PHP_VERSION,PHP_EOL;"
             cp -a /source /work
             cd /work
             git config --global --add safe.directory /work
@@ -33,7 +33,7 @@ jobs:
             python3 shared-host/installer/build.py /tmp/delivery
             python3 -c "import zipfile; from pathlib import Path; z=zipfile.ZipFile(\"/tmp/qa-owner.zip\",\"w\"); z.write(\"/tmp/qa.key\",\"OFFLINE-ONLY/ed25519-secret.key\"); z.write(\"/tmp/delivery/install-token.txt\",\"install-token.txt\"); z.write(\"/tmp/delivery/update-recovery-key.txt\",\"update-recovery-key.txt\"); z.close()"
             python3 shared-host/installer/wrap.py /tmp/delivery/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip shared-host/installer/universal.php /tmp/sokna-install.php >/evidence/fixture-build.json
-            python3 shared-host/installer/test-universal.py /tmp/sokna-install.php /tmp/delivery/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip / /work /evidence/php82-receipt.json
+            python3 shared-host/installer/test-universal.py /tmp/sokna-install.php /tmp/delivery/SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip /tmp/qa-owner.zip / /work /evidence/php84-receipt.json
             php shared-host/recovery/test-envelope.php
             # A native function missing despite extension_loaded must block installation.
             php -d disable_functions=sodium_crypto_pwhash -r "require \"shared-host/installer/Installer.php\"; \$r=\\SoknaEvents\\Install\\Installer::requirements(); if((\$r[\"sodium: crypto_pwhash\"]??true)!==false) exit(1);"
@@ -41,6 +41,6 @@ jobs:
           '
       - uses: actions/upload-artifact@v4
         with:
-          name: events-php82-compatibility-receipt
-          path: ${{ runner.temp }}/php82-evidence/*.json
+          name: events-php84-compatibility-receipt
+          path: ${{ runner.temp }}/php84-evidence/*.json
           if-no-files-found: error

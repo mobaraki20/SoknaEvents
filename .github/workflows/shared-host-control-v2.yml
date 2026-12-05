@@ -60,21 +60,21 @@ jobs:
           name: control-v2-${{ matrix.engine }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/control-evidence/
           if-no-files-found: error
-  php82:
+  php84:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Native PHP 8.2 actual DB and universal HTTP control upgrade
+      - name: Native PHP 8.4 actual DB and universal HTTP control upgrade
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/control-evidence"
-          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e GITHUB_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -v "$PWD:/source:ro" -v "$RUNNER_TEMP/control-evidence:/evidence" debian:bookworm-slim bash -euxc '
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e GITHUB_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -v "$PWD:/source:ro" -v "$RUNNER_TEMP/control-evidence:/evidence" debian:trixie-slim bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y --no-install-recommends php8.2-cli php8.2-mysql php8.2-zip php8.2-gd php8.2-mbstring php8.2-curl mariadb-server apache2 openssl python3 git ca-certificates media-types
+            apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 git ca-certificates media-types
             cp -a /source /work; cd /work; git config --global --add safe.directory /work
             umask 077
             trap '\''find /evidence -maxdepth 1 -type f -exec chmod 644 {} + '\'' EXIT
@@ -92,15 +92,15 @@ jobs:
             python3 -c "import zipfile; z=zipfile.ZipFile(\"/tmp/owner.zip\",\"w\"); z.write(\"/tmp/signer\",\"OFFLINE-ONLY/ed25519-secret.key\"); z.write(\"/tmp/new31/install-token.txt\",\"install-token.txt\"); z.write(\"/tmp/new31/update-recovery-key.txt\",\"update-recovery-key.txt\"); z.close()"
             python3 shared-host/installer/wrap.py "$new" /tmp/owner.zip shared-host/installer/universal.php /tmp/sokna-install.php
             python3 shared-host/installer/test-universal.py /tmp/sokna-install.php "$new" /tmp/owner.zip / /work /evidence/universal.json
-            python3 shared-host/factory/control_release_receipt.py emit "$old" "$new" /evidence/core.json php-8.2 "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" shared-host/installer/universal.php --universal /evidence/universal.json >/evidence/receipt.json
+            python3 shared-host/factory/control_release_receipt.py emit "$old" "$new" /evidence/core.json php-8.4 "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" shared-host/installer/universal.php --universal /evidence/universal.json >/evidence/receipt.json
           '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: control-v2-php-8.2-${{ github.run_attempt }}
+          name: control-v2-php-8.4-${{ github.run_attempt }}
           path: ${{ runner.temp }}/control-evidence/
           if-no-files-found: error
   exact-control-decision:
-    needs: [engines, php82]
+    needs: [engines, php84]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

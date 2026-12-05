@@ -15,13 +15,13 @@ if os.environ.get('SOKNA_QA_NATIVE_PHP')=='1':
  assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and deps.resolve()==Path('/')
  env=os.environ.copy();php=[str(usr/'bin/php')]
 else:
- ver_requested=os.environ.get('SOKNA_QA_OFFLINE_PHP_VERSION','8.4');assert ver_requested in ('8.2','8.4')
+ ver_requested=os.environ.get('SOKNA_QA_OFFLINE_PHP_VERSION','8.4');assert ver_requested=='8.4'
  libs=usr/'lib/x86_64-linux-gnu';env=os.environ|{'LD_LIBRARY_PATH':str(libs)+':'+str(deps/'lib/x86_64-linux-gnu')};mods=usr/'lib/php'/('20220829' if ver_requested=='8.2' else '20240924');php=[str(usr/'bin'/('php'+ver_requested)),'-n']
  for m in ['ctype','fileinfo','iconv','pdo','mysqlnd','pdo_mysql','zip','gd','mbstring','curl','tokenizer','phar','posix']:php+=['-d','extension='+str(mods/(m+'.so'))]
 php+=['-d','display_errors=0','-d','log_errors=1','-d','upload_max_filesize=32M','-d','post_max_size=34M']
 ver=subprocess.check_output(php+['-r','echo PHP_VERSION;'],env=env,text=True);dbver=subprocess.check_output([str(usr/'sbin/mariadbd'),'--version'],env=env,text=True).strip()
 if os.environ.get('SOKNA_QA_NATIVE_PHP')=='1':
- assert ver.startswith('8.2.'), 'expected actual PHP 8.2 runtime'
+ assert ver.startswith('8.4.'), 'expected actual PHP 8.4 runtime'
 else:assert ver.startswith(ver_requested+'.'), 'offline runtime version mismatch'
 with zipfile.ZipFile(owner) as k:
  token=k.read('install-token.txt').decode();recovery=k.read('update-recovery-key.txt').decode();sk=k.read('OFFLINE-ONLY/ed25519-secret.key')
