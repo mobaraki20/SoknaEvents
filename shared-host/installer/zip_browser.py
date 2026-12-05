@@ -21,7 +21,11 @@ def exercise(port,fields,out,check):
    page.goto(root+'/',wait_until='domcontentloaded');expect(page.locator('[data-step="0"]')).to_be_visible();screenshot(page,'01-welcome-'+label)
    page.locator('#next').click();expect(page.locator('[data-step="1"]')).to_be_visible();screenshot(page,'02-requirements-'+label)
    page.locator('#next').click();expect(page.locator('[data-step="2"]')).to_be_visible();expect(page.locator('#route-status')).to_have_text('مسیریابی و حفاظت فایل‌ها تأیید شد');expect(page.locator('[data-step="2"]')).to_contain_text('.user.ini');screenshot(page,'03-destination-'+label)
-   page.locator('#next').click();expect(page.locator('[data-step="3"]')).to_be_visible();expect(page.locator('#route-status')).to_have_text('مسیریابی و حفاظت فایل‌ها تأیید شد');fill(page,cfg,['token','db_host','db_port','db_name','db_user','db_password'])
+   page.locator('#next').click();expect(page.locator('[data-step="3"]')).to_be_visible();expect(page.locator('#route-status')).to_have_text('مسیریابی و حفاظت فایل‌ها تأیید شد');fill(page,cfg,['db_host','db_port','db_name','db_user','db_password'])
+   if label=='mobile':
+    page.locator('#install-key-file').set_input_files({'name':'wrong.txt','mimeType':'text/plain','buffer':b'not a license'});expect(page.locator('#key-status')).to_contain_text('معتبر نیست');expect(page.locator('[name=token]')).to_have_value('')
+    page.locator('#install-key-file').set_input_files({'name':'install-token.txt','mimeType':'text/plain','buffer':cfg['token'].encode()});expect(page.locator('#key-status')).to_contain_text('خوانده شد');expect(page.locator('[name=token]')).to_have_value(cfg['token']);check('owner license file read locally without named upload field',page.locator('#install-key-file').get_attribute('name') is None)
+   else:fill(page,cfg,['token'])
    if label=='desktop':
     page.locator('[name="db_password"]').fill('wrong');page.locator('#db-test').click();expect(page.locator('#client-code')).to_have_text('database_connection');screenshot(page,'error-database-desktop');page.locator('[name="db_password"]').fill(cfg['db_password'])
    page.locator('#db-test').click();expect(page.locator('#db-result')).to_have_class(re.compile(r'\bsuccess\b'));screenshot(page,'04-database-'+label)

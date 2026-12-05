@@ -209,17 +209,18 @@ function sz_merged_ht(?string $original,string $product,string $prefix):string{
  $verification.="RewriteCond %{REQUEST_METHOD} =POST\nRewriteRule ^install\\.php(?:/|$) - [NC,F,END]\n";
  $verification.="RewriteCond %{REQUEST_METHOD} =POST\nRewriteCond %{DOCUMENT_ROOT}".$prefix."/.sokna-events-restore-ready !-f\nRewriteRule ^restore\\.php(?:/|$) - [NC,F,END]\n";
  $product=str_replace("RewriteEngine On\n","RewriteEngine On\n".$verification,$product,$count);if($count!==1)su_fail('invalid_package');
+ $product.="\n<FilesMatch \"(?i:\\.zip)$\">\n Require all denied\n</FilesMatch>\n";
  $product.="\n<FilesMatch \"^(?:php\\.ini|user\\.ini|sokna-install\\.php)$\">\n Require all denied\n</FilesMatch>\n";
  return ($original===null?'':$original.(str_ends_with($original,"\n")?'':"\n"))."\n# BEGIN SOKNA EVENTS MANAGED ROUTING\n".$product."# END SOKNA EVENTS MANAGED ROUTING\n";
 }
 function sz_dest(array $c,string $root,?array $st,bool $inspection=false):array{
- $web=$c['web'];$plan=sz_host_plan($root);if($plan!==null&&$st===null)su_fail('private_conflict');$host=[];
+ $web=$c['web'];$plan=sz_host_plan($root);if($plan!==null&&$st===null)su_fail('private_conflict');$host=[];sz_archive_paths();
  foreach(new FilesystemIterator($web,FilesystemIterator::SKIP_DOTS) as $f){$n=$f->getFilename();$p=$f->getPathname();
   if($f->isLink())sz_block($n,'پیوند نمادین در مقصد نصب مجاز نیست.','destination_not_empty');
   if(in_array($n,['setup-assets','setup-package','setup-check'],true)&&$f->isDir())continue;
   if($n==='index.php'&&$plan!==null&&(su_matches($p,$plan['stub'],0644)||su_matches($p,$plan['index'],0644)))continue;
   if(isset(SZ_ARCHIVE_FILES[$n])&&sz_owned($n,$p))continue;
-  if($n==='SOKNA-EVENTS-CLEAN-INSTALL.zip'&&sz_retained_archive())continue;
+  if(preg_match('/\.zip$/iD',$n)){if(sz_retained_archive($p)!==null){$host[]=$n;continue;}sz_block($n,'اصالت یا ایمنی این آرشیو تأیید نشد. فایل حذف نمی‌شود؛ آن را برای نگهداری به فضای خصوصی خارج از وب منتقل کنید.','destination_not_empty');}
   if($n==='.well-known'&&$f->isDir()){$host[]=$n;continue;}
   if($n==='cgi-bin'&&$f->isDir()&&!(new FilesystemIterator($p))->valid()){$host[]=$n;continue;}
   if($n==='.sokna-events-restore-ready'&&$plan!==null&&($st['phase']??null)==='ready'&&su_matches($p,sz_restore_marker(),0644))continue;
@@ -322,14 +323,14 @@ function sz_complete(array $c,string $root):array{
    if($active&&!$invalidated)sz_block('index.php','حافظه OPcache ورودی قبلی را نگه داشته است؛ میزبان باید امکان پاک‌سازی cache همین فایل را فراهم کند.','verification_failed');
   }
   clearstatcache(true,SZ_ROOT.'/index.php');
-  if(sz_retained_archive())@unlink(SZ_ROOT.'/SOKNA-EVENTS-CLEAN-INSTALL.zip');
+  $archivePending=[];foreach(sz_archive_paths() as $p){if(sz_retained_archive($p)==='current'){if(!@unlink($p))$archivePending[]=basename($p);}}
   if(sz_legacy(SZ_ROOT.'/sokna-install.php'))@unlink(SZ_ROOT.'/sokna-install.php');
   // Publish first. Keep a verified cleanup entry until nonessential owned files are removed.
-  $essential=['setup.php','setup-engine.php','setup-package/manifest.json','setup-package/manifest.sig'];$pending=[];
+  $essential=['setup.php','setup-engine.php','setup-package/manifest.json','setup-package/manifest.sig'];$pending=$archivePending;
   $marker=SZ_ROOT.'/.sokna-events-restore-ready';if(su_exists($marker)){if(su_matches($marker,sz_restore_marker(),0644))@unlink($marker);if(su_exists($marker))$pending[]=basename($marker);}
   foreach(array_keys(SZ_ARCHIVE_FILES) as $n){if($n==='guide.php'){if(!sz_owned($n,SZ_ROOT.'/'.$n))$pending[]=$n;continue;}if($n==='index.php'||in_array($n,$essential,true))continue;$p=SZ_ROOT.'/'.$n;if(sz_owned($n,$p))@unlink($p);if(su_exists($p))$pending[]=$n;}
   foreach(['setup-assets','setup-check'] as $n){$p=SZ_ROOT.'/'.$n;if(is_dir($p)&&!is_link($p))@rmdir($p);if(su_exists($p))$pending[]=$n;}
-  foreach(['SOKNA-EVENTS-CLEAN-INSTALL.zip','sokna-install.php'] as $n)if(su_exists(SZ_ROOT.'/'.$n))$pending[]=$n;
+  foreach(['sokna-install.php'] as $n)if(su_exists(SZ_ROOT.'/'.$n))$pending[]=$n;
   if(!$pending){foreach($essential as $n){$p=SZ_ROOT.'/'.$n;if(sz_owned($n,$p))@unlink($p);if(su_exists($p))$pending[]=$n;}if(is_dir(SZ_ROOT.'/setup-package')&&!is_link(SZ_ROOT.'/setup-package'))@rmdir(SZ_ROOT.'/setup-package');if(su_exists(SZ_ROOT.'/setup-package'))$pending[]='setup-package';}
   return array_values(array_unique($pending));
  }finally{flock($lock,LOCK_UN);fclose($lock);}

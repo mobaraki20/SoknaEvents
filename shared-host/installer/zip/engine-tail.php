@@ -1,6 +1,4 @@
 // Wizard adapter: all writes remain in su_deploy and the accepted Installer::run.
-// File Manager may retain the uploaded archive. Only the exact named, manifest-matching
-// regular archive is permitted. No deletion of arbitrary ZIP files or extra entries.
 // The accepted OTP store needs a private file created with umask 0077 and flock.
 // Detect an incompatible filesystem/default ACL before staging product or changing DB.
 function sz_private_probe(string $root):void{
@@ -12,15 +10,49 @@ function sz_private_probe(string $root):void{
   if(!$h||!flock($h,LOCK_EX|LOCK_NB)||(fileperms($path)&0077)!==0||realpath($path)!==$path||!fflush($h)||!fsync($h))su_fail('private_permissions');
  }finally{if(is_resource($h)){flock($h,LOCK_UN);fclose($h);}if($made){if(is_file($path)&&!is_link($path))@unlink($path);@rmdir($dir);}}
 }
-function sz_retained_archive():bool{
- $p=SZ_ROOT.'/SOKNA-EVENTS-CLEAN-INSTALL.zip';if(!is_file($p)||is_link($p)||realpath($p)!==$p||filesize($p)>8388608)return false;
- $z=new ZipArchive();if($z->open($p,ZipArchive::RDONLY)!==true)return false;
- try{$expected=SZ_ARCHIVE_FILES;$seen=[];if($z->numFiles!==count($expected))return false;
-  for($j=0;$j<$z->numFiles;$j++){$v=$z->statIndex($j);$n=$v['name']??'';if(isset($seen[$n])||!isset($expected[$n])||$v['size']!==$expected[$n]['bytes'])return false;$seen[$n]=true;
-   $ops=0;$attr=0;if(!$z->getExternalAttributesIndex($j,$ops,$attr)||($ops===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000))return false;
-   $b=$z->getFromIndex($j);if(!is_string($b)||strlen($b)!==$expected[$n]['bytes']||!hash_equals($expected[$n]['sha256'],hash('sha256',$b)))return false;
-  }return count($seen)===count($expected);
+// A retained archive is identified by its signed inventory, not its download name.
+// Bound archive count and bytes; never extract entries or accept executable suffixes.
+function sz_archive_name(string $n):bool{
+ return preg_match('/^[A-Za-z0-9][A-Za-z0-9 _()\-]*(?:\.[0-9]+[A-Za-z0-9 _()\-]*)*\.zip$/iD',$n)===1&&strlen($n)<=180;
+}
+function sz_retained_archive(string $p):?string{
+ clearstatcache(true,$p);
+ if(dirname($p)!==SZ_ROOT||!sz_archive_name(basename($p))||!is_file($p)||is_link($p)||realpath($p)!==$p||filesize($p)>8388608)return null;
+ $z=new ZipArchive();if($z->open($p,ZipArchive::RDONLY)!==true)return null;
+ try{
+  if($z->numFiles>24||$z->numFiles<18)return null;
+  $meta='setup-package/manifest.json';$sigName='setup-package/manifest.sig';
+  foreach([$meta,$sigName] as $n){$v=$z->statName($n);if(!$v||$v['size']<1||$v['size']>65536)return null;}
+  $raw=$z->getFromName($meta);$sigRaw=$z->getFromName($sigName);if(!is_string($raw)||!is_string($sigRaw))return null;
+  $sig=base64_decode($sigRaw,true);$pk=base64_decode(SZ_TRUST,true);
+  if(!is_string($sig)||strlen($sig)!==64||!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,"sokna-setup-zip-v2\0".$raw,$pk))return null;
+  $m=json_decode($raw,true,12);if(!is_array($m)||($m['format']??null)!=='sokna-setup-zip-v2'||($m['product']??null)!=='sokna-events'||!is_array($m['files']??null))return null;
+  $expected=$m['files']+[$meta=>['bytes'=>strlen($raw),'sha256'=>hash('sha256',$raw)],$sigName=>['bytes'=>strlen($sigRaw),'sha256'=>hash('sha256',$sigRaw)]];
+  // Historical v2 before guide.php is also recognized; other layouts remain untouched.
+  $catalog=array_keys(SZ_ARCHIVE_FILES);$names=array_keys($expected);sort($catalog);sort($names);
+  if($names!==$catalog&&$names!==array_values(array_diff($catalog,['guide.php'])))return null;
+  $seen=[];$dirs=[];$total=0;
+  for($j=0;$j<$z->numFiles;$j++){
+   $v=$z->statIndex($j);$n=$v['name']??'';if(isset($seen[$n])||isset($dirs[$n]))return null;
+   $ops=0;$attr=0;if(!$z->getExternalAttributesIndex($j,$ops,$attr))return null;
+   $type=$ops===ZipArchive::OPSYS_UNIX?(($attr>>16)&0170000):0;
+   if(in_array($n,['setup-assets/','setup-package/','setup-check/'],true)){
+    if($v['size']!==0||!in_array($type,[0,0040000],true))return null;$dirs[$n]=true;continue;
+   }
+   if(!isset($expected[$n])||!is_array($expected[$n])||!is_int($expected[$n]['bytes']??null)||$expected[$n]['bytes']<1||$expected[$n]['bytes']>8388608||$v['size']!==$expected[$n]['bytes']||!in_array($type,[0,0100000],true))return null;
+   $total+=$v['size'];if($total>12000000)return null;
+   $b=$z->getFromIndex($j);if(!is_string($b)||strlen($b)!==$expected[$n]['bytes']||!is_string($expected[$n]['sha256']??null)||!hash_equals($expected[$n]['sha256'],hash('sha256',$b)))return null;$seen[$n]=true;
+  }
+  if(count($seen)!==count($expected))return null;
+  foreach(SZ_ARCHIVE_FILES as $n=>$v)if(!isset($expected[$n])||$v['bytes']!==$expected[$n]['bytes']||!hash_equals($v['sha256'],$expected[$n]['sha256']))return 'historical';
+  return 'current';
  }finally{$z->close();}
+}
+function sz_archive_paths():array{
+ $paths=[];foreach(new FilesystemIterator(SZ_ROOT,FilesystemIterator::SKIP_DOTS) as $f)if(preg_match('/\.zip$/iD',$f->getFilename())){
+  if(count($paths)>=12)sz_block('ZIP','تعداد آرشیوها بیش از ظرفیت بررسی امن نصاب است. آرشیوهای اضافی را خارج از ریشه وب نگه دارید.','destination_not_empty');
+  $paths[]=$f->getPathname();
+ }return $paths;
 }
 function sz_db_test(array $b,string $root):array{
  $host=$b['db_host'];$port=$b['db_port'];$name=$b['db_name'];$user=$b['db_user'];$pass=$b['db_password'];
@@ -44,7 +76,7 @@ function sz_handle(array $s):array{
   $s['requirements']=su_requirements();if(in_array(false,$s['requirements'],true))su_fail('requirements');
   $c=su_context();$s['origin']=$c['origin'];$s['prefix']=$c['prefix'];$root=su_private($c);$s['private_ready']=true;$st=su_state($root,$c);
   if(su_exists($root.'/config.json')){if(!sz_host_plan($root))su_fail('already_installed');if(($_SERVER['REQUEST_METHOD']??'')!=='GET')su_fail('already_installed');$s['cleanup_pending']=sz_complete($c,$root);if(!$s['cleanup_pending']){header('Location: events.html',true,303);exit;}$s['done']=true;return $s;}if(SZ_MISSING_PAYLOAD)su_fail('invalid_package');
-  $s['resource_warnings']=sz_limits($c,$root);$s['host_files']=sz_dest($c,$root,$st,true);if(!empty($GLOBALS['sz_deferred_host']))$s['resource_warnings'][]='اثر بعضی تنظیمات میزبان در آزمون واقعی بررسی می‌شود؛ پیش از تأیید، فایل و دیتابیس تغییر نمی‌کنند.';$s['resume']=$st!==null;$s['ready']=true;
+  $s['resource_warnings']=sz_limits($c,$root);$s['host_files']=sz_dest($c,$root,$st,true);$s['retained_archives']=array_map('basename',sz_archive_paths());if(!empty($GLOBALS['sz_deferred_host']))$s['resource_warnings'][]='اثر بعضی تنظیمات میزبان در آزمون واقعی بررسی می‌شود؛ پیش از تأیید، فایل و دیتابیس تغییر نمی‌کنند.';$s['resume']=$st!==null;$s['ready']=true;
   $method=$_SERVER['REQUEST_METHOD']??'';if($method==='GET')return $s;
   if($method!=='POST'||($_SERVER['HTTP_ORIGIN']??'')!==$c['origin']||!str_starts_with($_SERVER['CONTENT_TYPE']??'','application/x-www-form-urlencoded')||(int)($_SERVER['CONTENT_LENGTH']??0)>8192)su_fail('invalid_request');
   $mode=$_POST['mode']??null;

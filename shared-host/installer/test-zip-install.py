@@ -2,7 +2,7 @@
 """Exact extracted ZIP QA via real Apache TLS + PHP backend, disposable DB only.
 Optional browser screenshots use synthetic credentials only. No owner credentials in CI.
 """
-import struct,hashlib,http.client,json,os,pwd,re,shutil,socket,ssl,subprocess,sys,tempfile,time,urllib.parse,zipfile,uuid,http.cookies
+import io,base64,struct,hashlib,http.client,json,os,pwd,re,shutil,socket,ssl,subprocess,sys,tempfile,time,urllib.parse,zipfile,uuid,http.cookies
 from pathlib import Path
 package,owner,inventory,deps,report=map(lambda x:Path(x).resolve(),sys.argv[1:]);meta=json.loads(inventory.read_text());digest=lambda b:hashlib.sha256(b).hexdigest();original=digest(package.read_bytes());assert original==meta['package_sha256'];checks=[];visual=[]
 def check(n,v):
@@ -46,7 +46,21 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
  independent=mk(home/'independent');main=mk(home/'public_html');sub=mk(main/'events');nested=mk(mk(main/'nested')/'level2');retry=mk(main/'retry');bad=mk(main/'tamper');sigbad=mk(main/'bad-signature');unavailable=mk(main/'no-private');nosodium=mk(main/'no-sodium');collision=mk(main/'collision');ambiguous=mk(main/'ambiguous');limited=mk(main/'limited');restore=mk(main/'restore-target');aclweb=mk(main/'acl-fixture');browser_mobile=mk(main/'browser-mobile');browser_desktop=mk(main/'browser-desktop');htconflict=mk(main/'host-conflict');iniconflict=mk(main/'ini-conflict');legacyconflict=mk(main/'legacy-conflict');existingsite=mk(main/'existing-site');lowlimits=mk(main/'low-limits');norewrite=mk(main/'no-rewrite')
  site=b'<?php echo "UNCHANGED MAIN SITE";';put(main/'index.php',site);ht=b'RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . index.php [L]\n';put(main/'.htaccess',ht)
  for p in (independent,sub,nested,retry,bad,sigbad,unavailable,nosodium,collision,ambiguous,limited,restore,aclweb,browser_mobile,browser_desktop,htconflict,iniconflict,legacyconflict,existingsite,lowlimits,norewrite):extract(p)
- for p in (independent,sub,nested,browser_mobile,browser_desktop):put(p/'SOKNA-EVENTS-CLEAN-INSTALL.zip',package.read_bytes())
+ # File Manager may rename or repack a verified archive, including explicit directory entries.
+ def repack(files):
+  b=io.BytesIO()
+  with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
+   for n in ('setup-assets/','setup-package/','setup-check/'):z.writestr(n,b'')
+   for n,v in files.items():z.writestr(n,v)
+  return b.getvalue()
+ renamed='SOKNA Events (1).zip';repacked='SOKNA-EVENTS-0.5.1.zip';historical='SOKNA Events older.zip'
+ old=dict(entries);m=json.loads(old['setup-package/manifest.json']);old['guide.php']+=b'\n<!-- historical QA fixture -->';m['files']['guide.php']={'bytes':len(old['guide.php']),'sha256':digest(old['guide.php'])};raw=json.dumps(m,sort_keys=True,separators=(',',':')).encode();old['setup-package/manifest.json']=raw
+ old['setup-package/manifest.sig']=subprocess.run(php+['-r',r'$v=json_decode(stream_get_contents(STDIN),true);echo base64_encode(sodium_crypto_sign_detached("sokna-setup-zip-v2\0".base64_decode($v["raw"]),base64_decode($v["sk"])));'],input=json.dumps({'raw':base64.b64encode(raw).decode(),'sk':base64.b64encode(sk).decode()}).encode(),capture_output=True,check=True,env=env).stdout
+ oldbytes=repack(old)
+ for p in (independent,sub,nested,browser_mobile,browser_desktop):
+  put(p/renamed,package.read_bytes());put(p/repacked,repack(entries));put(p/historical,oldbytes)
+ archivebad=mk(main/'archive-bad');extract(archivebad);put(archivebad/'damaged.zip',b'PK not a real archive')
+ forged=mk(main/'archive-forged');extract(forged);changed=dict(entries);changed['guide.php']+=b'not signed';put(forged/'forged.zip',repack(changed))
  # Representative hosting files, actual owner-observed combination in all three modes.
  cp_ht=b'AddDefaultCharset ISO-8859-1\n# php -- BEGIN cPanel-generated handler, do not edit\n<IfModule mime_module>\n AddHandler application/x-httpd-ea-php83 .php .php8 .phtml\n</IfModule>\n# php -- END cPanel-generated handler, do not edit\n<IfModule php8_module>\n php_value max_execution_time 60\n php_value memory_limit 128M\n php_flag display_errors Off\n</IfModule>\nDirectoryIndex index.php index.html\n'
  ssl_ht=b'# SSL redirect from hosting panel\nRewriteEngine On\nRewriteCond %{HTTPS} off\nRewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]\n<IfModule mime_module>\n AddHandler application/x-httpd-alt-php83___lsphp .php .phtml\n</IfModule>\n'
@@ -169,6 +183,8 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   st,b,_=request('unsafe.qa.invalid','/setup.php');check('unsafe private access rejected before writes',st==400 and b'private_unavailable' in b and not root(unavailable).exists())
   for prefix,p in [('/tamper',bad),('/bad-signature',sigbad)]:
    st,b,_=request('main.qa.invalid',prefix+'/setup.php');check(prefix+' rejected before any deployment',st==400 and b'invalid_package' in b and not root(p).exists())
+  for prefix,p,n in [('/archive-bad',archivebad,'damaged.zip'),('/archive-forged',forged,'forged.zip')]:
+   before=(p/n).read_bytes();st,b,_=request('main.qa.invalid',prefix+'/setup.php');check(prefix+' unverified archive preserved and named, no writes',st==400 and b'destination_not_empty' in b and n.encode() in b and (p/n).read_bytes()==before and not root(p).exists())
   st,b,_=request('main.qa.invalid','/collision/setup.php');check('nonempty destination protected',st==400 and b'destination_not_empty' in b and (collision/'unrelated.html').read_bytes()==b'keep existing' and not root(collision).exists())
   st,b=action('root.qa.invalid','','sz_root','test',token='0'*64);check('wrong token rejected before DB read/deployment',st==400 and b['code']=='invalid_token' and not root(independent).exists())
   st,b,_=request('root.qa.invalid','/setup.php',fields('sz_root'),extra={'Origin':'https://unrelated.invalid','Accept':'application/json'});check('cross origin denied',st==400 and json.loads(b)['code']=='invalid_request' and not root(independent).exists())
@@ -197,6 +213,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    check(db+' direct legacy install and restore POST denied before root proof',request(host,prefix+'/install.php',fields(db))[0]==403 and request(host,prefix+'/restore.php',fields(db))[0]==403 and tablecount(db)==0)
    api_st,api_b,api_h=request(host,prefix+'/api/session');check(db+' actual root API pre-DDL',api_st==503 and json.loads(api_b)=={'error':'unavailable'} and 'no-store' in api_h.get('Cache-Control',''))
    check(db+' actual root asset routing pre-DDL',all(request(host,prefix+'/'+n)[0]==200 and request(host,prefix+'/'+n)[2].get('X-Sokna-UI-Release')=='baseline' for n in ('events.html','events.js','tokens.css')))
+   check(db+' all retained archive names denied after prepare',all(request(host,prefix+'/'+urllib.parse.quote(n))[0] in (403,404) for n in (renamed,repacked,historical)))
    check(db+' actual root protection pre-DDL',all(request(host,prefix+'/'+n)[0] in (403,404) for n in ('bootstrap.php','private-location.php','.htaccess','.user.ini','php.ini')))
    st,raw,_=request(host,prefix+'/api/setup-preflight',fields(db,routing_proof=routing_proof(host,prefix),root_proof='0'*64),extra={'Accept':'application/json'});check(db+' missing valid prepared root proof stops DDL',st==400 and json.loads(raw)['code']=='routing_unverified' and tablecount(db)==0)
    st,b=action(host,prefix,db);check(db+' complete exact ZIP install',st==200 and b['installed'] and b['tables']==31)
@@ -206,6 +223,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    check(db+' actual web API, provider gate and product pages',request(host,prefix+'/events.html')[0]==200 and request(host,prefix+'/api/session')[0]==200 and request(host,prefix+'/api/customer/session')[0]==404 and json.loads(request(host,prefix+'/api/public/brand')[1])['display_name']=='رویدادهای آزمایشی سکنا')
    hp=json.loads((pr/'.setup-host-plan.json').read_text());check(db+' byte-preserved host config and private original backup with managed routing', (web/'.htaccess').read_bytes().startswith(hosts[web]) and (web/'.htaccess').read_bytes().count(b'# BEGIN SOKNA EVENTS MANAGED ROUTING')==1 and __import__('base64').b64decode(hp['original'])==hosts[web] and (web/'.user.ini').read_bytes()==ini and request(host,prefix+'/.well-known/acme-challenge/sokna-qa-challenge')[1]==b'ACME challenge preserved')
    st,b,h=request(host,prefix+'/');check(db+' product root switched to exact signed index and routes to management',st==303 and h.get('Location')=='events.html')
+   check(db+' only current archives cleaned, historical archive preserved and not public',not (web/renamed).exists() and not (web/repacked).exists() and (web/historical).read_bytes()==oldbytes and request(host,prefix+'/'+urllib.parse.quote(historical))[0] in (403,404))
    check(db+' signed wizard, retained archive and old single-file installer all cleaned',all(not (web/n).exists() for n in ('setup.php','setup-engine.php','setup-assets','setup-package','setup-check','INSTALL-FA.txt','index.html','sokna-install.php','SOKNA-EVENTS-CLEAN-INSTALL.zip')))
    gs,gb,gh=request(host,prefix+'/guide.php');check(db+' exact signed guide retained after cleanup',gs==200 and 'charset=utf-8' in gh.get('Content-Type','').lower() and (web/'guide.php').read_bytes()==entries['guide.php'] and 'راه‌اندازی و نگهداری سامانه'.encode() in gb)
    st,b,_=request(host,prefix+'/setup.php');check(db+' installed gate prevents repeat after cleanup',st==404 and request(host,prefix+'/install.php')[0]==409)
