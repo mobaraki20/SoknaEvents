@@ -4,6 +4,8 @@ let csrf='',portable=null;
 const date=t=>new Date(t*1000).toLocaleString('fa-IR');
 async function post(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)});}
 async function refresh(){
+ const info=document.querySelector('#product-info');
+ try{const rr=await fetch('api/release',{cache:'no-store'});if(!rr.ok)throw Error();const v=await rr.json();info.textContent='نسخه فعال: '+(v.product_version??'تاریخی، بدون شماره محصول')+' | شناسه انتشار: '+v.release+(v.build_id?' | ساخت: '+v.build_id.slice(0,12):'');}catch{info.textContent='اطلاعات نسخه قابل دریافت نیست.';}
  const r=await post('api/maintenance/status',{});if(!r.ok)throw Error();
  const h=await r.json();document.querySelector('#health').textContent=(h.worker_active?'اجرای دوره‌ای اخیراً موفق بوده است.':'اجرای دوره‌ای تأیید نشده یا متوقف است.')+' '+(h.last_verified_at?'آخرین زمان اعتبارسنجی اولیه: '+date(h.last_verified_at):'هنوز پشتیبان معتبر ثبت نشده است.')+' '+(h.offsite_due?'نگهداری نسخه خارج از هاست را بررسی کنید.':'نگهداری خارج از هاست به اظهار مدیر ثبت شده است.');
  document.querySelector('#auto-option').disabled=!h.automatic_export_available;

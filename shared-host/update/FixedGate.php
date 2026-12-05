@@ -33,6 +33,6 @@ final class FixedGate {
   $s=$this->slots->state();$healthy=false;
   try{$this->slots->verifySlot($s['current'],$s['schema']);$healthy=true;}catch(Throwable){}
   $j=(new MigrationJournal($this->root))->state();
-  return ['migration_phase'=>$j['phase']??null,'migration_next'=>$j['next']??null,'phase'=>$j?'migration_pending':$s['phase'],'current'=>$s['current'],'previous'=>$s['previous'],'candidate'=>$s['candidate'],'current_files_verified'=>$healthy,'recovery_recorded'=>$s['recovery']!==null||$j!==null];
+  return ['migration_phase'=>$j['phase']??null,'migration_next'=>$j['next']??null,'phase'=>$j?'migration_pending':$s['phase'],'current'=>$s['current'],'previous'=>$s['previous'],'candidate'=>$s['candidate'],'current_files_verified'=>$healthy,'current_identity'=>$healthy?$this->slots->displayIdentity($s['current'],$s['schema']):null,'candidate_identity'=>$this->slots->displayIdentity($s['candidate'],$s['schema']),'previous_identity'=>$this->slots->displayIdentity($s['previous'],$s['schema']),'recovery_recorded'=>$s['recovery']!==null||$j!==null];
  }
 }

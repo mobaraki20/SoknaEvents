@@ -33,7 +33,7 @@
   if(i===0||i===4||i===7){const h=make('small','nav-group',i===0?'عملیات':i===4?'مدیریت':'مخاطبان');h.dataset.group=String(i);nav.append(h);}
   const a=header.querySelector('a[href="'+url+'"]')||make('a','product-nav-link');a.className='product-nav-link';a.replaceChildren();a.href=url;a.hidden=true;a.append(icon(key),make('span','nav-label',label));if(url===active)a.setAttribute('aria-current','page');nav.append(a);navItems.push({a,cap,url});
  }
- side.append(nav);const footer=make('div','side-bottom');footer.append(make('small','','سامانه یکپارچه رویدادها'));side.append(footer);body.prepend(side);
+ side.append(nav);const footer=make('div','side-bottom');footer.append(make('small','','سامانه یکپارچه رویدادها'));const version=doc.querySelector('meta[name="sokna-product-version"]');if(version){const label=make('small','','نسخه محصول: '),v=doc.createElement('bdi');v.textContent=version.content||'بدون شماره ثبت‌شده';label.append(v);footer.append(label);}side.append(footer);body.prepend(side);
  const toggle=make('button','btn shell-toggle');toggle.type='button';toggle.hidden=true;toggle.setAttribute('aria-controls',side.id);toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label','باز کردن منو');toggle.append(icon('menu'));header.prepend(toggle);
  const scrim=make('button','shell-scrim');scrim.type='button';scrim.hidden=true;scrim.setAttribute('aria-label','بستن منو');body.prepend(scrim);
  const title=make('div','shell-page-label',main.querySelector('h1')?.textContent||'سامانه');header.append(title);

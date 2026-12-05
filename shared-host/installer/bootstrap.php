@@ -73,7 +73,7 @@ try{
    http_response_code(409);header('X-Sokna-Reload: required');header('Cache-Control: no-store');header('Content-Type: application/json');echo '{"error":"ui_reload_required"}';exit;
   }
   if($requestPath===$prefix.'/api/release'&&($_SERVER['REQUEST_METHOD']??'')==='GET'){
-   header('Cache-Control: no-store');header('Content-Type: application/json');echo json_encode(['release'=>$current],JSON_THROW_ON_ERROR);exit;
+   header('Cache-Control: no-store');header('Content-Type: application/json');echo json_encode(['release'=>$current,'product_version'=>defined($i::class.'::PRODUCT_VERSION')?constant($i::class.'::PRODUCT_VERSION'):null,'build_id'=>defined($i::class.'::BUILD_ID')?constant($i::class.'::BUILD_ID'):null,'sequence'=>$state['sequence']],JSON_THROW_ON_ERROR);exit;
   }
  }
  require_once $core.'/PortableWeb.php';

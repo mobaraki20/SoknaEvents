@@ -3,7 +3,10 @@ declare(strict_types=1);
 namespace SoknaEvents\Install;
 use PDO;use RuntimeException;use Throwable;
 final class Installer {
- public const RELEASE='shared-host-first-use-qa1';
+ public const RELEASE='shared-host-first-use-qa1'; // historical data compatibility contract
+ public const PRODUCT_VERSION='0.5.0';
+ public const BUILD_ID='unbound'; // factory substitutes the exact source commit
+
  private const MYSQL_PAYMENT="ALTER TABLE payment_entries DROP CHECK \x60payment_entries_chk_3\x60, ADD CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))";
  private const MARIA_PAYMENT="ALTER TABLE payment_entries MODIFY COLUMN method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method IN('cash','card_to_card','pos','online'))";
  private const MYSQL_MARKER='-- SOKNA_ENGINE_MYSQL: ';

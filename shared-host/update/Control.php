@@ -33,7 +33,7 @@ final class Control {
   $s=$this->slots->state();$healthy=false;
   try{$this->slots->verifySlot($s['current'],$s['schema']);$healthy=true;}catch(Throwable){}
   $j=(new MigrationJournal($this->root))->state();
-  return ['migration_phase'=>$j['phase']??null,'migration_next'=>$j['next']??null,'phase'=>$j?'migration_pending':$s['phase'],'current'=>$s['current'],'previous'=>$s['previous'],'candidate'=>$s['candidate'],'current_files_verified'=>$healthy,'recovery_recorded'=>$s['recovery']!==null||$j!==null];
+  return ['migration_phase'=>$j['phase']??null,'migration_next'=>$j['next']??null,'phase'=>$j?'migration_pending':$s['phase'],'current'=>$s['current'],'previous'=>$s['previous'],'candidate'=>$s['candidate'],'current_files_verified'=>$healthy,'current_identity'=>$healthy&&method_exists($this->slots,'displayIdentity')?$this->slots->displayIdentity($s['current'],$s['schema']):null,'candidate_identity'=>method_exists($this->slots,'displayIdentity')?$this->slots->displayIdentity($s['candidate'],$s['schema']):null,'previous_identity'=>method_exists($this->slots,'displayIdentity')?$this->slots->displayIdentity($s['previous'],$s['schema']):null,'recovery_recorded'=>$s['recovery']!==null||$j!==null];
  }
  public function execute(string $action,?string $archive=null):array{
   $lock=Slots::runtimeLock($this->root,true);

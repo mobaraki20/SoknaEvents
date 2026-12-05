@@ -26,7 +26,10 @@ with zipfile.ZipFile(package) as z:
  entries={n:z.read(n) for n in z.namelist()};assert z.testzip() is None
  check('outer ZIP matches full inventory and no plaintext token, key, or inner ZIP',set(entries)=={x['path'] for x in meta['outer_files']} and all(digest(entries[x['path']])==x['sha256'] for x in meta['outer_files']) and all(token.encode() not in x and recovery.encode() not in x and sk not in x for x in entries.values()) and not entries['setup-package/payload.bin'].startswith(b'PK\x03\x04'))
 assert meta['minimum_php_id']==80300
-assert json.loads(entries['setup-package/manifest.json'])['transport_source_commit']==meta['transport_source_commit']
+signed_manifest=json.loads(entries['setup-package/manifest.json'])
+assert signed_manifest['transport_source_commit']==meta['transport_source_commit']
+versioned=meta.get('product_version') is not None
+if versioned:check('signed product, build and installer identity match delivery inventory',all(signed_manifest[k]==meta[k] for k in ('product_version','build_id','installer_version')) and meta['build_id']==meta['source_commit'] and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',meta['product_version']))
 assert set(entries)=={'index.php','index.html','setup.php','setup-engine.php','INSTALL-FA.txt','guide.php','setup-assets/tokens.css','setup-assets/brand-icon.png','setup-assets/setup.css','setup-assets/setup.js','setup-package/.htaccess','setup-package/payload.bin','setup-package/manifest.json','setup-package/manifest.sig','setup-check/.htaccess','setup-check/api.php','setup-check/asset.php','setup-check/index.php','setup-check/bootstrap.php'}
 legacy=Path(os.environ['SOKNA_QA_LEGACY_WRAPPER']).read_bytes();assert digest(legacy)==meta['inner_wrapper_sha256']
 u=pwd.getpwnam('www-data');uid,gid=u.pw_uid,u.pw_gid
@@ -159,7 +162,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   modes=[('root.qa.invalid','',independent,'sz_root'),('events.qa.invalid','',sub,'sz_sub'),('main.qa.invalid','/nested/level2',nested,'sz_nested')]
   for host,prefix,web,db in modes:
    st,b,_=request(host,prefix+'/setup.php');check(db+' ZIP preflight has six steps, no writes',st==200 and b'data-ready="1"' in b and len(re.findall(rb'data-step="[0-5]"',b))==6 and not root(web).exists() and tablecount(db)==0)
+   if versioned:check(db+' wizard displays signed product and installer version',meta['product_version'].encode() in b and meta['installer_version'].encode() in b)
    gs,gb,gh=request(host,prefix+'/guide.php');check(db+' UTF-8 guide through real HTTP before install',gs==200 and 'charset=utf-8' in gh.get('Content-Type','').lower() and 'راه‌اندازی و نگهداری سامانه'.encode() in gb and b'lang="fa" dir="rtl"' in gb and b'guide.php?download=1' in gb)
+   if versioned:check(db+' guide identifies exact package version',meta['product_version'].encode() in gb and meta['installer_version'].encode() in gb)
    gs,gb,gh=request(host,prefix+'/guide.php?download=1');check(db+' standalone UTF-8 HTML download',gs==200 and gh.get('Content-Disposition','').startswith('attachment;') and 'charset=utf-8' in gh.get('Content-Type','').lower() and b'<style>' in gb and b'guide.php?download=1' not in gb)
    check(db+' guide is read only',request(host,prefix+'/guide.php',{'x':'1'})[0]==405)
    rt,rb,rh=request(host,prefix+'/');check(db+' destination root opens wizard without filename',rt==303 and rh.get('Location')=='setup.php' or rt==200 and b'url=setup.php' in rb)
@@ -221,6 +226,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    check(db+' 31 tables and exact accepted product payload bytes',tablecount(db)==31 and all(digest(((web/x['path'][4:]) if x['path'].startswith('web/') else (pr/x['path'][8:])).read_bytes())==x['sha256'] for x in meta['inner_product_files'] if not x['sha256'].startswith('withheld') and x['path']!='web/.htaccess'))
    check(db+' private permissions, token consumption, payload cleanup',all(p.stat().st_mode&0o077==0 for p in [pr,*pr.rglob('*')]) and not (pr/'install-token.json').exists() and not (web/'setup-package/payload.bin').exists() and not (web/'SOKNA-EVENTS-CLEAN-INSTALL.zip').exists())
    check(db+' actual web API, provider gate and product pages',request(host,prefix+'/events.html')[0]==200 and request(host,prefix+'/api/session')[0]==200 and request(host,prefix+'/api/customer/session')[0]==404 and json.loads(request(host,prefix+'/api/public/brand')[1])['display_name']=='رویدادهای آزمایشی سکنا')
+   if versioned:
+    st,raw,_=request(host,prefix+'/api/release');info=json.loads(raw);check(db+' active version matches signed package and build',st==200 and info['product_version']==meta['product_version'] and info['build_id']==meta['build_id'] and info['release']=='baseline')
+    st,raw,_=request(host,prefix+'/events.html');check(db+' actual product HTML contains active version',st==200 and f'<meta name="sokna-product-version" content="{meta["product_version"]}">'.encode() in raw)
    hp=json.loads((pr/'.setup-host-plan.json').read_text());check(db+' byte-preserved host config and private original backup with managed routing', (web/'.htaccess').read_bytes().startswith(hosts[web]) and (web/'.htaccess').read_bytes().count(b'# BEGIN SOKNA EVENTS MANAGED ROUTING')==1 and __import__('base64').b64decode(hp['original'])==hosts[web] and (web/'.user.ini').read_bytes()==ini and request(host,prefix+'/.well-known/acme-challenge/sokna-qa-challenge')[1]==b'ACME challenge preserved')
    st,b,h=request(host,prefix+'/');check(db+' product root switched to exact signed index and routes to management',st==303 and h.get('Location')=='events.html')
    check(db+' only current archives cleaned, historical archive preserved and not public',not (web/renamed).exists() and not (web/repacked).exists() and (web/historical).read_bytes()==oldbytes and request(host,prefix+'/'+urllib.parse.quote(historical))[0] in (403,404))
@@ -234,11 +242,26 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   st,b=action('main.qa.invalid','/restore-target','sz_restore','prepare');check('restore prepared root before redirect',st==200 and b['ok']);st,b,h=request('main.qa.invalid','/restore-target/api/setup-preflight',{'mode':'restore','token':token,'routing_proof':routing_proof('main.qa.invalid','/restore-target'),'root_proof':routing_proof('main.qa.invalid','/restore-target',prepared=True)});check('independent restore option delegates to accepted restore engine',st==303 and h.get('Location')=='/restore-target/restore.php' and not (root(restore)/'config.json').exists() and request('main.qa.invalid','/restore-target/restore.php')[0]==200)
   # Stage an owner-signed code-only fixture using the accepted unchanged updater, pin recovery, restore the actual encrypted export.
   source=Path(__file__).resolve().parents[2];private=root(sub);keypath=w/'offline-fixture.key';keypath.write_bytes(sk);keypath.chmod(0o600);upd=w/'fixture-update.zip'
-  subprocess.run([*php,str(source/'shared-host/update/build-code.php'),str(private/'core'),'baseline','zip-install-fixture','1',str(keypath),str(upd)],env=env|{'SOKNA_COMPONENT_ROOT':str(private)},capture_output=True,check=True);keypath.unlink()
+  candidate_core=private/'core';candidate_version=None
+  if versioned:
+   candidate_core=w/'version-candidate-core';shutil.copytree(private/'core',candidate_core);p=candidate_core/'Installer.php';candidate_version='.'.join(meta['product_version'].split('.')[:2]+[str(int(meta['product_version'].split('.')[-1])+1)]);p.write_text(p.read_text().replace("PRODUCT_VERSION='"+meta['product_version']+"';","PRODUCT_VERSION='"+candidate_version+"';"))
+  subprocess.run([*php,str(source/'shared-host/update/build-code.php'),str(candidate_core),'baseline','zip-install-fixture','1',str(keypath),str(upd)],env=env|{'SOKNA_COMPONENT_ROOT':str(private)},capture_output=True,check=True)
+  if versioned:
+   with zipfile.ZipFile(upd) as u:um=json.loads(u.read('manifest.json'));check('update signed manifest names candidate product and build',um['product_version']==candidate_version and um['build_id']==meta['build_id'])
+  keypath.unlink()
   def update(a,archive=None):return request('events.qa.invalid','/update.php',{'action':a,'recovery_key':recovery},files={'archive':('fixture-update.zip',archive)} if archive is not None else None)
-  check('same trust accepts signed code update after extracted ZIP install',update('stage',upd.read_bytes())[0]==200 and update('prepare')[0]==200 and request('events.qa.invalid','/api/session')[0]==503)
-  check('signed publish and rollback retain installed API',update('probe')[0]==200 and request('events.qa.invalid','/api/session')[0]==200 and update('rollback')[0]==200)
+  st,raw,_=update('stage',upd.read_bytes());check('same trust accepts signed code update after extracted ZIP install',st==200)
+  if versioned:check('update page distinguishes active and staged product versions',meta['product_version'].encode() in raw and candidate_version.encode() in raw)
+  check('prepare pins recovery and blocks runtime',update('prepare')[0]==200 and request('events.qa.invalid','/api/session')[0]==503)
+  st,raw,_=update('probe');check('signed publish retains installed API',st==200 and request('events.qa.invalid','/api/session')[0]==200)
+  if versioned:check('published runtime reports candidate version',json.loads(request('events.qa.invalid','/api/release')[1])['product_version']==candidate_version)
+  check('signed rollback retains installed API',update('rollback')[0]==200)
+  if versioned:check('rollback restores exact former product version',json.loads(request('events.qa.invalid','/api/release')[1])['product_version']==meta['product_version'])
   bp='Synthetic recovery password 1405!';st,archive,h=request('events.qa.invalid','/emergency.php',{'recovery_key':recovery,'backup_password':bp,'mode':'pinned'});check('independent encrypted emergency export from exact ZIP install',st==200 and archive.startswith(b'SOKNA-SKB1\n'))
+  if versioned:
+   pin=w/'version-pinned.skb';plain=w/'version-pinned.zip';pin.write_bytes(archive);subprocess.run(php+['-r',r'require $argv[1];maintenance_secure_backup_decrypt_file($argv[2],$argv[3],$argv[4]);',str(private/'core/SecureEnvelope.php'),str(pin),str(plain),bp],env=env,capture_output=True,check=True)
+   with zipfile.ZipFile(plain) as z:check('encrypted recovery manifest carries original product version and build',json.loads(z.read('manifest.json'))['product_identity']=={'product_version':meta['product_version'],'build_id':meta['build_id']})
+   plain.unlink();pin.unlink()
   params={'token':token,'backup_password':bp,'db_host':'127.0.0.1','db_port':str(dbport),'db_name':'sz_restore','db_user':'sz_qa','db_password':'disposable-ci-only'}
   st,b,h=request('main.qa.invalid','/restore-target/restore.php',params,files={'archive':('fixture.skb',archive)});check('actual restore in independently prepared ZIP destination',st==200 and b'id="restored"' in b and tablecount('sz_restore')==31 and json.loads(request('main.qa.invalid','/restore-target/api/public/brand')[1])['display_name']=='رویدادهای آزمایشی سکنا')
   gs,gb,gh=request('main.qa.invalid','/restore-target/guide.php');check('guide survives restore with explicit UTF-8',gs==200 and 'charset=utf-8' in gh.get('Content-Type','').lower() and (restore/'guide.php').read_bytes()==entries['guide.php'])

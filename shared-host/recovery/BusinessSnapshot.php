@@ -57,7 +57,7 @@ final class BusinessSnapshot {
   $files[$name]=['bytes'=>$size,'sha256'=>hash_file('sha256',$path)];
   if(!$z->addFile($path,$name)||!$z->setCompressionName($name,ZipArchive::CM_STORE))self::fail('archive write');
  }
- public static function capture(PDO $p,string $media,array $keys,string $schema,string $release,string $work,string $password):array{
+ public static function capture(PDO $p,string $media,array $keys,string $schema,string $release,string $work,string $password,?array $productIdentity=null):array{
   self::root($work);self::root($media);[$format,$catalog]=self::catalog($schema);self::inventory($p,$catalog);new TicketKeyring($keys,'initial');
   if(count(scandir($work))!==2)self::fail('workspace not empty');
   $zip=$work.'/payload.zip';$sealed=$work.'/backup.skb';$z=new ZipArchive();$mask=umask(0077);try{$opened=$z->open($zip,ZipArchive::CREATE|ZipArchive::EXCL);}finally{umask($mask);}
@@ -91,6 +91,7 @@ final class BusinessSnapshot {
    $keyPath=$work.'/keys.json';$f=self::openNew($keyPath);$temps[]=$keyPath;try{maintenance_secure_backup_write_all($f,self::json($keys));self::sync($f);}finally{fclose($f);}
    self::add($z,$files,'identity/ticket-keys.json',$keyPath,$total);
    $manifest=['format'=>$format,'release'=>$release,'schema'=>hash('sha256',$schema),'created_at'=>gmdate('c'),'snapshot_started_at'=>$snapshotStarted,'tables'=>$tables,'files'=>$files];
+   if($productIdentity!==null){self::validateProductIdentity($productIdentity);$manifest['product_identity']=$productIdentity;}
    if(!$z->addFromString('manifest.json',self::json($manifest))||!$z->setCompressionName('manifest.json',ZipArchive::CM_STORE)||!$z->close())self::fail('archive write');$closed=true;
    chmod($zip,0600);
    maintenance_secure_backup_encrypt_file($zip,$sealed,$password);
@@ -100,6 +101,9 @@ final class BusinessSnapshot {
    return ['path'=>$sealed,'sha256'=>hash_file('sha256',$sealed),'bytes'=>filesize($sealed),'files'=>count($files)];
   }catch(Throwable $e){if($p->inTransaction())$p->rollBack();if(!$closed)@$z->close();if(is_file($sealed))unlink($sealed);throw $e;}
   finally{foreach([...$temps,$zip] as $path)if(is_file($path))unlink($path);}
+ }
+ private static function validateProductIdentity(array $v):void{
+  if(count($v)!==2||!is_string($v['product_version']??null)||!preg_match('/^[0-9]+\.[0-9]+\.[0-9]+$/D',$v['product_version'])||!is_string($v['build_id']??null)||!preg_match('/^(?:[a-f0-9]{40}|unbound)$/D',$v['build_id']))self::fail('backup product identity');
  }
  private static function archive(string $path):ZipArchive{
   if(!is_file($path)||is_link($path)||filesize($path)>self::LIMIT+16777216)self::fail('archive invalid');
@@ -127,6 +131,7 @@ final class BusinessSnapshot {
   try{
    $m=$z->getFromName('manifest.json',4194305);if(!is_string($m)||strlen($m)>4194304)self::fail('manifest invalid');$d=self::decode($m);
    if(($d['format']??null)!==$format||($d['release']??null)!==$release||($d['schema']??null)!==hash('sha256',$schema)||!is_array($d['files']??null)||!is_array($d['tables']??null)||array_keys($d['tables'])!==$catalog)self::fail('incompatible backup');
+   if(array_key_exists('product_identity',$d)){if(!is_array($d['product_identity']))self::fail('backup product identity');self::validateProductIdentity($d['product_identity']);}
    if(array_key_exists('snapshot_started_at',$d)){
     foreach(['snapshot_started_at','created_at'] as $k)if(!is_string($d[$k]??null)||!preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/D',$d[$k])||strtotime($d[$k])===false)self::fail('snapshot time invalid');
     if(strcmp($d['snapshot_started_at'],$d['created_at'])>0)self::fail('snapshot time invalid');

@@ -7,6 +7,7 @@ import base64, hashlib, json, os, re, subprocess, sys, zipfile
 from pathlib import Path
 wrapper,keys,source,out,inventory=map(Path,sys.argv[1:]);ins=source/'shared-host/installer';assets=source/'shared-host/product-ui';zdir=ins/'zip'
 sha=lambda b:hashlib.sha256(b).hexdigest();b64=lambda b:base64.b64encode(b).decode()
+INSTALLER_VERSION='2.1.0' # user-facing transport version, independent of product
 raw=wrapper.read_text();template=(ins/'universal.php').read_text();values={k:re.search(r"const SU_"+k+r"='([^']+)';",raw)[1] for k in ('PUBLIC_KEY','ARCHIVE_SHA','TOKEN_HASH','NONCE','SIGNATURE','CIPHERTEXT')}
 reconstructed=template
 for k,v in values.items():
@@ -39,6 +40,13 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
   key=f'SOKNA_INSTALL_MODULE_{i:02d}'
   probe_ht+=(f'<IfModule {name}>\n SetEnv {key} 2\n</IfModule>\n<IfModule !{name}>\n SetEnv {key} 1\n</IfModule>\n').encode()
  probe_ht+=b'</IfModule>\n'
+ identity=z.read('private/core/Installer.php').decode();versions=re.findall(r"^ public const PRODUCT_VERSION='([0-9]+\.[0-9]+\.[0-9]+)';$",identity,re.M);builds=re.findall(r"^ public const BUILD_ID='([a-f0-9]{40}|unbound)';",identity,re.M)
+ product_version=m.get('product_version');build_id=m.get('build_id')
+ if product_version is None:
+  assert not versions and not builds and build_id is None,'unversioned payload must remain historical'
+ else:
+  assert versions==[product_version] and builds==[build_id] and build_id==m['source_commit'],'product identity mismatch'
+ product_label=product_version or 'نسخه تاریخی (بدون شماره محصول)'
  schema=z.read('private/core/schema.sql');assert len(re.findall(rb'^CREATE TABLE ',schema,re.M))==31
  del schema
 # Preserve exact accepted functions, modifying only entry location, encrypted payload read and ZIP-owned destination allowlist.
@@ -67,13 +75,13 @@ a='su_dir($root);if(!defined(';assert head.count(a)==1;head=head.replace(a,'su_d
 guide_style='\n'.join([(assets/'tokens.css').read_text(),(zdir/'setup.css').read_text(),(zdir/'guide.css').read_text()])
 assert '</style' not in guide_style.lower() and '<?' not in guide_style
 guide=(zdir/'guide.php').read_text()
-for placeholder,value in {'@GUIDE_STYLE_HASH@':b64(hashlib.sha256(guide_style.encode()).digest()),'@GUIDE_STYLE@':guide_style,'@GUIDE_ICON@':b64((assets/'brand-icon.png').read_bytes())}.items():
+for placeholder,value in {'@GUIDE_STYLE_HASH@':b64(hashlib.sha256(guide_style.encode()).digest()),'@GUIDE_STYLE@':guide_style,'@GUIDE_ICON@':b64((assets/'brand-icon.png').read_bytes()),'@PRODUCT_VERSION@':product_label,'@INSTALLER_VERSION@':INSTALLER_VERSION}.items():
  assert guide.count(placeholder)==1
  guide=guide.replace(placeholder,value)
-files={'guide.php':guide.encode(),'index.php':(zdir/'index.php').read_bytes(),'index.html':(zdir/'index.html').read_bytes(),'setup.php':(zdir/'setup.php').read_text().replace('@ZIP_TRUST@',values['PUBLIC_KEY']).encode(),'setup-engine.php':(head+(zdir/'host-policy.php').read_text()+(zdir/'engine-tail.php').read_text()).encode(),'INSTALL-FA.txt':(zdir/'INSTALL-FA.txt').read_bytes(),'setup-assets/tokens.css':(assets/'tokens.css').read_bytes(),'setup-assets/brand-icon.png':(assets/'brand-icon.png').read_bytes(),'setup-assets/setup.css':(zdir/'setup.css').read_bytes(),'setup-assets/setup.js':(zdir/'setup.js').read_bytes(),'setup-package/.htaccess':b'Options -Indexes\nRequire all denied\n','setup-package/payload.bin':payload,'setup-check/.htaccess':probe_ht,'setup-check/api.php':(zdir/'probe-api.php').read_bytes(),'setup-check/asset.php':(zdir/'probe-asset.php').read_bytes(),'setup-check/index.php':(zdir/'probe-index.php').read_bytes(),'setup-check/bootstrap.php':(zdir/'probe-protected.php').read_bytes()}
+files={'guide.php':guide.encode(),'index.php':(zdir/'index.php').read_bytes(),'index.html':(zdir/'index.html').read_bytes(),'setup.php':(zdir/'setup.php').read_text().replace('@ZIP_TRUST@',values['PUBLIC_KEY']).encode(),'setup-engine.php':(head+(zdir/'host-policy.php').read_text()+(zdir/'engine-tail.php').read_text()).encode(),'INSTALL-FA.txt':(zdir/'INSTALL-FA.txt').read_text().replace('@PRODUCT_VERSION@',product_label).replace('@INSTALLER_VERSION@',INSTALLER_VERSION).encode(),'setup-assets/tokens.css':(assets/'tokens.css').read_bytes(),'setup-assets/brand-icon.png':(assets/'brand-icon.png').read_bytes(),'setup-assets/setup.css':(zdir/'setup.css').read_bytes(),'setup-assets/setup.js':(zdir/'setup.js').read_bytes(),'setup-package/.htaccess':b'Options -Indexes\nRequire all denied\n','setup-package/payload.bin':payload,'setup-check/.htaccess':probe_ht,'setup-check/api.php':(zdir/'probe-api.php').read_bytes(),'setup-check/asset.php':(zdir/'probe-asset.php').read_bytes(),'setup-check/index.php':(zdir/'probe-index.php').read_bytes(),'setup-check/bootstrap.php':(zdir/'probe-protected.php').read_bytes()}
 transport_commit=os.environ.get('SOKNA_TRANSPORT_SOURCE_COMMIT',m['source_commit']);assert re.fullmatch(r'[0-9a-f]{40}',transport_commit)
 if os.environ.get('GITHUB_ACTIONS')=='true':assert transport_commit==os.environ.get('GITHUB_SHA')
-manifest={'transport_source_commit':transport_commit,'format':'sokna-setup-zip-v2','minimum_php_id':80300,'product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':sha(raw.encode()),'web_files':{n[4:]:v for n,v in m['files'].items() if n.startswith('web/')},'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
+manifest={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'format':'sokna-setup-zip-v2','minimum_php_id':80300,'product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':sha(raw.encode()),'web_files':{n[4:]:v for n,v in m['files'].items() if n.startswith('web/')},'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
 mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached("sokna-setup-zip-v2\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
 sig=subprocess.run(['php','-r',sign],input=json.dumps({'sk':b64(secret),'manifest':b64(mraw)}).encode(),capture_output=True,check=True).stdout;del secret,inner
 files.update({'setup-package/manifest.json':mraw,'setup-package/manifest.sig':sig})
@@ -83,5 +91,5 @@ with zipfile.ZipFile(out,'x',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
   i=zipfile.ZipInfo(n,date_time=(2026,12,5,0,0,0));i.external_attr=0o100644<<16;i.compress_type=zipfile.ZIP_DEFLATED;z.writestr(i,b,compresslevel=9)
 out.chmod(0o600)
 with zipfile.ZipFile(out) as z:assert z.testzip() is None and set(z.namelist())==set(files)
-inv={'transport_source_commit':transport_commit,'minimum_php_id':80300,'package_sha256':sha(out.read_bytes()),'package_bytes':out.stat().st_size,'source_commit':m['source_commit'],'inner_payload_sha256':manifest['inner_archive_sha256'],'inner_wrapper_sha256':manifest['inner_wrapper_sha256'],'schema_tables':31,'control_profile':'versioned-v2','outer_files':[{'path':n,'bytes':len(b),'sha256':sha(b)} for n,b in sorted(files.items())],'inner_product_files':inner_inventory,'inner_directories':m['directories'],'note':'Private paths describe the product after authenticated deployment; no private plaintext is included in outer ZIP.'}
+inv={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'minimum_php_id':80300,'package_sha256':sha(out.read_bytes()),'package_bytes':out.stat().st_size,'source_commit':m['source_commit'],'inner_payload_sha256':manifest['inner_archive_sha256'],'inner_wrapper_sha256':manifest['inner_wrapper_sha256'],'schema_tables':31,'control_profile':'versioned-v2','outer_files':[{'path':n,'bytes':len(b),'sha256':sha(b)} for n,b in sorted(files.items())],'inner_product_files':inner_inventory,'inner_directories':m['directories'],'note':'Private paths describe the product after authenticated deployment; no private plaintext is included in outer ZIP.'}
 inventory.write_text(json.dumps(inv,ensure_ascii=False,indent=2));print(json.dumps({k:inv[k] for k in ('package_sha256','package_bytes','source_commit','inner_payload_sha256','inner_wrapper_sha256','schema_tables')}))

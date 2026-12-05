@@ -42,7 +42,10 @@ for asset in sorted(product.iterdir()):
  shutil.copyfile(asset,web/asset.name)
 for name in ["bootstrap.php","install.php","api.php","index.php","install.css","restore.php"]:shutil.copyfile(ins/name,web/name)
 for name in ["TransactionCore.php","AutomaticOffers.php","EventCatalog.php","Appearance.php","ImageCodec.php","VisualSnapshot.php","TicketKeyring.php","TicketCrypto.php","ReadBoundary.php","PortableWeb.php","schema.sql"]:shutil.copyfile(src/name,core/name)
-shutil.copyfile(ins/"Installer.php",core/"Installer.php")
+installer=(ins/"Installer.php").read_text();version=re.findall(r"^ public const PRODUCT_VERSION='([0-9]+\.[0-9]+\.[0-9]+)';$",installer,re.M)
+if len(version)!=1 or installer.count("public const BUILD_ID='unbound';")!=1:raise RuntimeError("product version contract")
+product_version=version[0];build_id=qa_commit or private_commit or "unbound"
+(core/"Installer.php").write_text(installer.replace("public const BUILD_ID='unbound';",f"public const BUILD_ID='{build_id}';"))
 schema_profile=os.environ.get("SOKNA_FACTORY_SCHEMA","legacy-v1")
 if schema_profile not in ("legacy-v1","payment-v2","delivery-v3","venue-v4","allocation-v5"):raise RuntimeError("schema profile")
 if schema_profile in ("payment-v2","delivery-v3","venue-v4","allocation-v5"):
@@ -120,7 +123,7 @@ if control_profile=="versioned-v2":
 token=fixture_token('install')
 (private/"install-token.json").write_text(json.dumps({"sha256":hashlib.sha256(token.encode()).hexdigest()}))
 (private/"install-token.json").chmod(0o600)
-manifest={"release":"shared-host-first-use-qa1","status":"PRIVATE_FIRST_USE_QA_NOT_PRODUCTION","files":{},"directories":["private/releases"] if trust else []}
+manifest={"product_version":product_version,"build_id":build_id,"release":"shared-host-first-use-qa1","status":"PRIVATE_FIRST_USE_QA_NOT_PRODUCTION","files":{},"directories":["private/releases"] if trust else []}
 if control_profile=="versioned-v2":manifest["directories"].append("private/control-releases");manifest["control_profile"]=control_profile
 if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"disposable-ci-v1","schema_profile":schema_profile})
 if private_commit:manifest.update({"source_commit":private_commit,"factory_profile":"owner-private-test-v1","schema_profile":schema_profile,"status":"PRIVATE_INTEGRATED_TEST_INSTALL_NOT_PRODUCTION"})

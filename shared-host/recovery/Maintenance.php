@@ -39,7 +39,8 @@ final class Maintenance {
    $schemaPath=$store.'/schema-'.$cfg['schema'].'.json';
    if(!file_exists($schemaPath)&&!is_link($schemaPath))self::writePrivate($schemaPath,['schema'=>$schema]);
    if(!is_file($schemaPath)||is_link($schemaPath)||(fileperms($schemaPath)&0077)!==0||filesize($schemaPath)>1048576||json_decode(file_get_contents($schemaPath),true,8,JSON_THROW_ON_ERROR)!==['schema'=>$schema])throw new RuntimeException('schema archive');
-   $result=BusinessSnapshot::capture($p,$root.'/media',$cfg['keys'],$schema,$cfg['release'],$work,$password);
+   $installer=\SoknaEvents\Install\Installer::class;$identity=defined($installer.'::PRODUCT_VERSION')&&defined($installer.'::BUILD_ID')?['product_version'=>constant($installer.'::PRODUCT_VERSION'),'build_id'=>constant($installer.'::BUILD_ID')]:null;
+   $result=BusinessSnapshot::capture($p,$root.'/media',$cfg['keys'],$schema,$cfg['release'],$work,$password,$identity);
    $name=($kind==='recovery'?'sokna-recovery-':'sokna-backup-').bin2hex(random_bytes(16)).'.skb';$dest=$store.'/'.$name;
    if(file_exists($dest)||!rename($result['path'],$dest))throw new RuntimeException('archive publish');
    $receipt=['name'=>$name,'created_at'=>time(),'bytes'=>$result['bytes'],'sha256'=>$result['sha256'],'verified'=>true,'kind'=>$kind,'schema'=>$cfg['schema'],'release'=>$cfg['release'],'vault_id'=>$vaultId,'modified_at'=>filemtime($dest),'offsite_confirmed'=>false];

@@ -18,6 +18,10 @@ try{
  }elseif($_SERVER['REQUEST_METHOD']!=='GET')throw new RuntimeException('request');
 }catch(Throwable $e){$m=$e->getMessage();http_response_code(match($m){'unauthorized'=>403,'rate limited'=>429,'maintenance_busy'=>503,default=>400});$error=in_array($m,['unauthorized','rate limited','maintenance_busy','control unavailable','request','archive required','not staged','pending update','database recovery required','health failed','no previous release'],true)?$m:'operation_rejected';}
 function ue(string $s):string{return htmlspecialchars($s,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');}
+function versionLabel(?array $identity,?string $slot):string{
+ if($slot===null)return '—';
+ return ($identity['product_version']??'بدون شماره تأییدشده').' · '.$slot.(isset($identity['build_id'])?' · '.substr($identity['build_id'],0,12):'');
+}
 function updatePhase(array $r):array{
  if(($r['control_phase']??null)==='staged')return ['کنترل جدید آماده شده','برنامه متوقف است؛ نقطه بازگشت کنترل را بسازید یا آماده‌سازی را لغو کنید.'];
  if(($r['control_phase']??null)==='prepared')return ['کنترل جدید در انتظار آزمون','نقطه بازگشت ثبت شده؛ آزمون و فعال‌سازی کنترل را اجرا کنید.'];
@@ -50,9 +54,9 @@ function updateError(string $code):string{return match($code){
 <?php if($error):?><p id="error" role="alert"><?=ue(updateError($error))?></p><?php endif;if($result!==null):[$phaseTitle,$phaseHelp]=updatePhase($result);?>
 <section id="result" aria-live="polite" data-state="<?=ue(json_encode($result,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE))?>">
 <h2 id="phase-title"><?=ue($phaseTitle)?></h2><p><?=ue($phaseHelp)?></p>
-<dl><dt>نسخهٔ جاری</dt><dd dir="ltr"><?=ue((string)$result['current'])?></dd>
-<dt>نسخهٔ آماده‌شده</dt><dd dir="ltr"><?=ue((string)($result['candidate']??'—'))?></dd>
-<dt>نسخهٔ قبلی سازگار</dt><dd dir="ltr"><?=ue((string)($result['previous']??'—'))?></dd>
+<dl><dt>نسخهٔ جاری</dt><dd dir="ltr"><?=ue(versionLabel($result['current_identity']??null,$result['current']??null))?></dd>
+<dt>نسخهٔ آماده‌شده</dt><dd dir="ltr"><?=ue(versionLabel($result['candidate_identity']??null,$result['candidate']??null))?></dd>
+<dt>نسخهٔ قبلی سازگار</dt><dd dir="ltr"><?=ue(versionLabel($result['previous_identity']??null,$result['previous']??null))?></dd>
 <dt>نقطهٔ بازگشت</dt><dd><?=$result['recovery_recorded']?'ثبت شده؛ برای بازیابی قابل بررسی است':'هنوز ثبت نشده'?></dd><?php if(isset($result['control_phase'])):?><dt>نسل کنترل / شماره انتشار</dt><dd dir="ltr">2 / <?=ue((string)$result['control_sequence'])?></dd><dt>وضعیت کنترل</dt><dd><?=ue($result['control_phase'])?></dd><dt>شناسه کنترل جاری</dt><dd dir="ltr"><?=ue($result['control_active'])?></dd><dt>شناسه نصب برای بسته کنترل</dt><dd dir="ltr"><?=ue($result['control_installation'])?></dd><dt>آخرین شماره پذیرفته‌شده</dt><dd><?=ue((string)$result['control_high_water'])?></dd><dt>هش ساختار دیتابیس مبدأ</dt><dd dir="ltr"><?=ue((string)$result['control_source_schema'])?></dd><?php endif;?>
 </dl>
 </section><?php endif;?>

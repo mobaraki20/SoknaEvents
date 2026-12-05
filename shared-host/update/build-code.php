@@ -9,6 +9,9 @@ if(realpath($source)!==$source||!is_dir($source)||!preg_match('/^[a-z0-9][a-z0-9
 $actual=array_values(array_diff(scandir($source),['.','..']));$expected=Slots::coreCatalog($actual);
 $m=['format'=>Slots::FORMAT,'product'=>'sokna-events','from'=>$from,'release'=>$release,'sequence'=>(int)$sequence,'schema'=>hash_file('sha256',$source.'/schema.sql'),'mode'=>'code-only','files'=>[]];
 $size=0;foreach($expected as $n){$p=$source.'/'.$n;if(!is_file($p)||is_link($p)||realpath($p)!==$p)throw new RuntimeException('source file');$bytes=filesize($p);$size+=$bytes;if($bytes<1||$size>Slots::MAX_BYTES)throw new RuntimeException('size');if(str_ends_with($n,'.php'))token_get_all(file_get_contents($p),TOKEN_PARSE);$m['files'][$n]=['bytes'=>$bytes,'sha256'=>hash_file('sha256',$p)];}
+// Legacy target controls require the historical manifest shape. The signed Installer.php
+// still contains the product identity, but the control must be upgraded before using new metadata.
+$identity=Slots::coreIdentity($source);if($identity['product_version']!==null&&getenv('SOKNA_LEGACY_UPDATE_MANIFEST')!=='1')$m+=$identity;
 $componentRoot=getenv('SOKNA_COMPONENT_ROOT');$componentPaths=[];
 if($componentRoot!==false&&$componentRoot!==''){
  if(realpath($componentRoot)!==$componentRoot)throw new RuntimeException('component root');

@@ -67,7 +67,8 @@ final class Slots {
  }
  private function manifest(string $raw,string $signature):array{
   if(strlen($signature)!==SODIUM_CRYPTO_SIGN_BYTES||!sodium_crypto_sign_verify_detached($signature,$raw,$this->publicKey()))self::fail('signature');
-  $m=self::decode($raw);$fields=($m['mode']??null)==='migration'?['format','product','from','release','sequence','schema','mode','files','source_schema','plan','plan_sig']:['format','product','from','release','sequence','schema','mode','files'];if(array_key_exists('components',$m))$fields[]='components';self::exact($m,$fields);
+  $m=self::decode($raw);$fields=($m['mode']??null)==='migration'?['format','product','from','release','sequence','schema','mode','files','source_schema','plan','plan_sig']:['format','product','from','release','sequence','schema','mode','files'];if(array_key_exists('components',$m))$fields[]='components';if(array_key_exists('product_version',$m)||array_key_exists('build_id',$m)){array_push($fields,'product_version','build_id');}self::exact($m,$fields);
+  if(isset($m['product_version'])||array_key_exists('product_version',$m)){if(!is_string($m['product_version'])||!preg_match('/^[0-9]+\.[0-9]+\.[0-9]+$/D',$m['product_version'])||!is_string($m['build_id'])||!preg_match('/^(?:[a-f0-9]{40}|unbound)$/D',$m['build_id']))self::fail('product identity');}
   if($m['format']!==self::FORMAT||$m['product']!=='sokna-events'||!in_array($m['mode'],['code-only','migration'],true))self::fail('unsupported update');
   self::id($m['from']);self::id($m['release']);self::digest($m['schema']);
   if($m['from']===$m['release']||!is_int($m['sequence'])||$m['sequence']<1||$m['sequence']>2147483647||!is_array($m['files']))self::fail('release contract');
@@ -152,7 +153,23 @@ final class Slots {
   $slot=$this->base.'/'.$id;self::privateDir($slot);
   $m=$this->manifest(self::read($slot.'/manifest.json'),self::read($slot.'/manifest.sig',64));
   if($m['release']!==$id||$m['schema']!==$schema)self::fail('slot contract');
-  $this->verifyFiles($slot.'/core',$m['files']);$this->components($id,$schema);return ['path'=>$slot.'/core','sequence'=>$m['sequence'],'schema'=>$schema];
+  $this->verifyFiles($slot.'/core',$m['files']);if(isset($m['product_version'])&&self::coreIdentity($slot.'/core')!==['product_version'=>$m['product_version'],'build_id'=>$m['build_id']])self::fail('product identity');$this->components($id,$schema);return ['path'=>$slot.'/core','sequence'=>$m['sequence'],'schema'=>$schema];
+ }
+ /** Read display identity without loading or executing a candidate PHP class. */
+ public static function coreIdentity(string $dir):array{
+  $raw=self::read($dir.'/Installer.php',self::MAX_BYTES);
+  $v=preg_match_all("~^ public const PRODUCT_VERSION='([0-9]+\.[0-9]+\.[0-9]+)';$~m",$raw,$versions);
+  $b=preg_match_all("~^ public const BUILD_ID='([a-f0-9]{40}|unbound)';~m",$raw,$builds);
+  if($v===0&&$b===0)return ['product_version'=>null,'build_id'=>null];
+  if($v!==1||$b!==1)self::fail('product identity');
+  return ['product_version'=>$versions[1][0],'build_id'=>$builds[1][0]];
+ }
+ public function displayIdentity(?string $id,string $schema):?array{
+  if($id===null)return null;
+  try{
+   if($id!=='baseline')$schema=$this->candidateManifest($id)['schema'];
+   $slot=$this->verifySlot($id,$schema);return self::coreIdentity($slot['path']);
+  }catch(Throwable){return null;}
  }
  private function migrationGuard():void{
   $p=$this->root.'/migration-journal.json';if(file_exists($p)||is_link($p))self::fail('database recovery required');
@@ -193,6 +210,7 @@ final class Slots {
    }
    if(isset($m['components']))$this->componentSet($work,$m['components']);
    self::put($work.'/manifest.json',$raw);self::put($work.'/manifest.sig',$sig);$this->verifyFiles($work.'/core',$m['files']);
+   if(isset($m['product_version'])&&self::coreIdentity($work.'/core')!==['product_version'=>$m['product_version'],'build_id'=>$m['build_id']])self::fail('product identity');
    if(!rename($work,$dest))self::fail('stage publish');$work=null;
    $s['candidate']=$m['release'];$s['phase']='staged';$s['high_water']=$m['sequence'];$this->writeState($s);return $s;
   }finally{$z->close();if($work!==null&&is_dir($work)){foreach([...self::CORE_FILES,...self::CUSTOMER_FILES,...self::DELIVERY_FILES] as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');foreach(['ui'=>self::UI_FILES,'engine'=>self::ENGINE_FILES] as $kind=>$names){if(is_dir($work.'/'.$kind)){foreach($names as $n)if(is_file($work.'/'.$kind.'/'.$n))unlink($work.'/'.$kind.'/'.$n);rmdir($work.'/'.$kind);}}rmdir($work);}}
@@ -234,7 +252,7 @@ final class Slots {
   $slot=$this->base.'/'.$id;self::privateDir($slot);
   $m=$this->manifest(self::read($slot.'/manifest.json'),self::read($slot.'/manifest.sig',64));
   if($m['release']!==$id)self::fail('slot contract');
-  $this->verifyFiles($slot.'/core',$m['files']);$this->components($id,$m['schema']);return $m;
+  $this->verifyFiles($slot.'/core',$m['files']);if(isset($m['product_version'])&&self::coreIdentity($slot.'/core')!==['product_version'=>$m['product_version'],'build_id'=>$m['build_id']])self::fail('product identity');$this->components($id,$m['schema']);return $m;
  }
  public function publishMigrated(array $j):array{
   $s=$this->state();$ctx=$j['context'];$m=$this->candidateManifest($ctx['candidate']);
