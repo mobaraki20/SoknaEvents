@@ -50,13 +50,20 @@ with tempfile.TemporaryDirectory(prefix='sokna-fixed-upgrade-') as name:
  historic=call('ga',old);check('historical GA ticket and payment created',historic['material']['finance']['sales_irr']=='250000')
  check('actual reference installation creates 28 tables',call('install',ref,'sokna_upgrade_reference',tf)['tables']==28)
  plan=w/'migration.json';prepared=call('plan',ref,target/'core/schema.sql',plan);check('three engine-specific additive fingerprints generated',prepared['tables']==31 and len(json.loads(plan.read_text())['steps'])==3)
- signed=w/'signed.zip';run(factory,target/'core','baseline','qa-allocation-six','1',signer,signed,plan,env=os.environ|{'SOKNA_COMPONENT_ROOT':str(target)})
- with zipfile.ZipFile(signed) as z:
-  manifest=json.loads(z.read('manifest.json'));assert manifest['mode']=='migration' and manifest['plan']==plan.read_text()
+ # The old fixed loader checks the exact historical manifest keys before validating
+ # the migration plan. Test both signed forms; legacy mode is an explicit factory
+ # contract for old targets, not a bypass of signature or migration validation.
+ versioned=w/'versioned.zip';run(factory,target/'core','baseline','qa-allocation-six','1',signer,versioned,plan,env=os.environ|{'SOKNA_COMPONENT_ROOT':str(target),'SOKNA_LEGACY_UPDATE_MANIFEST':'0'})
+ signed=w/'signed.zip';run(factory,target/'core','baseline','qa-allocation-six','1',signer,signed,plan,env=os.environ|{'SOKNA_COMPONENT_ROOT':str(target),'SOKNA_LEGACY_UPDATE_MANIFEST':'1'})
+ with zipfile.ZipFile(signed) as z,zipfile.ZipFile(versioned) as v:
+  manifest=json.loads(z.read('manifest.json'));modern=json.loads(v.read('manifest.json'));assert manifest['mode']=='migration' and manifest['plan']==plan.read_text()
+  check('legacy wire manifest omits only version metadata; all signed file and migration contracts identical',set(modern)-set(manifest)=={'product_version','build_id'} and all(modern[k]==value for k,value in manifest.items()) and all(z.read(n)==v.read(n) for n in z.namelist() if n not in ('manifest.json','manifest.sig')) and set(z.namelist())==set(v.namelist()))
+  check('versioned signed update binds exact target identity',modern['product_version']==tm['product_version'] and modern['build_id']==tm['build_id'])
  # Verify the exact signed archive is rejected at stage by the old real fixed loader,
  # not merely by an isolated DDL mock. Preserve source config, files, release state and data.
  state=(old/'release-state.json').read_bytes();cfg=(old/'config.json').read_bytes()
- denied=call('control',old,recovery,'stage',signed);check('old fixed authenticated Dispatch rejects new valid plan before staging',denied=={'ok':False,'error':'migration contract'})
+ denied_modern=call('control',old,recovery,'stage',versioned);print('OLD_VERSIONED_RESPONSE',json.dumps(denied_modern),flush=True);check('old fixed rejects unsupported versioned manifest before staging',denied_modern=={'ok':False,'error':'document fields'})
+ denied=call('control',old,recovery,'stage',signed);print('OLD_LEGACY_RESPONSE',json.dumps(denied),flush=True);check('old fixed authenticated Dispatch rejects new valid plan before staging',denied=={'ok':False,'error':'migration contract'})
  check('old release state and config unchanged after rejection',(old/'release-state.json').read_bytes()==state and (old/'config.json').read_bytes()==cfg and not list((old/'releases').iterdir()))
  check('old actual database and historic ticket unchanged after rejection',call('read',old,historic['event'],historic['reservation'])=={'tables':28,'material':historic['material']})
  check('old fixed files unchanged',all(sha((old/'control'/n).read_bytes())==h for n,h in old_fixed.items()))
@@ -68,6 +75,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-fixed-upgrade-') as name:
  check('restored GA payment, original ticket and keyring match',call('read',dest,historic['event'],historic['reservation'])=={'tables':28,'material':historic['material']})
  def control(action,archive=None):
   r=call('control',dest,recovery,action,*([archive] if archive else []));assert r['ok'],r;return r['status']
+ modern_stage=call('control',ref,recovery,'stage',versioned);check('new fixed accepts modern signed manifest on separate reference root',modern_stage['ok'] and modern_stage['status']['phase']=='staged')
  check('same signed archive accepted by new fixed staging',control('stage',signed)['phase']=='staged')
  s=control('prepare');check('prepare pins real recovery point at checkpoint zero',s['phase']=='migration_pending' and s['migration_next']==0 and s['recovery_recorded'])
  blocked=call('control',dest,recovery,'probe');check('premature publication denied',not blocked['ok'])

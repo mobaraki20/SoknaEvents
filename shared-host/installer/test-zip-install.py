@@ -259,7 +259,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   if versioned:check('rollback restores exact former product version',json.loads(request('events.qa.invalid','/api/release')[1])['product_version']==meta['product_version'])
   bp='Synthetic recovery password 1405!';st,archive,h=request('events.qa.invalid','/emergency.php',{'recovery_key':recovery,'backup_password':bp,'mode':'pinned'});check('independent encrypted emergency export from exact ZIP install',st==200 and archive.startswith(b'SOKNA-SKB1\n'))
   if versioned:
-   pin=w/'version-pinned.skb';plain=w/'version-pinned.zip';pin.write_bytes(archive);subprocess.run(php+['-r',r'require $argv[1];maintenance_secure_backup_decrypt_file($argv[2],$argv[3],$argv[4]);',str(private/'core/SecureEnvelope.php'),str(pin),str(plain),bp],env=env,capture_output=True,check=True)
+   pin=w/'version-pinned.skb';plain=w/'version-pinned.zip';pin.write_bytes(archive);decoded=subprocess.run(php+['-r',r'require $argv[1];\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($argv[2],$argv[3],$argv[4]);',str(private/'core/SecureEnvelope.php'),str(pin),str(plain),bp],env=env,capture_output=True);assert decoded.returncode==0, 'synthetic backup decrypt failed: '+decoded.stderr.decode(errors='replace')[-1000:]
    with zipfile.ZipFile(plain) as z:check('encrypted recovery manifest carries original product version and build',json.loads(z.read('manifest.json'))['product_identity']=={'product_version':meta['product_version'],'build_id':meta['build_id']})
    plain.unlink();pin.unlink()
   params={'token':token,'backup_password':bp,'db_host':'127.0.0.1','db_port':str(dbport),'db_name':'sz_restore','db_user':'sz_qa','db_password':'disposable-ci-only'}
