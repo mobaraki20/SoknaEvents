@@ -157,7 +157,9 @@ final class Slots {
  }
  /** Read display identity without loading or executing a candidate PHP class. */
  public static function coreIdentity(string $dir):array{
-  $raw=self::read($dir.'/Installer.php',self::MAX_BYTES);
+  return self::sourceIdentity(self::read($dir.'/Installer.php',self::MAX_BYTES));
+ }
+ private static function sourceIdentity(string $raw):array{
   $v=preg_match_all("~^ public const PRODUCT_VERSION='([0-9]+\.[0-9]+\.[0-9]+)';$~m",$raw,$versions);
   $b=preg_match_all("~^ public const BUILD_ID='([a-f0-9]{40}|unbound)';~m",$raw,$builds);
   if($v===0&&$b===0)return ['product_version'=>null,'build_id'=>null];
@@ -179,34 +181,60 @@ final class Slots {
   $s=$this->state();if(!in_array($s['phase'],['ready','staged'],true))self::fail('maintenance pending');
   $v=$this->verifySlot($s['current'],$s['schema']);if($v['sequence']!==$s['sequence'])self::fail('slot sequence');return $v['path'];
  }
+ /** Open and validate the same signed archive contract for preview and staging.
+  * No extraction, state change, or high-water consumption in this function. */
+ private function archiveContract(ZipArchive $z,array $s):array{
+  if($z->numFiles<count(self::CORE_FILES)+2||$z->numFiles>self::MAX_FILES)self::fail('archive file set');
+  $raw=$z->getFromName('manifest.json',65537);$sig=$z->getFromName('manifest.sig',65);
+  if(!is_string($raw)||strlen($raw)>65536||!is_string($sig))self::fail('manifest');
+  $m=$this->manifest($raw,$sig);
+  if($m['from']!==$s['current']||$m['sequence']<=$s['high_water']||($m['mode']==='migration'?$m['source_schema']:$m['schema'])!==$s['schema']||$m['release']==='baseline')self::fail('incompatible source or schema');
+  if(isset($m['components'])&&!is_file($this->root.'/baseline-components.json'))self::fail('component loader required');
+  if(!isset($m['components'])&&$s['current']!=='baseline'&&isset($this->candidateManifest($s['current'])['components']))self::fail('complete component bundle required');
+  $dest=$this->base.'/'.$m['release'];if(file_exists($dest)||is_link($dest))self::fail('release exists');
+  $expected=['manifest.json'=>strlen($raw),'manifest.sig'=>strlen($sig)];foreach($m['files'] as $n=>$r)$expected['core/'.$n]=$r['bytes'];
+  foreach($m['components']??[] as $kind=>$catalog)foreach($catalog as $n=>$r)$expected[$kind.'/'.$n]=$r['bytes'];
+  if($z->numFiles!==count($expected))self::fail('archive file set');
+  $seen=[];for($j=0;$j<$z->numFiles;$j++){$v=$z->statIndex($j);$n=$v['name'];if(isset($seen[$n])||!isset($expected[$n])||$v['size']!==$expected[$n]||$v['comp_method']!==ZipArchive::CM_STORE||$v['comp_size']!==$v['size'])self::fail('archive entry');$seen[$n]=true;
+   if($z->getExternalAttributesIndex($j,$os,$attr)&&$os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000)self::fail('archive entry type');
+  }
+  if(disk_free_space($this->base)<array_sum($expected)+1048576)self::fail('disk space');
+  return [$m,$raw,$sig,$dest];
+ }
+ private static function archiveMember(ZipArchive $z,string $path,array $r):string{
+  $data=$z->getFromName($path,$r['bytes']+1);
+  if(!is_string($data)||strlen($data)!==$r['bytes']||hash('sha256',$data)!==$r['sha256'])self::fail(str_starts_with($path,'core/')?'file integrity':'component integrity');
+  if(str_ends_with($path,'.php'))token_get_all($data,TOKEN_PARSE);
+  return $data;
+ }
+ private function archiveOpen(string $zip):ZipArchive{
+  if(!is_file($zip)||is_link($zip)||filesize($zip)>self::MAX_BYTES+1048576)self::fail('archive size');
+  $z=new ZipArchive();if($z->open($zip,ZipArchive::RDONLY)!==true)self::fail('archive');return $z;
+ }
+ /** Caller holds the runtime lock. Inspection is deliberately read-only; stage rechecks everything. */
+ public function inspect(string $zip):array{
+  $this->migrationGuard();$s=$this->state();if($s['phase']!=='ready')self::fail('pending update');
+  $this->activeCore();$z=$this->archiveOpen($zip);
+  try{
+   [$m,$raw]=$this->archiveContract($z,$s);$identity=null;$routine=false;
+   foreach($m['files'] as $n=>$r){$data=self::archiveMember($z,'core/'.$n,$r);if($n==='Installer.php')$identity=self::sourceIdentity($data);}
+   foreach($m['components']??[] as $kind=>$catalog)foreach($catalog as $n=>$r){$data=self::archiveMember($z,$kind.'/'.$n,$r);if($kind==='engine'&&$n==='Control.php')$routine=preg_match('/^ public const ROUTINE_ABI=1;$/m',$data)===1;}
+   if(isset($m['product_version'])&&$identity!==['product_version'=>$m['product_version'],'build_id'=>$m['build_id']])self::fail('product identity');
+   $digest=hash_file('sha256',$zip);if(!is_string($digest))self::fail('archive');
+   return ['from'=>$m['from'],'release'=>$m['release'],'sequence'=>$m['sequence'],'mode'=>$m['mode'],'schema'=>$m['schema'],'identity'=>$identity,'archive_sha256'=>$digest,'components'=>isset($m['components']),'routine_abi'=>$routine,'manifest_sha256'=>hash('sha256',$raw)];
+  }finally{$z->close();}
+ }
  /** Caller holds the same exclusive runtime.lock used by every writer. */
  public function stage(string $zip):array{
-  $this->migrationGuard();
-  $s=$this->state();if($s['phase']!=='ready')self::fail('pending update');
-  if(!is_file($zip)||is_link($zip)||filesize($zip)>self::MAX_BYTES+1048576)self::fail('archive size');
-  $z=new ZipArchive();if($z->open($zip,ZipArchive::RDONLY)!==true)self::fail('archive');
-  $work=null;
+  $this->migrationGuard();$s=$this->state();if($s['phase']!=='ready')self::fail('pending update');
+  $z=$this->archiveOpen($zip);$work=null;
   try{
-   if($z->numFiles<count(self::CORE_FILES)+2||$z->numFiles>self::MAX_FILES)self::fail('archive file set');
-   $raw=$z->getFromName('manifest.json',65537);$sig=$z->getFromName('manifest.sig',65);
-   if(!is_string($raw)||strlen($raw)>65536||!is_string($sig))self::fail('manifest');
-   $m=$this->manifest($raw,$sig);
-   if($m['from']!==$s['current']||$m['sequence']<=$s['high_water']||($m['mode']==='migration'?$m['source_schema']:$m['schema'])!==$s['schema']||$m['release']==='baseline')self::fail('incompatible source or schema');
-   if(isset($m['components'])&&!is_file($this->root.'/baseline-components.json'))self::fail('component loader required');
-   if(!isset($m['components'])&&$s['current']!=='baseline'&&isset($this->candidateManifest($s['current'])['components']))self::fail('complete component bundle required');
-   $dest=$this->base.'/'.$m['release'];if(file_exists($dest)||is_link($dest))self::fail('release exists');
-   $expected=['manifest.json'=>strlen($raw),'manifest.sig'=>strlen($sig)];foreach($m['files'] as $n=>$r)$expected['core/'.$n]=$r['bytes'];
-   foreach($m['components']??[] as $kind=>$catalog)foreach($catalog as $n=>$r)$expected[$kind.'/'.$n]=$r['bytes'];
-   if($z->numFiles!==count($expected))self::fail('archive file set');
-   $seen=[];for($j=0;$j<$z->numFiles;$j++){$v=$z->statIndex($j);$n=$v['name'];if(isset($seen[$n])||!isset($expected[$n])||$v['size']!==$expected[$n]||$v['comp_method']!==ZipArchive::CM_STORE||$v['comp_size']!==$v['size'])self::fail('archive entry');$seen[$n]=true;
-    if($z->getExternalAttributesIndex($j,$os,$attr)&&$os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000)self::fail('archive entry type');
-   }
-   if(disk_free_space($this->base)<array_sum($expected)+1048576)self::fail('disk space');
+   [$m,$raw,$sig,$dest]=$this->archiveContract($z,$s);
    $work=$this->base.'/.stage-'.bin2hex(random_bytes(16));if(!mkdir($work,0700)||!mkdir($work.'/core',0700))self::fail('stage directory');
-   foreach($m['files'] as $n=>$r){$data=$z->getFromName('core/'.$n,$r['bytes']+1);if(!is_string($data)||strlen($data)!==$r['bytes']||hash('sha256',$data)!==$r['sha256'])self::fail('file integrity');if(str_ends_with($n,'.php'))token_get_all($data,TOKEN_PARSE);self::put($work.'/core/'.$n,$data);}
+   foreach($m['files'] as $n=>$r){$data=self::archiveMember($z,'core/'.$n,$r);self::put($work.'/core/'.$n,$data);}
    foreach($m['components']??[] as $kind=>$catalog){
     if(!mkdir($work.'/'.$kind,0700))self::fail('stage directory');
-    foreach($catalog as $n=>$r){$data=$z->getFromName($kind.'/'.$n,$r['bytes']+1);if(!is_string($data)||strlen($data)!==$r['bytes']||hash('sha256',$data)!==$r['sha256'])self::fail('component integrity');if(str_ends_with($n,'.php'))token_get_all($data,TOKEN_PARSE);self::put($work.'/'.$kind.'/'.$n,$data);}
+    foreach($catalog as $n=>$r){$data=self::archiveMember($z,$kind.'/'.$n,$r);self::put($work.'/'.$kind.'/'.$n,$data);}
    }
    if(isset($m['components']))$this->componentSet($work,$m['components']);
    self::put($work.'/manifest.json',$raw);self::put($work.'/manifest.sig',$sig);$this->verifyFiles($work.'/core',$m['files']);

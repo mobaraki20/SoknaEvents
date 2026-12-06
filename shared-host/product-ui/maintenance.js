@@ -9,6 +9,10 @@ function healthUnavailable(){
 }
 
 async function post(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)});}
+async function routineReady(){
+ const n=document.querySelector('#routine-note'),a=document.querySelector('#routine-link');a.hidden=true;n.textContent='در حال بررسی آمادگی مسیر عادی…';
+ try{const r=await post('api/maintenance/routine-bootstrap',{});if(!r.ok)throw Error();const v=await r.json();if(v.available===true){a.hidden=false;n.textContent='بسته معتبر را انتخاب کنید؛ مراحل فنی به صورت خودکار انجام می‌شوند.';}else n.textContent=v.reason==='control_required'?'این نصب به آماده‌سازی یک‌باره کنترل امضاشده نیاز دارد.':'مسیر عادی آماده نیست. دسترسی فایل و وضعیت نگهداری را بررسی کنید.';}catch{n.textContent='مسیر عادی هنوز تأیید نشده است.';}
+}
 async function refresh(){
  const info=document.querySelector('#product-info');
  try{const rr=await fetch('api/release',{cache:'no-store'});if(!rr.ok)throw Error();const v=await rr.json();info.textContent=v.product_version??'نسخه تاریخی، بدون شماره محصول';document.querySelector('#build-info').textContent=v.release+(v.build_id?' · '+v.build_id:'');document.querySelector('#build-details').hidden=false;}catch{info.textContent='اطلاعات نسخه قابل دریافت نیست.';document.querySelector('#build-details').hidden=true;}
@@ -20,9 +24,9 @@ async function refresh(){
  document.querySelector('#offsite-info').textContent=h.offsite_confirmation?'آخرین تأیید مدیر: '+date(h.offsite_confirmation.confirmed_at)+'؛ زمان داده‌ها: '+date(h.offsite_confirmation.created_at):'هنوز تأیید نگهداری خارج از هاست ثبت نشده است.';
  off.hidden=!portable;off.elements.confirmed.checked=false;
 }
-(async()=>{try{const r=await fetch('api/session',{cache:'no-store'});const s=await r.json();if(r.ok)window.SoknaShell?.session(s);if(!r.ok||!s.authenticated||!s.maintenance)throw Error();csrf=s.csrf;form.elements.csrf.value=csrf;form.hidden=false;refreshButton.disabled=false;status.textContent='نشست مدیر تأیید شد.';if(s.provider_settings===true){document.querySelector('#provider-panel').hidden=false;try{await providerRefresh();}catch{document.querySelector('#provider-result').textContent='تنظیمات قابل دریافت نیست.';}}try{await refresh();}catch{healthUnavailable();healthResult.textContent='دریافت وضعیت ناموفق بود. دوباره بررسی کنید.';}}catch{status.textContent='ورود مدیر اصلی سامانه یا بررسی دوبارهٔ وضعیت لازم است.';}})();
+(async()=>{try{const r=await fetch('api/session',{cache:'no-store'});const s=await r.json();if(r.ok)window.SoknaShell?.session(s);if(!r.ok||!s.authenticated||!s.maintenance)throw Error();csrf=s.csrf;form.elements.csrf.value=csrf;form.hidden=false;refreshButton.disabled=false;status.textContent='نشست مدیر تأیید شد.';await routineReady();if(s.provider_settings===true){document.querySelector('#provider-panel').hidden=false;try{await providerRefresh();}catch{document.querySelector('#provider-result').textContent='تنظیمات قابل دریافت نیست.';}}try{await refresh();}catch{healthUnavailable();healthResult.textContent='دریافت وضعیت ناموفق بود. دوباره بررسی کنید.';}}catch{status.textContent='ورود مدیر اصلی سامانه یا بررسی دوبارهٔ وضعیت لازم است.';}})();
 form.addEventListener('submit',()=>{status.textContent='درخواست ارسال شد؛ دریافت فایل را بررسی کنید. برای ثبت نگهداری خارج از هاست، پس از دریافت فایل وضعیت را به‌روز کنید.';});
-refreshButton.addEventListener('click',async()=>{refreshButton.disabled=true;healthResult.textContent='در حال بررسی…';try{await refresh();healthResult.textContent='وضعیت به‌روز شد.';}catch{healthUnavailable();healthResult.textContent='وضعیت قابل دریافت نیست.';}finally{refreshButton.disabled=false;}});
+refreshButton.addEventListener('click',async()=>{refreshButton.disabled=true;healthResult.textContent='در حال بررسی…';try{await routineReady();await refresh();healthResult.textContent='وضعیت به‌روز شد.';}catch{healthUnavailable();healthResult.textContent='وضعیت قابل دریافت نیست.';}finally{refreshButton.disabled=false;}});
 off.addEventListener('submit',async ev=>{
  ev.preventDefault();if(!portable||!off.elements.confirmed.checked)return;
  const button=off.querySelector('button');button.disabled=true;

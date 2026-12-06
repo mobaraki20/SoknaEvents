@@ -6,6 +6,7 @@ require_once (defined('SOKNA_FIXED_CONTROL')?SOKNA_FIXED_CONTROL:__DIR__).'/Slot
 require_once __DIR__.'/MigrationControl.php';
 /** Independent control; no application classes loaded for status or rollback. */
 final class Control {
+ public const ROUTINE_ABI=1;
  private Slots $slots;
  public function __construct(private string $root){$this->slots=new Slots($root);}
  private function privateJson(string $name,int $limit=65536):array{
@@ -37,8 +38,14 @@ final class Control {
  }
  public function execute(string $action,?string $archive=null):array{
   $lock=Slots::runtimeLock($this->root,true);
-  try{
-   if($action==='status')return $this->status();
+  try{return $this->executeLocked($action,$archive,$lock);}finally{flock($lock,LOCK_UN);fclose($lock);}
+ }
+ /** Both dispatchers use this exact engine. Routine authorization and job checks run
+  * while the dispatcher owns the same runtime lock; never load the old core before probe. */
+ public function executeLocked(string $action,?string $archive,$lock):array{
+  $path=$this->root.'/runtime.lock';$a=is_resource($lock)?fstat($lock):false;$b=!is_link($path)?@lstat($path):false;
+  if(!$a||!$b||$a['dev']!==$b['dev']||$a['ino']!==$b['ino']||($a['mode']&0170077)!==0100000||!flock($lock,LOCK_EX|LOCK_NB))throw new RuntimeException('maintenance_busy');
+  if($action==='status')return $this->status();
    if($action==='rollback'){$this->slots->rollback();return $this->status();}
    $cfg=$this->privateJson('config.json');$s=$this->slots->state();
    $migration=new MigrationControl($this->root);$j=(new MigrationJournal($this->root))->state();
@@ -73,6 +80,5 @@ final class Control {
     $this->slots->completeProbe(fn($path)=>$path===$dir&&$ok);return $this->status();
    }
    throw new RuntimeException('invalid action');
-  }finally{flock($lock,LOCK_UN);fclose($lock);}
  }
 }
