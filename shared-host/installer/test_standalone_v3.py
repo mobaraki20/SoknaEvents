@@ -85,10 +85,10 @@ def browser_exercise(port,fields,modes,check,evidence=None):
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-installed.png')))
                 page.locator('#enter').click();expect(page.locator('#login')).to_be_visible();page.locator('#username').fill(cfg['admin_user']);page.locator('#password').fill(cfg['admin_password']);page.locator('#login button').click();expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-manager.png')))
-                check(db+' browser actual login after automatic selection',not errors and page.locator('body').is_visible());eux_browser(page,ctx,url,db,check,evidence);check(db+' E-UX browser no JS errors',not errors);ctx.close()
+                check(db+' browser actual login after automatic selection',not errors and page.locator('body').is_visible());eux_browser(page,ctx,url,db,check,evidence,cfg);check(db+' E-UX browser no JS errors',not errors);ctx.close()
         finally:browser.close()
 
-def eux_browser(page,ctx,url,db,check,evidence):
+def eux_browser(page,ctx,url,db,check,evidence,cfg):
     """Real browser against installed synthetic product. A canvas video stream carries a real product QR through jsQR, not a physical camera. No real services or owner data."""
     from playwright.sync_api import expect
     import uuid
@@ -98,6 +98,14 @@ def eux_browser(page,ctx,url,db,check,evidence):
         g=page.evaluate('({width:innerWidth,scroll:document.documentElement.scrollWidth,dir:document.documentElement.dir})')
         check(db+' '+name+' RTL without page overflow',g['dir']=='rtl' and g['scroll']<=g['width']+1)
         if evidence is not None:page.screenshot(path=str(evidence/(db+'-eux-'+name+'.png')),full_page=True,animations='disabled')
+        if page.viewport_size['width']<600:
+            original=page.viewport_size
+            page.set_viewport_size({'width':768,'height':1024})
+            page.evaluate("async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));}")
+            g=page.evaluate('({width:innerWidth,scroll:document.documentElement.scrollWidth})')
+            check(db+' '+name+' tablet viewport without page overflow',g['scroll']<=g['width']+1)
+            if evidence is not None:page.screenshot(path=str(evidence/(db+'-eux-tablet-'+name+'.png')),full_page=True,animations='disabled')
+            page.set_viewport_size(original)
     page.goto(url);expect(page.locator('#public-status')).to_have_text('فعلاً رویدادی منتشر نشده است.');expect(page.locator('#manage-entry')).to_be_visible();check(db+' root public even with manager session',page.locator('#login').count()==0);page.locator('#manage-entry').click();expect(page.locator('#new')).to_be_visible()
     page.locator('#new').click();expect(page.locator('#editor')).to_be_visible();page.locator('#title').fill('رویداد آزمایشی ساده');page.locator('#venue').fill('سالن نمونه');page.locator('#capacity').fill('30');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('افزایش')).click();expect(page.locator('#capacity')).to_have_value('31');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('کاهش')).click();expect(page.locator('#capacity')).to_have_value('30')
     # Browse a future month without accidentally committing a date, then choose a day.
@@ -125,6 +133,9 @@ def eux_browser(page,ctx,url,db,check,evidence):
                 page.locator('#search-query').fill('نام ناموجود');page.locator('#reservation-search').get_by_role('button',name='جست‌وجو',exact=True).click();expect(page.locator('#rows')).to_contain_text('رزروی با این جست‌وجو پیدا نشد.')
                 page.locator('#clear-search').click();expect(page.locator('#rows .reservation-row')).to_have_count(2);check(db+' complete event search and no-result recovery',True)
                 qr=page.evaluate("""token=>{const matrix=window.SoknaQrCode.matrix(token);const c=document.createElement('canvas'),n=matrix.length,scale=8;c.width=c.height=(n+8)*scale;const g=c.getContext('2d');g.fillStyle='white';g.fillRect(0,0,c.width,c.height);g.fillStyle='black';matrix.forEach((row,y)=>row.forEach((v,x)=>{if(v)g.fillRect((x+4)*scale,(y+4)*scale,scale,scale)}));return c.toDataURL('image/png')}""",token)
+        if name=='brand':expect(page.locator('#brand-note')).to_have_text('هویت فعلی دریافت شد.')
+        if name=='users':expect(page.locator('#note')).to_have_text('فهرست به‌روز است.')
+        if name=='maintenance':expect(page.locator('#offsite-panel')).to_be_visible();expect(page.locator('#worker-info')).not_to_have_text('')
         shot(name)
     page.goto(asset('staff.html'));expect(page.locator('#work')).to_be_visible();page.locator('#event').select_option(eid);previews=[];admissions=[]
     def scanreq(r):
@@ -134,3 +145,40 @@ def eux_browser(page,ctx,url,db,check,evidence):
     page.on('request',scanreq);page.evaluate("""async data=>{Object.defineProperty(window,'BarcodeDetector',{value:undefined,configurable:true});const img=new Image();img.src=data;await img.decode();const c=document.createElement('canvas');c.width=640;c.height=480;const g=c.getContext('2d');g.imageSmoothingEnabled=false;const draw=()=>{g.fillStyle='white';g.fillRect(0,0,640,480);g.drawImage(img,160,80,320,320)};draw();window.__qaCanvas=c;Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{const stream=c.captureStream(10);window.__qaTrack=stream.getVideoTracks()[0];window.__qaTimer=setInterval(draw,100);return stream},configurable:true})}""",qr);page.locator('#camera').click();expect(page.locator('#ticket-status')).to_have_text('پذیرش بسته است',timeout=20000);expect(page.locator('#token')).to_have_value(token);check(db+' actual jsQR video frame previews once without admission',len(previews)==1 and not admissions and page.evaluate("window.__qaTrack.readyState==='ended'"));page.evaluate('clearInterval(window.__qaTimer)');expect(page.locator('#admit')).to_be_hidden();page.locator('#token').fill('a'*64);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('نامعتبر');check(db+' manual invalid ticket remains available',len(previews)==2 and not admissions);shot('staff')
     # Public catalog with fresh session (no manager cookie).
     public=ctx.browser.new_context(ignore_https_errors=True,viewport=page.viewport_size);p=public.new_page();p.goto(url);expect(p.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');expect(p.locator('#manage-entry')).to_be_visible();public.close();page.goto(url);expect(page.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');shot('public')
+
+    # Route callback cleanup must retain the direct asset name, without initiating payment.
+    page.goto(asset('events-public.html',Authority='QA-SYNTHETIC',Status='OK'))
+    expect(page.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده')
+    check(db+' direct payment-return cleanup retains public route',urllib.parse.parse_qs(urllib.parse.urlsplit(page.url).query)=={'name':['events-public.html']})
+    # Explicit manager cancellation and a decimal-toman refund through the actual forms.
+    page.goto(asset('registration.html'));expect(page.locator('#work')).to_be_visible()
+    page.locator('#event').select_option(eid);expect(page.locator('#rows .reservation-row')).to_have_count(2)
+    page.locator('#jump-search').click()
+    row=page.locator('#rows .reservation-row').filter(has_text='نمونه آزمایشی')
+    row.locator('.adjust-open').click();expect(page.locator('#adjustment')).to_be_visible()
+    page.locator('#adjust-operation').select_option('cancel');page.locator('#adjust-reason').fill('آزمایش لغو')
+    expect(page.locator('#adjust-submit')).to_be_disabled();page.locator('#adjust-ack').check()
+    page.locator('#adjust-submit').click();expect(row).to_contain_text('لغوشده')
+    expect(page.locator('#adjustment')).to_be_hidden()
+    row.locator('.adjust-open').click();expect(page.locator('#adjustment')).to_be_visible()
+    page.locator('#adjust-operation').select_option('refund');expect(page.locator('#adjust-refund')).to_be_visible()
+    page.locator('#adjust-amount').fill('۱۲۳۴۵۰٫۱');page.locator('#adjust-method').select_option('cash')
+    page.locator('#adjust-reason').fill('آزمایش ثبت برگشت وجه');expect(page.locator('#adjust-submit')).to_be_disabled()
+    shot('refund')
+    page.locator('#adjust-ack').check();page.locator('#adjust-submit').click()
+    expect(page.locator('#adjustment')).to_be_hidden();expect(page.locator('#note')).to_contain_text('ثبت برگشت وجه انجام شد')
+    d=api('adjustment/detail',{'event':eid,'reservation':res})
+    check(db+' actual cancellation and Persian decimal-toman refund exactly 1234501 rial',d['finance']['refunded_irr']=='1234501' and d['status']=='cancelled')
+    # Fresh browser with a genuine limited role. No manager cookies.
+    roles={r['name']:r['id'] for r in api('iam/list',{})['roles']}
+    username='qa-report-reader';password='Disposable browser report reader 054!'
+    api('iam/create',{'manager_username':cfg['admin_user'],'manager_password':cfg['admin_password'],'username':username,'password':password,'role':roles['stage-report-reader'],'events':[eid]})
+    reader=ctx.browser.new_context(ignore_https_errors=True,viewport=page.viewport_size)
+    try:
+        p=reader.new_page();p.goto(asset('reports.html'));expect(p.locator('#login')).to_be_visible()
+        p.locator('#username').fill(username);p.locator('#password').fill(password);p.locator('#login button').click()
+        expect(p.locator('#report')).to_be_visible();expect(p.locator('#finance-note')).to_have_text('مشاهده مبالغ نیازمند مجوز مالی گزارش است.')
+        expect(p.locator('#finance .report-metric')).to_have_count(0);expect(p.locator('#online-payments')).to_be_hidden()
+        check(db+' real restricted report reader has no finance or external refund controls',True)
+        if evidence is not None:p.screenshot(path=str(evidence/(db+'-eux-report-reader.png')),full_page=True,animations='disabled')
+    finally:reader.close()
