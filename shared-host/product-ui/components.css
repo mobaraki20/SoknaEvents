@@ -33,3 +33,18 @@ html{scrollbar-gutter:stable}body{min-width:0}a{color:var(--sc-brand);text-under
 
 /* Large hall: keep row labels legible, scrolling local to the map and all controls reachable. */
 .seat-place .seat-row-label{color:inherit;font-weight:600}.seat-place.chosen .seat-row-label{color:#fff}.seat-viewport:focus-visible{outline:2px solid var(--sc-focus);outline-offset:2px}.seat-number{font-variant-numeric:tabular-nums}.seat-board{justify-content:start}.seat-viewport .seat-zone{overflow:auto}.ticket-page-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.ticket-page-controls select{max-width:100%;min-height:44px}.ticket-page-controls[hidden]{display:none!important}.ticket-seat-list{max-height:12rem;overflow:auto;overflow-wrap:anywhere;white-space:pre-line}
+
+/* Maintenance: scoped layout; preserve existing form and security contracts. */
+.maintenance-workspace .maintenance-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.maintenance-workspace .maintenance-status-grid,.maintenance-workspace .maintenance-link-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.maintenance-workspace .maintenance-link-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.maintenance-workspace .maintenance-metric,.maintenance-workspace .maintenance-link-grid>div{border:1px solid var(--sc-border);border-radius:10px;padding:12px;min-width:0;display:grid;align-content:start;gap:8px}
+.maintenance-workspace #product-info{font-size:var(--sc-text-lg);font-weight:700;unicode-bidi:isolate}
+.maintenance-workspace #build-details{padding:8px;border:0;background:var(--sc-bg)}
+.maintenance-workspace #build-details summary{min-height:32px;font-size:var(--sc-text-sm)}
+.maintenance-workspace .maintenance-disclosure{background:var(--sc-surface);border-radius:14px;padding:16px}
+.maintenance-workspace .maintenance-disclosure>summary{min-height:44px;padding-block:4px;line-height:1.75}
+.maintenance-workspace .maintenance-disclosure>summary small{display:block;font-weight:400;padding-inline-start:20px}
+.maintenance-workspace .maintenance-disclosure-content{padding-block-start:12px;min-width:0;border-top:1px solid var(--sc-border);margin-block-start:8px}
+.maintenance-workspace .maintenance-link-grid .btn{justify-self:start}
+@media(max-width:700px){.maintenance-workspace .maintenance-status-grid,.maintenance-workspace .maintenance-link-grid{grid-template-columns:minmax(0,1fr)}.maintenance-workspace .maintenance-heading #refresh-health,.maintenance-workspace .maintenance-link-grid .btn{width:100%}.maintenance-workspace .maintenance-disclosure{padding:12px}}

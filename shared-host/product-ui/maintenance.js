@@ -2,21 +2,27 @@
 const form=document.querySelector('#backup'),status=document.querySelector('#status'),off=document.querySelector('#offsite-form'),result=document.querySelector('#offsite-result');
 let csrf='',portable=null;
 const date=t=>new Date(t*1000).toLocaleString('fa-IR');
+const refreshButton=document.querySelector('#refresh-health'),healthResult=document.querySelector('#health-result');
+function healthUnavailable(){
+ document.querySelector('#worker-info').textContent='وضعیت قابل دریافت نیست';document.querySelector('#health').textContent='بررسی دوباره لازم است.';document.querySelector('#offsite-health').textContent='نامشخص';
+ portable=null;off.hidden=true;document.querySelector('#auto-option').disabled=true;document.querySelector('#portable-info').textContent='وضعیت آخرین خروجی قابل دریافت نیست.';document.querySelector('#offsite-info').textContent='وضعیت تأیید خارج از هاست نامشخص است.';
+}
+
 async function post(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)});}
 async function refresh(){
  const info=document.querySelector('#product-info');
- try{const rr=await fetch('api/release',{cache:'no-store'});if(!rr.ok)throw Error();const v=await rr.json();info.textContent='نسخه فعال: '+(v.product_version??'تاریخی، بدون شماره محصول')+' | شناسه انتشار: '+v.release+(v.build_id?' | ساخت: '+v.build_id.slice(0,12):'');}catch{info.textContent='اطلاعات نسخه قابل دریافت نیست.';}
+ try{const rr=await fetch('api/release',{cache:'no-store'});if(!rr.ok)throw Error();const v=await rr.json();info.textContent=v.product_version??'نسخه تاریخی، بدون شماره محصول';document.querySelector('#build-info').textContent=v.release+(v.build_id?' · '+v.build_id:'');document.querySelector('#build-details').hidden=false;}catch{info.textContent='اطلاعات نسخه قابل دریافت نیست.';document.querySelector('#build-details').hidden=true;}
  const r=await post('api/maintenance/status',{});if(!r.ok)throw Error();
- const h=await r.json();document.querySelector('#health').textContent=(h.worker_active?'اجرای دوره‌ای اخیراً موفق بوده است.':'اجرای دوره‌ای تأیید نشده یا متوقف است.')+' '+(h.last_verified_at?'آخرین زمان اعتبارسنجی اولیه: '+date(h.last_verified_at):'هنوز پشتیبان معتبر ثبت نشده است.')+' '+(h.offsite_due?'نگهداری نسخه خارج از هاست را بررسی کنید.':'نگهداری خارج از هاست به اظهار مدیر ثبت شده است.');
+ const h=await r.json();document.querySelector('#worker-info').textContent=h.worker_active?'اجرای دوره‌ای اخیراً موفق بوده است.':'اجرای دوره‌ای تأیید نشده یا متوقف است.';document.querySelector('#health').textContent=h.last_verified_at?'آخرین اعتبارسنجی اولیه: '+date(h.last_verified_at):'هنوز پشتیبان معتبر ثبت نشده است.';document.querySelector('#offsite-health').textContent=h.offsite_due?'نگهداری نسخه خارج از هاست را بررسی کنید.':'نگهداری خارج از هاست به اظهار مدیر ثبت شده است.';
  document.querySelector('#auto-option').disabled=!h.automatic_export_available;
  portable=h.last_portable??null;document.querySelector('#offsite-panel').hidden=false;
  document.querySelector('#portable-info').textContent=portable?'آخرین خروجی ساخته‌شده: '+portable.name+'؛ زمان داده‌ها: '+date(portable.created_at)+'؛ SHA-256: '+portable.sha256:'هنوز خروجی قابل انتقال ثبت نشده است.';
  document.querySelector('#offsite-info').textContent=h.offsite_confirmation?'آخرین تأیید مدیر: '+date(h.offsite_confirmation.confirmed_at)+'؛ زمان داده‌ها: '+date(h.offsite_confirmation.created_at):'هنوز تأیید نگهداری خارج از هاست ثبت نشده است.';
  off.hidden=!portable;off.elements.confirmed.checked=false;
 }
-(async()=>{try{const r=await fetch('api/session',{cache:'no-store'});const s=await r.json();if(r.ok)window.SoknaShell?.session(s);if(!r.ok||!s.authenticated||!s.maintenance)throw Error();csrf=s.csrf;form.elements.csrf.value=csrf;form.hidden=false;status.textContent='آمادهٔ پشتیبان‌گیری دستی';if(s.provider_settings===true){document.querySelector('#provider-panel').hidden=false;try{await providerRefresh();}catch{document.querySelector('#provider-result').textContent='تنظیمات قابل دریافت نیست.';}}await refresh();}catch{status.textContent='ورود مدیر اصلی سامانه یا بررسی دوبارهٔ وضعیت لازم است.';}})();
+(async()=>{try{const r=await fetch('api/session',{cache:'no-store'});const s=await r.json();if(r.ok)window.SoknaShell?.session(s);if(!r.ok||!s.authenticated||!s.maintenance)throw Error();csrf=s.csrf;form.elements.csrf.value=csrf;form.hidden=false;refreshButton.disabled=false;status.textContent='نشست مدیر تأیید شد.';if(s.provider_settings===true){document.querySelector('#provider-panel').hidden=false;try{await providerRefresh();}catch{document.querySelector('#provider-result').textContent='تنظیمات قابل دریافت نیست.';}}try{await refresh();}catch{healthUnavailable();healthResult.textContent='دریافت وضعیت ناموفق بود. دوباره بررسی کنید.';}}catch{status.textContent='ورود مدیر اصلی سامانه یا بررسی دوبارهٔ وضعیت لازم است.';}})();
 form.addEventListener('submit',()=>{status.textContent='درخواست ارسال شد؛ دریافت فایل را بررسی کنید. برای ثبت نگهداری خارج از هاست، پس از دریافت فایل وضعیت را به‌روز کنید.';});
-document.querySelector('#refresh-health').addEventListener('click',async()=>{try{await refresh();result.textContent='وضعیت به‌روز شد.';}catch{result.textContent='وضعیت قابل دریافت نیست.';}});
+refreshButton.addEventListener('click',async()=>{refreshButton.disabled=true;healthResult.textContent='در حال بررسی…';try{await refresh();healthResult.textContent='وضعیت به‌روز شد.';}catch{healthUnavailable();healthResult.textContent='وضعیت قابل دریافت نیست.';}finally{refreshButton.disabled=false;}});
 off.addEventListener('submit',async ev=>{
  ev.preventDefault();if(!portable||!off.elements.confirmed.checked)return;
  const button=off.querySelector('button');button.disabled=true;
@@ -48,7 +54,7 @@ async function providerRefresh(){
  const names={kavenegar:'کاوه‌نگار',smsir:'SMS.ir',melipayamak:'ملی‌پیامک',faraz:'فراز',zarinpal:'زرین‌پال',zibal:'زیبال',vandar:'وندار'};
  document.querySelector('#provider-status').textContent=(names[s.sms.provider]||'پیامک')+': '+describe('sms')+' · '+(names[s.payment.provider]||'پرداخت')+': '+describe('payment')+(!s.curl?' · افزونه cURL نصب نیست.':'')+(s.recovery_review_required?' · تطبیق پس از بازیابی الزامی است.':'');
  providerFields();
- if(s.recovery_review_available===true){document.querySelector('#recovery-panel').hidden=false;try{await recoveryRefresh();}catch{document.querySelector('#recovery-summary').textContent='وضعیت تطبیق قابل دریافت نیست.';}}
+ if(s.recovery_review_available===true){const panel=document.querySelector('#recovery-panel');if(panel.hidden&&s.recovery_review_required)panel.open=true;panel.hidden=false;try{await recoveryRefresh();}catch{document.querySelector('#recovery-summary').textContent='وضعیت تطبیق قابل دریافت نیست.';}}
 }
 pf.elements.kind.onchange=providerFields;pf.elements.action.onchange=providerFields;pf.elements.sms_provider.onchange=providerFields;pf.elements.payment_provider.onchange=providerFields;
 pf.addEventListener('submit',async e=>{

@@ -42,6 +42,12 @@ try:
    if name=="events-public":expect(page.locator("#public-events")).to_contain_text("ورکشاپ آزمایشی عطرسازی")
    if name=="registration":expect(page.locator(".ticket-open").first).to_be_visible()
    if name=="reports":expect(page.locator("#report")).to_be_visible()
+   if name=="maintenance":
+    expect(page.locator("#backup")).to_be_visible();expect(page.locator("#health")).not_to_be_empty();expect(page.locator("#refresh-health")).to_be_enabled()
+    release=api("release");check("actual release has version",bool(release.get("product_version")));expect(page.locator("#product-info")).to_have_text(release["product_version"]);expect(page.locator("#provider-panel")).to_be_visible();expect(page.locator("#provider-form")).to_be_hidden()
+    page.locator("#provider-panel summary").click();expect(page.locator("#provider-form")).to_be_visible();expect(page.locator("#provider-enable")).to_be_disabled();page.locator("#provider-panel summary").click()
+    page.locator("#refresh-health").click();expect(page.locator("#health-result")).to_have_text("وضعیت به‌روز شد.")
+    check("maintenance overview exposes independent update and emergency routes",all(ctx.request.get(root+"/"+path).status==200 for path in ("update.php","emergency.php")))
    font=page.evaluate("""async()=>{await document.fonts.load('400 16px Vazirmatn','رویداد');await document.fonts.ready;return Array.from(document.fonts).map(f=>({family:f.family,status:f.status,weight:f.weight}))}""")
    check(name+" actual Vazirmatn loaded",any(f["family"]=="Vazirmatn" and f["status"]=="loaded" for f in font))
    for width in (1440,390,320,430):
