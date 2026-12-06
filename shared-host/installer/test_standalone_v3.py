@@ -63,7 +63,7 @@ def restore_exercise(target,request,fields,tablecount,root,check,backup,password
     st,raw,headers=request(host,prefix+'/setup.php');check('open setup restored destination finalizes and closes installation',st==303 and headers.get('Location')=='asset.php?name=events.html' and request(host,prefix+'/install.php')[0]==409 and request(host,prefix+'/api.php?route=session')[0]==200)
     return True
 
-def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=None):
+def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=None,routine_package=None):
     import os
     from playwright.sync_api import sync_playwright,expect
     with sync_playwright() as p:
@@ -85,7 +85,11 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-installed.png')))
                 page.locator('#enter').click();expect(page.locator('#login')).to_be_visible();page.locator('#username').fill(cfg['admin_user']);page.locator('#password').fill(cfg['admin_password']);page.locator('#login button').click();expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-manager.png')))
-                check(db+' browser actual login after automatic selection',not errors and page.locator('body').is_visible());eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture);check(db+' E-UX browser no JS errors',not errors);ctx.close()
+                check(db+' browser actual login after automatic selection',not errors and page.locator('body').is_visible());eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture);check(db+' E-UX browser no JS errors',not errors)
+                if routine_package is not None:
+                    from test_routine_browser import routine_browser
+                    routine_browser(page,ctx,url,db,check,evidence,cfg,routine_package)
+                ctx.close()
         finally:browser.close()
 
 def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):

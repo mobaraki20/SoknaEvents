@@ -113,6 +113,13 @@ if trust:
  (private/"release-state.json").write_text(json.dumps({"format":1,"current":"baseline","previous":None,"sequence":0,"high_water":0,"schema":schema,"phase":"ready","candidate":None,"recovery":None}))
  for name in ["release-trust.pub","update-recovery.json","baseline-core.json","release-state.json"]:(private/name).chmod(0o600)
 if control_profile=="versioned-v2":
+ # The same exact signed gateway template used for legacy add-only provisioning.
+ # Fresh installations do not require a writable document root during operation.
+ gateway=re.findall(r"\$bytes=<<<'GATEWAY'\n([\s\S]*?)\nGATEWAY;",(src/"PortableWeb.php").read_text())
+ if len(gateway)!=1 or not gateway[0].startswith("<?php\n") or not gateway[0].endswith("})();"):raise RuntimeError("routine gateway template")
+ (web/"routine-update.php").write_text(gateway[0]+"\n")
+ subprocess.run(["php","-l",str(web/"routine-update.php")],check=True,stdout=subprocess.DEVNULL)
+ p=web/".htaccess";p.write_text(p.read_text().replace("install|restore|update|emergency|asset","install|restore|update|emergency|asset|routine-update"))
  shutil.copyfile(Path("shared-host/update/ControlAnchor.php"),control/"ControlAnchor.php")
  (private/"control-releases").mkdir(mode=0o700)
  names=["Dispatch.php","FixedGate.php","MigrationJournal.php","Slots.php"]

@@ -11,7 +11,7 @@ function healthUnavailable(){
 async function post(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)});}
 async function routineReady(){
  const n=document.querySelector('#routine-note'),a=document.querySelector('#routine-link');a.hidden=true;n.textContent='در حال بررسی آمادگی مسیر عادی…';
- try{const r=await post('api/maintenance/routine-bootstrap',{});if(!r.ok)throw Error();const v=await r.json();if(v.available===true){a.hidden=false;n.textContent='بسته معتبر را انتخاب کنید؛ مراحل فنی به صورت خودکار انجام می‌شوند.';}else n.textContent=v.reason==='control_required'?'این نصب به آماده‌سازی یک‌باره کنترل امضاشده نیاز دارد.':'مسیر عادی آماده نیست. دسترسی فایل و وضعیت نگهداری را بررسی کنید.';}catch{n.textContent='مسیر عادی هنوز تأیید نشده است.';}
+ try{const r=await post('api/maintenance/routine-bootstrap',{});if(!r.ok)throw Error();const v=await r.json();if(v.available===true){a.hidden=false;n.textContent='بسته معتبر را انتخاب کنید؛ مراحل فنی به صورت خودکار انجام می‌شوند.';}else n.textContent=v.reason==='control_required'?'این نصب به آماده‌سازی یک‌باره کنترل امضاشده نیاز دارد.':v.reason==='gateway_collision'?'فایلی با نام مسیر به‌روزرسانی وجود دارد که معتبر نیست. هیچ فایلی جایگزین نشده است؛ از نگهداری مستقل استفاده کنید.':'مسیر عادی آماده نیست. دسترسی فایل و وضعیت نگهداری را بررسی کنید.';}catch{n.textContent='مسیر عادی هنوز تأیید نشده است.';}
 }
 async function refresh(){
  const info=document.querySelector('#product-info');

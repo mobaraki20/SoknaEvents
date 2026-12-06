@@ -26,6 +26,8 @@ final class PortableWeb {
 <?php
 declare(strict_types=1);
 // Stable, add-only gateway. Every action is checked by the signed active control.
+// An interrupted exclusive creation cannot execute a partial gateway: the closure must parse fully.
+(static function():void{
 if(basename(__FILE__)!=='routine-update.php'){http_response_code(404);exit;}
 require __DIR__.'/bootstrap.php';
 header('Cache-Control: no-store, private');header('Referrer-Policy: same-origin');header('X-Content-Type-Options: nosniff');header('X-Robots-Tag: noindex, nofollow');
@@ -41,24 +43,28 @@ try{
  }
  header('Content-Type: application/json; charset=utf-8');header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
  if($method==='GET'&&$_GET===['status'=>'1'])$action='status';
+ elseif($method==='GET'&&$_GET===['login'=>'1'])$action='login-challenge';
  elseif($method==='POST'&&$_GET===[]&&($_SERVER['HTTP_ORIGIN']??'')===$origin&&(int)($_SERVER['CONTENT_LENGTH']??0)<=34603008+65536){
-  $action=$_POST['action']??null;$keys=match($action){'inspect'=>['action'],'start'=>['action','archive_sha256','confirmed','release'],'next','cancel'=>['action','job','phase'],default=>throw new RuntimeException('request')};$actual=array_keys($_POST);sort($actual);if($keys!==$actual)throw new RuntimeException('request');foreach($_POST as $v)if(!is_string($v)||strlen($v)>128)throw new RuntimeException('request');
+  $action=$_POST['action']??null;$keys=match($action){'inspect'=>['action'],'start'=>['action','archive_sha256','confirmed','release'],'next','cancel'=>['action','job','phase'],'login'=>['action','password','username'],default=>throw new RuntimeException('request')};$actual=array_keys($_POST);sort($actual);if($keys!==$actual)throw new RuntimeException('request');foreach($_POST as $k=>$v)if(!is_string($v)||strlen($v)>($action==='login'&&$k==='password'?1024:128))throw new RuntimeException('request');
   if(in_array($action,['inspect','start'],true)){$f=$_FILES['archive']??null;if(count($_FILES)!==1||!is_array($f)||($f['error']??null)!==UPLOAD_ERR_OK||!is_int($f['size']??null)||$f['size']<1||$f['size']>34603008||!is_string($f['tmp_name']??null)||!is_uploaded_file($f['tmp_name']))throw new RuntimeException('archive required');$archive=$f['tmp_name'];}elseif($_FILES!==[])throw new RuntimeException('request');
  }else throw new RuntimeException('request');
  $r=$anchor->run('routine-'.$action,$archive);if(!is_array($r['routine']??null))throw new RuntimeException('routine unavailable');echo json_encode(['routine'=>$r['routine']],JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
 }catch(Throwable $e){
- $code=$e->getMessage();$http=match($code){'unauthorized'=>401,'forbidden','csrf','origin'=>403,'maintenance_busy'=>503,'routine changed','pending update'=>409,default=>400};http_response_code($http);header('Content-Type: application/json; charset=utf-8');
- $message=match($code){'unauthorized'=>'نشست مدیر معتبر نیست. از صفحه ورود سامانه وارد شوید.','forbidden','csrf','origin'=>'مجوز این درخواست تأیید نشد.','maintenance_busy'=>'عملیات دیگری در حال اجراست؛ وضعیت را دوباره بررسی کنید.','routine changed','pending update'=>'وضعیت تغییر کرده است. ابتدا وضعیت را دوباره بررسی کنید.','archive required'=>'فایل ZIP معتبر انتخاب کنید؛ محدودیت اندازه بارگذاری هاست را بررسی کنید.','routine incompatible'=>'این بسته برای مسیر عادی سازگار نیست. بسته مناسب را دریافت کنید.','signature'=>'امضای بسته معتبر نیست.','routine unavailable'=>'مسیر عادی آماده نیست؛ از ابزار مستقل نگهداری استفاده کنید.','database recovery required'=>'بازیابی مستقل لازم است. عملیات را تکرار نکنید.',default=>'درخواست تأیید نشد. بسته، نسخه مبدأ و وضعیت سامانه را بررسی کنید.'};echo json_encode(['message'=>$message],JSON_UNESCAPED_UNICODE);
+ $code=$e->getMessage();$http=match($code){'unauthorized','credentials'=>401,'rate limited'=>429,'forbidden','csrf','origin'=>403,'maintenance_busy'=>503,'routine changed','pending update'=>409,default=>400};http_response_code($http);header('Content-Type: application/json; charset=utf-8');
+ $message=match($code){'unauthorized'=>'نشست مدیر معتبر نیست. دوباره وارد شوید.','credentials'=>'نام کاربری یا رمز عبور تأیید نشد.','rate limited'=>'تعداد تلاش‌های ورود زیاد است. بعداً دوباره تلاش کنید.','forbidden','csrf','origin'=>'مجوز این درخواست تأیید نشد.','maintenance_busy'=>'عملیات دیگری در حال اجراست؛ وضعیت را دوباره بررسی کنید.','routine changed','pending update'=>'وضعیت تغییر کرده است. ابتدا وضعیت را دوباره بررسی کنید.','archive required'=>'فایل ZIP معتبر انتخاب کنید؛ محدودیت اندازه بارگذاری هاست را بررسی کنید.','routine incompatible'=>'این بسته برای مسیر عادی سازگار نیست. بسته مناسب را دریافت کنید.','signature'=>'امضای بسته معتبر نیست.','routine unavailable'=>'مسیر عادی آماده نیست؛ از ابزار مستقل نگهداری استفاده کنید.','database recovery required'=>'بازیابی مستقل لازم است. عملیات را تکرار نکنید.',default=>'درخواست تأیید نشد. بسته، نسخه مبدأ و وضعیت سامانه را بررسی کنید.'};echo json_encode(['message'=>$message],JSON_UNESCAPED_UNICODE);
 }
+})();
 GATEWAY;
    $bytes.="\n";
-   if(file_exists($path)||is_link($path))return ['available'=>!is_link($path)&&is_file($path)&&realpath($path)===$path&&filesize($path)===strlen($bytes)&&hash_equals(hash('sha256',$bytes),hash_file('sha256',$path)),'reason'=>'existing_gateway'];
+   $matches=static function()use($path,$bytes):bool{clearstatcache(true,$path);return !is_link($path)&&is_file($path)&&realpath($path)===$path&&filesize($path)===strlen($bytes)&&hash_equals(hash('sha256',$bytes),hash_file('sha256',$path));};
+   if(file_exists($path)||is_link($path))return ['available'=>$matches(),'reason'=>$matches()?'existing_gateway':'gateway_collision'];
    if(!is_writable($web))return ['available'=>false,'reason'=>'host_permissions'];
-   $tmp=$web.'/.sokna-routine-'.bin2hex(random_bytes(12)).'.php';$old=umask(0022);try{$f=@fopen($tmp,'xb');}finally{umask($old);}if(!$f)return ['available'=>false,'reason'=>'host_permissions'];
-   try{try{if(fwrite($f,$bytes)!==strlen($bytes)||!fflush($f)||!fsync($f))throw new RuntimeException('gateway write');}finally{fclose($f);}
-    // Same-directory hard link is atomic and never overwrites a pre-existing path.
-    if(!@link($tmp,$path)&&(!is_file($path)||is_link($path)||realpath($path)!==$path||filesize($path)!==strlen($bytes)||!hash_equals(hash('sha256',$bytes),hash_file('sha256',$path))))return ['available'=>false,'reason'=>'host_permissions'];
-   }finally{if(is_file($tmp))unlink($tmp);}return ['available'=>true];
+   // Exclusive creation never truncates an existing file, works without hard links, and
+   // publishes no usable PHP until the complete closure is written. Fail closed on a
+   // crash/partial file; never overwrite a path that does not match the signed template.
+   $old=umask(0022);try{$f=@fopen($path,'xb');}finally{umask($old);}if(!$f)return ['available'=>$matches(),'reason'=>$matches()?'existing_gateway':'host_permissions'];
+   try{if(fwrite($f,$bytes)!==strlen($bytes)||!fflush($f)||!fsync($f))throw new RuntimeException('gateway write');}finally{fclose($f);}
+   return ['available'=>$matches(),'reason'=>$matches()?'created_gateway':'gateway_collision'];
   }catch(Throwable){return ['available'=>false,'reason'=>'gateway_unavailable'];}
  }
  public function serve():never{

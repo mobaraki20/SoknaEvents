@@ -57,7 +57,8 @@ try:
  check('Native private data outside document root with mode 0700/0600',root(doc).stat().st_mode&0o777==0o700 and (root(doc)/'config.json').stat().st_mode&0o777==0o600)
  # Add a second fresh destination only after the parent has installed.
  nested=doc/'browser';extract(nested)
- browser_exercise(port,fields,[('localhost','/browser','sz_ls_browser','direct',390)],check,evidence=report.parent/'native-visual',admission_fixture=browser_admission_fixture)
+ browser_exercise(port,fields,[('localhost','/browser','sz_ls_browser','direct',390)],check,evidence=report.parent/'native-visual',admission_fixture=browser_admission_fixture,routine_package=package)
+ result['routine_visual']=[{'name':p.name,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted((report.parent/'native-visual').glob('*-routine-*.png'))];check('native actual routine browser evidence',len(result['routine_visual'])==21)
  check('Native browser installation has 31 tables and preserves parent',tablecount('sz_ls_browser')==31 and tablecount('sz_ls_native')==31 and request('localhost','/api.php?route=session')[0]==200)
 except Exception as exc:
  error=type(exc).__name__+': '+str(exc);raise

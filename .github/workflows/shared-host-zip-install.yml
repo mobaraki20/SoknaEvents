@@ -2,7 +2,7 @@ name: Shared hosting extracted ZIP installer acceptance
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','shared-host/installer/test-litespeed-install.py','.github/workflows/shared-host-zip-install.yml']
+    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','shared-host/installer/test_routine_browser.py','shared-host/installer/build.py','shared-host/phase1/PortableWeb.php','shared-host/update/Dispatch.php','shared-host/product-ui/maintenance.js','shared-host/installer/test-litespeed-install.py','.github/workflows/shared-host-zip-install.yml']
 permissions:
   contents: read
 jobs:
@@ -225,6 +225,10 @@ jobs:
           assert all(v['standalone_v3']['package_sha256']==vh and v['standalone_v3']['source_commit']==os.environ['GITHUB_SHA'] and set(v['standalone_v3']['destinations'])=={'sz_v3_root','sz_v3_sub','sz_v3_nested','sz_v3_rewrite'} and v['standalone_v3']['restored'] is True and v['standalone_v3']['production_authorized'] is False for v in r.values())
           ls=json.loads(all_receipts['litespeed'].read_text());assert ls['classification']=='NATIVE_LITESPEED_INSTALL_PASS' and ls['package_sha256']==vh and ls['source_commit']==os.environ['GITHUB_SHA'] and ls['identity']['sapi']=='litespeed' and ls['production_authorized'] is False
           assert set(r['php84']['standalone_v3']['browser_destinations'])=={'sz_v3_browser_direct','sz_v3_browser_rewrite'}
+          for manifest,folder,dbs in [(r['php84']['standalone_v3']['routine_visual'],files['php84'].parent/'v3-visual',('sz_v3_browser_direct','sz_v3_browser_rewrite')),(ls['result']['routine_visual'],all_receipts['litespeed'].parent/'native-visual',('sz_ls_browser',))]:
+           expected={f'{db}-routine-{state}-{width}.png' for db in dbs for state in ('ready','invalid','confirmed-package','paused','reauth','complete','rollback') for width in (390,768,1440)}
+           assert len(manifest)==len(expected) and {x['name'] for x in manifest}==expected
+           assert all(hashlib.sha256((folder/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in manifest)
           assert r['mariadb-10.6']['php_backend']=='native-fpm' and r['mysql-8.0']['php_backend']=='loopback-cli-server'
           assert r['php84']['php_version'].startswith('8.4.') and len(r['php84']['visual']['outputs'])>=41
           for x in r['php84']['visual']['outputs']:assert hashlib.sha256((files['php84'].parent/'visual'/x['name']).read_bytes()).hexdigest()==x['sha256']

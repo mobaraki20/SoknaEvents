@@ -335,7 +335,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    from test_standalone_v3 import exercise,browser_exercise,restore_exercise
    v3_receipt=exercise(v3_package,v3_inventory,v3_modes,request,fields,tablecount,root,check)
    v3_receipt['restored']=restore_exercise(v3_restore,request,fields,tablecount,root,check,archive,bp)
-   if v3_browser:browser_exercise(httpsport,fields,v3_browser,check);v3_receipt['browser_destinations']=[m[2] for m in v3_browser]
+   if v3_browser:
+    visual_dir=report.parent/'v3-visual';browser_exercise(httpsport,fields,v3_browser,check,evidence=visual_dir,routine_package=v3_package);v3_receipt['browser_destinations']=[m[2] for m in v3_browser]
+    v3_receipt['routine_visual']=[{'name':p.name,'sha256':digest(p.read_bytes())} for p in sorted(visual_dir.glob('*-routine-*.png'))];check('actual routine browser evidence for both destinations',len(v3_receipt['routine_visual'])==42)
   check('exact ZIP digest unchanged throughout',digest(package.read_bytes())==original)
  except Exception:
   if (w/'apache.log').exists():print((w/'apache.log').read_text()[-1800:])
