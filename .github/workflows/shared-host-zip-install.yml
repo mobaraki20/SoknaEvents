@@ -7,6 +7,8 @@ permissions:
   contents: read
 jobs:
   package:
+    outputs:
+      artifact_name: ${{ steps.package_ref.outputs.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -28,9 +30,12 @@ jobs:
           cp "$RUNNER_TEMP/fixture-v3/setup.zip" "$RUNNER_TEMP/zip-input/setup-v3.zip"
           cp "$RUNNER_TEMP/fixture-v3/inventory.json" "$RUNNER_TEMP/zip-input/inventory-v3.json"
           sha256sum "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/zip-input/setup-v3.zip"
+      - name: Record producing artifact identity
+        id: package_ref
+        run: echo "name=exact-setup-zip-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: exact-setup-zip-${{ github.run_attempt }}
+          name: ${{ steps.package_ref.outputs.name }}
           path: ${{ runner.temp }}/zip-input/
           if-no-files-found: error
   engines:
@@ -64,7 +69,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: exact-setup-zip-${{ github.run_attempt }}
+          name: ${{ needs.package.outputs.artifact_name }}
           path: ${{ runner.temp }}/zip-input
       - name: Exact extracted package over HTTPS, ordinary DB account
         env:
@@ -93,7 +98,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: exact-setup-zip-${{ github.run_attempt }}
+          name: ${{ needs.package.outputs.artifact_name }}
           path: ${{ runner.temp }}/zip-input
       - name: PHP 8.4 native installation and real Chromium desktop/mobile
         run: |
@@ -124,7 +129,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: exact-setup-zip-${{ github.run_attempt }}
+          name: ${{ needs.package.outputs.artifact_name }}
           path: ${{ runner.temp }}/zip-input
       - name: Actual PHP 7.4 renders actionable Persian error without executing PHP 8 engine
         run: |
@@ -155,7 +160,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: exact-setup-zip-${{ github.run_attempt }}
+          name: ${{ needs.package.outputs.artifact_name }}
           path: ${{ runner.temp }}/zip-input
       - name: Native LiteSpeed Enterprise and LSAPI PHP 8.3, actual extracted package
         env:
@@ -189,21 +194,41 @@ jobs:
         with:
           path: ${{ runner.temp }}/receipts
       - name: Same exact ZIP on both database engines and PHP 8.4, visual evidence bound to receipt
+        env:
+          PACKAGE_ARTIFACT: ${{ needs.package.outputs.artifact_name }}
         run: |
           python3 - <<'PY'
           import os,json,hashlib
           from pathlib import Path
-          root=Path(os.environ['RUNNER_TEMP'])/'receipts';a=os.environ['GITHUB_RUN_ATTEMPT'];z=root/f'exact-setup-zip-{a}'/'setup.zip';h=hashlib.sha256(z.read_bytes()).hexdigest()
-          files={x:root/f'zip-receipt-{x}-{a}'/'receipt.json' for x in ('mysql-8.0','mariadb-10.6','php84')};r={k:json.loads(p.read_text()) for k,p in files.items()}
+          # Existing workflow decision only: preserve the producing attempt and choose each latest receipt.
+          # No older receipt fallback when the latest receipt is malformed, missing, or from different bytes.
+          def artifact_paths(root,package_name,attempt):
+           import re
+           m=re.fullmatch(r'exact-setup-zip-([1-9][0-9]*)',package_name)
+           assert m and int(m[1])<=int(attempt),'invalid package job output'
+           package=root/package_name
+           assert package.is_dir(),'producer artifact missing'
+           def receipt(kind):
+            prefix='zip-receipt-'+kind+'-';found=[]
+            for p in root.glob(prefix+'*'):
+             suffix=p.name[len(prefix):]
+             if p.is_dir() and re.fullmatch(r'[1-9][0-9]*',suffix) and int(suffix)<=int(attempt):found.append((int(suffix),p))
+            assert found,'missing receipt '+kind
+            p=max(found,key=lambda x:x[0])[1]/'receipt.json'
+            assert p.is_file(),'latest receipt absent '+kind
+            return p
+           return package,{k:receipt(k) for k in ('mysql-8.0','mariadb-10.6','php84','litespeed')}
+          root=Path(os.environ['RUNNER_TEMP'])/'receipts';a=os.environ['GITHUB_RUN_ATTEMPT'];package,all_receipts=artifact_paths(root,os.environ['PACKAGE_ARTIFACT'],a);z=package/'setup.zip';h=hashlib.sha256(z.read_bytes()).hexdigest()
+          files={k:p for k,p in all_receipts.items() if k!='litespeed'};r={k:json.loads(p.read_text()) for k,p in files.items()}
           assert all(v['zip_sha256']==h and v['source_commit']==os.environ['GITHUB_SHA'] and v['transport_source_commit']==os.environ['GITHUB_SHA'] and v['passed']>=83 and v['production_authorized'] is False for v in r.values())
-          vh=hashlib.sha256((root/f'exact-setup-zip-{a}'/'setup-v3.zip').read_bytes()).hexdigest()
+          vh=hashlib.sha256((package/'setup-v3.zip').read_bytes()).hexdigest()
           assert all(v['standalone_v3']['package_sha256']==vh and v['standalone_v3']['source_commit']==os.environ['GITHUB_SHA'] and set(v['standalone_v3']['destinations'])=={'sz_v3_root','sz_v3_sub','sz_v3_nested','sz_v3_rewrite'} and v['standalone_v3']['restored'] is True and v['standalone_v3']['production_authorized'] is False for v in r.values())
-          ls=json.loads((root/f'zip-receipt-litespeed-{a}'/'receipt.json').read_text());assert ls['classification']=='NATIVE_LITESPEED_INSTALL_PASS' and ls['package_sha256']==vh and ls['source_commit']==os.environ['GITHUB_SHA'] and ls['identity']['sapi']=='litespeed' and ls['production_authorized'] is False
+          ls=json.loads(all_receipts['litespeed'].read_text());assert ls['classification']=='NATIVE_LITESPEED_INSTALL_PASS' and ls['package_sha256']==vh and ls['source_commit']==os.environ['GITHUB_SHA'] and ls['identity']['sapi']=='litespeed' and ls['production_authorized'] is False
           assert set(r['php84']['standalone_v3']['browser_destinations'])=={'sz_v3_browser_direct','sz_v3_browser_rewrite'}
           assert r['mariadb-10.6']['php_backend']=='native-fpm' and r['mysql-8.0']['php_backend']=='loopback-cli-server'
           assert r['php84']['php_version'].startswith('8.4.') and len(r['php84']['visual']['outputs'])>=41
           for x in r['php84']['visual']['outputs']:assert hashlib.sha256((files['php84'].parent/'visual'/x['name']).read_bytes()).hexdigest()==x['sha256']
-          (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'standalone_v3_zip_sha256':vh,'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'checks':{k:v['passed'] for k,v in r.items()},'native_litespeed':ls['identity'],'production_authorized':False},indent=2))
+          (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'standalone_v3_zip_sha256':vh,'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'package_artifact':package.name,'receipt_artifacts':{k:p.parent.name for k,p in all_receipts.items()},'checks':{k:v['passed'] for k,v in r.items()},'native_litespeed':ls['identity'],'production_authorized':False},indent=2))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

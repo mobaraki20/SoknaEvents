@@ -143,6 +143,41 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg):
         if route=='qr/preview' and r.method=='POST':previews.append(1)
         if route=='qr/admit' and r.method=='POST':admissions.append(1)
     page.on('request',scanreq);page.evaluate("""async data=>{Object.defineProperty(window,'BarcodeDetector',{value:undefined,configurable:true});const img=new Image();img.src=data;await img.decode();const c=document.createElement('canvas');c.width=640;c.height=480;const g=c.getContext('2d');g.imageSmoothingEnabled=false;const draw=()=>{g.fillStyle='white';g.fillRect(0,0,640,480);g.drawImage(img,160,80,320,320)};draw();window.__qaCanvas=c;Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{const stream=c.captureStream(10);window.__qaTrack=stream.getVideoTracks()[0];window.__qaTimer=setInterval(draw,100);return stream},configurable:true})}""",qr);page.locator('#camera').click();expect(page.locator('#ticket-status')).to_have_text('پذیرش بسته است',timeout=20000);expect(page.locator('#token')).to_have_value(token);check(db+' actual jsQR video frame previews once without admission',len(previews)==1 and not admissions and page.evaluate("window.__qaTrack.readyState==='ended'"));page.evaluate('clearInterval(window.__qaTimer)');expect(page.locator('#admit')).to_be_hidden();page.locator('#token').fill('a'*64);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('نامعتبر');check(db+' manual invalid ticket remains available',len(previews)==2 and not admissions);shot('staff');page.locator('#next-manual').click();expect(page.locator('#result')).to_be_hidden();expect(page.locator('#token')).to_be_focused();expect(page.locator('#token')).to_have_value('');check(db+' next manual ticket clears previous result without sending another request',len(previews)==2 and not admissions)
+    # Keep the original reservation for the independent refund scenario. Exercise the
+    # second real UI-created group after explicitly preparing an open admission window
+    # in the disposable browser DB only. Never change host/owner data or runtime gates.
+    import os,subprocess
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    assert db in ('sz_v3_browser_direct','sz_v3_browser_rewrite') and cfg['db_name']==db and cfg['db_host']=='127.0.0.1' and cfg['db_user']=='sz_qa'
+    groups=api('registration/page',{'event':eid,'after':None,'limit':20})['rows']
+    group=next(r for r in groups if r['first']=='رزرو' and r['last']=='میان‌بر')
+    assert group['quantity']==2 and group['status']=='confirmed'
+    group_token=api('ticket/retrieve',{'event':eid,'reservation':group['id']})['token']
+    change_window="""$c=json_decode(stream_get_contents(STDIN),true,16,JSON_THROW_ON_ERROR);
+    if(!in_array($c['db_name'],['sz_v3_browser_direct','sz_v3_browser_rewrite'],true)||$c['db_host']!=='127.0.0.1'||$c['db_user']!=='sz_qa')exit(2);
+    $p=new PDO('mysql:host=127.0.0.1;port='.(int)$c['db_port'].';dbname='.$c['db_name'].';charset=utf8mb4',$c['db_user'],$c['db_password'],[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    $s=$p->prepare('UPDATE events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE WHERE id=? AND starts_at>UTC_TIMESTAMP(6) AND admission_to>UTC_TIMESTAMP(6)');$s->execute([$c['event']]);if($s->rowCount()!==1)exit(3);"""
+    subprocess.run(['php','-r',change_window],input=json.dumps({k:cfg[k] for k in ('db_name','db_host','db_port','db_user','db_password')}|{'event':eid}),text=True,check=True,capture_output=True,timeout=10)
+    page.locator('#scan button[type=submit]').click();expect(page.locator('#token')).to_have_attribute('aria-invalid','true');expect(page.locator('#token')).to_be_focused()
+    check(db+' empty manual ticket focuses the invalid field without a request',len(previews)==2 and not admissions)
+    # Inject a single read-only connection failure, not a synthetic success or mutation.
+    def preview_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['qr/preview']
+    page.route(preview_url,lambda route:route.abort('failed'))
+    page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click()
+    expect(page.locator('#status')).to_contain_text('پاسخ معتبر از سرور دریافت نشد')
+    expect(page.locator('#scan')).to_have_attribute('aria-busy','false');expect(page.locator('#result')).to_be_hidden()
+    page.unroute(preview_url)
+    check(db+' failed preview displays error and no admission or stale result',not admissions)
+    page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('معتبر')
+    expect(page.locator('#result-heading')).to_be_focused();expect(page.locator('#token')).not_to_have_attribute('aria-invalid','true')
+    page.locator('#qty').fill('3');page.locator('#admit button[type=submit]').click()
+    expect(page.locator('#qty')).to_have_attribute('aria-invalid','true');expect(page.locator('#qty')).to_be_focused();check(db+' excessive group input rejected without admission request',not admissions)
+    page.locator('#admit-all').click();expect(page.locator('#qty')).to_have_value('۲');expect(page.locator('#qty')).not_to_have_attribute('aria-invalid','true')
+    check(db+' fill remaining group size is not an admission',not admissions);shot('staff-group-preview')
+    page.locator('#admit button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('ورود ثبت شد');expect(page.locator('#guest')).to_contain_text('رزرو میان‌بر');expect(page.locator('#remaining')).to_have_text('۰');expect(page.locator('#admit')).to_be_hidden();expect(page.locator('#result-heading')).to_be_focused()
+    check(db+' exact group admission creates one real mutation and preserves guest identity',len(admissions)==1);shot('staff-group-admitted')
+    page.locator('#next-manual').click();expect(page.locator('#token')).to_be_focused();page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('استفاده شده');expect(page.locator('#admit')).to_be_hidden()
+    check(db+' already admitted group is not admitted again',len(admissions)==1);shot('staff-group-used')
     # Public catalog with fresh session (no manager cookie).
     public=ctx.browser.new_context(ignore_https_errors=True,viewport=page.viewport_size);p=public.new_page();p.goto(url);expect(p.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');expect(p.locator('#manage-entry')).to_be_visible();public.close();page.goto(url);expect(page.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');shot('public');page.goto(asset('events-public.html')+'#'+e['slug']);expect(page.get_by_role('button',name='انتخاب بلیت و ثبت‌نام')).to_be_visible();shot('public-detail');page.get_by_role('button',name='انتخاب بلیت و ثبت‌نام').click();check(db+' public detail has direct checkout action',True)
 

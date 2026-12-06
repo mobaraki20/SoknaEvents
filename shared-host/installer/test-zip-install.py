@@ -9,8 +9,41 @@ v3_package=os.getenv('SOKNA_QA_V3_PACKAGE');v3_inventory=os.getenv('SOKNA_QA_V3_
 def check(n,v):
  if not v:raise AssertionError(n)
  checks.append(n);print('PASS '+n,flush=True)
+# QA-only socket leases: reserve all allocated loopback ports until their own process binds.
+# Retain the used numbers for the whole harness (even after releasing a lease).
+_port_leases={}
+_used_ports=set()
 def port():
- with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
+ for _ in range(100):
+  s=socket.socket()
+  try:
+   s.bind(('127.0.0.1',0));n=s.getsockname()[1]
+   if n in _used_ports:s.close();continue
+   _used_ports.add(n);_port_leases[n]=s;return n
+  except BaseException:s.close();raise
+ raise RuntimeError('QA loopback port allocation exhausted')
+def release_port(n):
+ _port_leases.pop(n).close()
+def close_port_leases():
+ for s in _port_leases.values():s.close()
+ _port_leases.clear()
+def await_listener(proc,ports,label,startup_log=None,ready_text=None,timeout=12):
+ deadline=time.monotonic()+timeout
+ while time.monotonic()<deadline:
+  if proc.poll() is not None:raise RuntimeError('QA '+label+' exited before listening: '+str(proc.returncode))
+  log_ready=not ready_text or (startup_log.exists() and ready_text in startup_log.read_text(errors='replace'))
+  listening=True
+  if log_ready:
+   for n in ports:
+    try:
+     with socket.create_connection(('127.0.0.1',n),timeout=.2):pass
+    except OSError:listening=False;break
+   if listening:
+    time.sleep(.08)
+    if proc.poll() is not None:raise RuntimeError('QA '+label+' exited at startup: '+str(proc.returncode))
+    return
+  time.sleep(.05)
+ raise RuntimeError('QA '+label+' not ready on reserved loopback ports '+str(ports))
 usr=deps/'usr';native=os.getenv('SOKNA_QA_NATIVE_PHP')=='1';external=os.getenv('SOKNA_QA_EXTERNAL_DB')=='1';fpm=os.getenv('SOKNA_QA_FPM')=='1'
 if fpm:assert native and external and os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
 if native:
@@ -107,7 +140,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   assert native and os.environ['SOKNA_DISPOSABLE_DB']=='YES';dbport=int(os.environ['DB_PORT']);dbver='external '+os.environ['DB_ENGINE'];cli=['mysql','--protocol=tcp','-h127.0.0.1','-P'+str(dbport),'-uroot','-pdisposable-root-only','-N','-B'];dbuserhost='%'
  else:
   dbver=subprocess.check_output([str(usr/'sbin/mariadbd'),'--version'],env=env,text=True).strip();data=w/'db';data.mkdir();sock=w/'db.sock';dbport=port();dbinit=[str(usr/'bin/mariadb-install-db'),'--no-defaults','--basedir='+str(usr),'--datadir='+str(data),'--auth-root-authentication-method=normal','--skip-test-db','--user=root']
-  rr=subprocess.run(dbinit,env=env,capture_output=True,timeout=60);assert rr.returncode==0,'disposable DB init';db_log=(w/'db.log').open('wb');dbproc=subprocess.Popen([str(usr/'sbin/mariadbd'),'--no-defaults','--user=root','--basedir='+str(usr),'--datadir='+str(data),'--bind-address=127.0.0.1','--port='+str(dbport),'--socket='+str(sock),'--pid-file='+str(w/'db.pid'),'--skip-log-bin','--skip-name-resolve'],env=env,stdout=db_log,stderr=db_log,start_new_session=True);cli=[str(usr/'bin/mariadb'),'--no-defaults','--protocol=socket','--socket='+str(sock),'-uroot','-N','-B'];dbuserhost='127.0.0.1'
+  rr=subprocess.run(dbinit,env=env,capture_output=True,timeout=60);assert rr.returncode==0,'disposable DB init';db_log=(w/'db.log').open('wb');release_port(dbport);dbproc=subprocess.Popen([str(usr/'sbin/mariadbd'),'--no-defaults','--user=root','--basedir='+str(usr),'--datadir='+str(data),'--bind-address=127.0.0.1','--port='+str(dbport),'--socket='+str(sock),'--pid-file='+str(w/'db.pid'),'--skip-log-bin','--skip-name-resolve'],env=env,stdout=db_log,stderr=db_log,start_new_session=True);cli=[str(usr/'bin/mariadb'),'--no-defaults','--protocol=socket','--socket='+str(sock),'-uroot','-N','-B'];dbuserhost='127.0.0.1'
  def sql(q):return subprocess.check_output(cli+['-e',q],env=env,text=True).strip()
  try:
   for _ in range(100):
@@ -128,16 +161,17 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if fpm:
     pool=w/(host+'.fpm.conf')
     pool.write_text(f'[global]\ndaemonize = no\nerror_log = {w}/{host}.fpm-error.log\npid = {w}/{host}.fpm.pid\n[fixture]\nuser = www-data\ngroup = www-data\nlisten = 127.0.0.1:{backend}\nlisten.allowed_clients = 127.0.0.1\npm = static\npm.max_children = 2\nclear_env = yes\ncatch_workers_output = yes\nphp_admin_flag[display_errors] = off\nphp_admin_flag[log_errors] = on\nphp_admin_value[upload_max_filesize] = 32M\nphp_admin_value[post_max_size] = 34M\nphp_admin_value[opcache.file_update_protection] = 0\nphp_admin_value[opcache.revalidate_freq] = 60\n'+(f'env[SOKNA_PRIVATE_BASE] = {main}\n' if host=='unsafe.qa.invalid' else '')+('php_admin_value[disable_functions] = sodium_crypto_sign_verify_detached\n' if host=='sodium.qa.invalid' else ''))
-    proc=subprocess.Popen(['/usr/sbin/php-fpm8.3','-F','-y',str(pool)],env=env,stdout=log,stderr=log,start_new_session=True)
+    release_port(backend);proc=subprocess.Popen(['/usr/sbin/php-fpm8.3','-F','-y',str(pool)],env=env,stdout=log,stderr=log,start_new_session=True)
    else:
-    proc=subprocess.Popen(['runuser','-u','www-data','--',*cmd,'-S',f'127.0.0.1:{backend}','-t',str(doc),str(router)],env=e,stdout=log,stderr=log,start_new_session=True)
+    release_port(backend);proc=subprocess.Popen(['runuser','-u','www-data','--',*cmd,'-S',f'127.0.0.1:{backend}','-t',str(doc),str(router)],env=e,stdout=log,stderr=log,start_new_session=True)
    procs.append(proc)
+   await_listener(proc,[backend],host,w/(host+'.fpm-error.log') if fpm else w/(host+'.log'),'ready to handle connections' if fpm else 'Development Server (http://127.0.0.1:'+str(backend)+') started')
    common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride {"None" if host in ("routing.qa.invalid","v3-root.qa.invalid","v3-sub.qa.invalid","v3-main.qa.invalid","v3-browser-direct.qa.invalid","v3-restore.qa.invalid") else "All"}\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
    if fpm:common=common.replace(f'proxy:http://127.0.0.1:{backend}/',f'proxy:fcgi://127.0.0.1:{backend}')
    configs.append(f'<VirtualHost 127.0.0.1:{httpsport}>\n'+common+f'SSLEngine on\nSSLCertificateFile "{cert}"\nSSLCertificateKeyFile "{key}"\nRequestHeader set X-Sokna-QA-TLS "on"\n</VirtualHost>\n<VirtualHost 127.0.0.1:{httpport}>\n'+common+'RequestHeader set X-Sokna-QA-TLS "off"\n</VirtualHost>\n')
   conf=w/'apache.conf';modules='/usr/lib/apache2/modules/'
   conf.write_text(f'ServerRoot "{w}"\nPidFile "{w}/apache.pid"\nListen 127.0.0.1:{httpsport}\nListen 127.0.0.1:{httpport}\nServerName localhost\nUser www-data\nGroup www-data\nErrorLog "{w}/apache.log"\nLogLevel warn\n'+''.join(f'LoadModule {m}_module {modules}mod_{m}.so\n' for m in ['mpm_prefork','authz_core','authz_host','dir','mime','rewrite','headers','ssl','env','proxy','proxy_http','proxy_fcgi'])+f'TypesConfig /etc/mime.types\nDirectoryIndex index.php index.html\n<Directory />\nAllowOverride None\nRequire all denied\n</Directory>\n'+''.join(configs))
-  subprocess.run(['apache2','-f',str(conf),'-t'],check=True,capture_output=True);apache=subprocess.Popen(['apache2','-f',str(conf),'-DFOREGROUND'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True);ctx=ssl._create_unverified_context()
+  subprocess.run(['apache2','-f',str(conf),'-t'],check=True,capture_output=True);release_port(httpsport);release_port(httpport);apache=subprocess.Popen(['apache2','-f',str(conf),'-DFOREGROUND'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True);await_listener(apache,[httpsport,httpport],'Apache');ctx=ssl._create_unverified_context()
   def request(host,path,fields=None,plain=False,extra=None,jsonbody=None,files=None):
    po=httpport if plain else httpsport;origin=('http' if plain else 'https')+'://'+host+':'+str(po);headers={'Host':host+':'+str(po),'Origin':origin};headers.update(extra or {});body=None
    if files is not None:
@@ -309,6 +343,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    l.flush();p=Path(l.name);print(p.name,p.read_text()[-4000:])
   raise
  finally:
+  close_port_leases()
   if apache:apache.terminate();apache.wait(timeout=10)
   for proc in procs:
    try:os.killpg(proc.pid,15);proc.wait(timeout=5)
