@@ -46,7 +46,7 @@ with sync_playwright() as p:
   check(tag+" new administrator login",result["authenticated"] and api(ctx,prefix,"session")["staff_lifecycle"])
   check(tag+" initial brand and empty catalog",api(ctx,prefix,"public/brand")["display_name"]==b["brand"] and api(ctx,prefix,"registration/events",{},csrf)["events"]==[])
   check(tag+" private paths inaccessible",all(ctx.request.get(origin+prefix+"/"+x).status in [403,404] for x in ["bootstrap.php","private-location.php","core/schema.sql","config.json","install-token.json","MANIFEST.json"]))
-  page.goto(origin+prefix+"/");expect(page).to_have_url(origin+prefix+"/events-public.html");expect(page.locator("#public-events")).to_be_visible();page.locator("#manage-entry").click();expect(page.locator("#logout")).to_be_visible()
+  page.goto(origin+prefix+"/");expect(page).to_have_url(origin+prefix+"/events-public.html");expect(page.locator("#public-status")).to_have_text("فعلاً رویدادی منتشر نشده است.");expect(page.locator("#manage-entry")).to_be_visible();page.locator("#manage-entry").click();expect(page.locator("#logout")).to_be_visible()
   page.goto(origin+prefix+"/users.html");expect(page.locator("#work")).to_be_visible()
   check(tag+" existing UI opens after installer",True)
   page.close()
