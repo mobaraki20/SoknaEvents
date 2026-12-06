@@ -161,7 +161,7 @@ jobs:
           files={x:root/f'zip-receipt-{x}-{a}'/'receipt.json' for x in ('mysql-8.0','mariadb-10.6','php84')};r={k:json.loads(p.read_text()) for k,p in files.items()}
           assert all(v['zip_sha256']==h and v['source_commit']==os.environ['GITHUB_SHA'] and v['transport_source_commit']==os.environ['GITHUB_SHA'] and v['passed']>=83 and v['production_authorized'] is False for v in r.values())
           vh=hashlib.sha256((root/f'exact-setup-zip-{a}'/'setup-v3.zip').read_bytes()).hexdigest()
-          assert all(v['standalone_v3']['package_sha256']==vh and v['standalone_v3']['source_commit']==os.environ['GITHUB_SHA'] and set(v['standalone_v3']['destinations'])=={'sz_v3_root','sz_v3_sub','sz_v3_nested','sz_v3_rewrite'} and v['standalone_v3']['production_authorized'] is False for v in r.values())
+          assert all(v['standalone_v3']['package_sha256']==vh and v['standalone_v3']['source_commit']==os.environ['GITHUB_SHA'] and set(v['standalone_v3']['destinations'])=={'sz_v3_root','sz_v3_sub','sz_v3_nested','sz_v3_rewrite'} and v['standalone_v3']['restored'] is True and v['standalone_v3']['production_authorized'] is False for v in r.values())
           assert set(r['php84']['standalone_v3']['browser_destinations'])=={'sz_v3_browser_direct','sz_v3_browser_rewrite'}
           assert r['mariadb-10.6']['php_backend']=='native-fpm' and r['mysql-8.0']['php_backend']=='loopback-cli-server'
           assert r['php84']['php_version'].startswith('8.4.') and len(r['php84']['visual']['outputs'])>=41

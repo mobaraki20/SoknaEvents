@@ -5,14 +5,6 @@ const initialEntry=()=>routing==='direct'?'setup.php?direct=initial':'setup-chec
 const apiPath=name=>routing==='direct'?'api.php?route='+encodeURIComponent(name):'api/'+name;
 const assetPath=name=>routing==='direct'?'asset.php?name='+encodeURIComponent(name):name;
 const proofBody=()=>new URLSearchParams(standalone?{mode:'proof'}:{token:form.elements.token.value});
-// Fragment never enters the HTTP request URL; scrub it before sending the single same-origin POST.
-if(standalone&&location.hash.startsWith('#claim=')){
- const claim=location.hash.slice(7);history.replaceState(null,'',location.pathname+location.search);
- if(/^[a-f0-9]{64}$/.test(claim)){
-  busy=true;next.disabled=true;fetch('setup.php',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},credentials:'same-origin',cache:'no-store',redirect:'error',body:new URLSearchParams({mode:'claim',claim})}).then(async r=>{const b=await r.json();if(!r.ok||!b.ok)throw b;location.replace('setup.php');}).catch(e=>{showError(e.message||'آغاز امن تأیید نشد. پیوند خصوصی همان تحویل را دوباره باز کنید.',e.code||'first_use_required');busy=false;next.disabled=false;});
- }
-}
-
 function showError(message,code=''){lastCode=/^[a-z_]{1,64}$/.test(code)?code:'unexpected_response';document.getElementById('client-message').textContent=message;document.getElementById('client-code').textContent=code;err.hidden=false;err.scrollIntoView({block:'nearest'});}function clearError(){err.hidden=true;}
 function go(n){stage=n;all.forEach(el=>{el.hidden=Number(el.dataset.step)!==n;});nav.forEach((el,i)=>{el.classList.toggle('current',i===n);el.classList.toggle('complete',i<n);if(i===n)el.setAttribute('aria-current','step');else el.removeAttribute('aria-current');});document.getElementById('step-counter').textContent=`مرحله ${new Intl.NumberFormat('fa-IR').format(n+1)} از ۶`;document.getElementById('step-progress').value=n+1;prev.hidden=n===0||done;next.hidden=n===5||(!ready&&n>=1);next.disabled=busy;prev.disabled=busy;const main=document.getElementById('main');if(n===5&&form){for(const [id,key] of [['review-brand','brand'],['review-db','db_name'],['review-admin','admin_user']])document.getElementById(id).textContent=form.elements[key].value||'—';}if(n>0)main.scrollIntoView({block:'start'});}
 function fieldsValid(n){const el=all.find(x=>Number(x.dataset.step)===n);if(!el)return false;return [...el.querySelectorAll('input')].every(x=>x.reportValidity());}

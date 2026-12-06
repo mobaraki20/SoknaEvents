@@ -9,7 +9,7 @@ try{
  [$origin,$prefix]=sokna_route();$root=sokna_root();$i=sokna_load($root);
  if($i->installed()){http_response_code(409);$error='already_installed';}
  else{
-  if(file_exists($root.'/first-use-claim.json')||is_link($root.'/first-use-claim.json')){if(($_SERVER['REQUEST_METHOD']??'')==='GET'){header('Location: setup.php',true,303);exit;}http_response_code(403);exit;}
+  if($i->usesOpenSetup()||file_exists($root.'/first-use-claim.json')||is_link($root.'/first-use-claim.json')){if(($_SERVER['REQUEST_METHOD']??'')==='GET'){header('Location: setup.php',true,303);exit;}http_response_code(403);exit;}
   $req=$i::requirements();
   if(($_SERVER['REQUEST_METHOD']??'')==='POST'){
    if(($_SERVER['HTTP_ORIGIN']??'')!==$origin||!str_starts_with($_SERVER['CONTENT_TYPE']??'','application/x-www-form-urlencoded')||(int)($_SERVER['CONTENT_LENGTH']??0)>8192)throw new RuntimeException('request');

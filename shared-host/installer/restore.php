@@ -6,20 +6,16 @@ $error='';$done=false;$available=false;
 try{
  [$origin,$prefix]=sokna_route();$root=sokna_root();$i=sokna_load($root);require_once $root.'/core/Maintenance.php';
  if($i->installed()){http_response_code(409);throw new RuntimeException('already_installed');}
- $standalone=file_exists($root.'/first-use-claim.json')||is_link($root.'/first-use-claim.json');$localToken=null;
- if($standalone){
-  $path=$root.'/first-use-claim.json';$v=$i->readPrivate('first-use-claim.json');$mark=$root.'/.setup-ddl-start';
-  if(($v['format']??null)!==1||!is_string($v['archive']??null)||!preg_match('/^[a-f0-9]{64}$/D',$v['archive'])||!is_string($v['sha256']??null)||!preg_match('/^[a-f0-9]{64}$/D',$v['sha256'])||!is_file($mark)||is_link($mark)||realpath($mark)!==$mark||(fileperms($mark)&0777)!==0600||file_get_contents($mark)!=="restore\n"){http_response_code(403);exit;}
-  $claim=$_COOKIE['__Secure-sokna-setup-'.substr($v['archive'],0,20)]??'';
-  if(!is_string($claim)||!preg_match('/^[a-f0-9]{64}$/D',$claim)||!hash_equals($v['sha256'],hash('sha256',$claim))){http_response_code(403);exit;}
-  $localToken=hash_hmac('sha256',"sokna-local-install-v3\0".$root."\0".$v['archive'],$claim);
- }
+ $standalone=$i->usesOpenSetup();
+ if($standalone&&!$i->setupBoundary('restore',$origin,$prefix)){http_response_code(403);exit;}
+ // A previously staged historical claim package is not a new open installation.
+ if(!$standalone&&(file_exists($root.'/first-use-claim.json')||is_link($root.'/first-use-claim.json'))){http_response_code(403);exit;}
  $available=true;
  if($_SERVER['REQUEST_METHOD']==='POST'){
   if(($_SERVER['HTTP_ORIGIN']??'')!==$origin||!str_starts_with($_SERVER['CONTENT_TYPE']??'','multipart/form-data;')||(int)($_SERVER['CONTENT_LENGTH']??0)>1090527232)throw new RuntimeException('request');
   $fields=['backup_password','db_host','db_port','db_name','db_user','db_password'];if(!$standalone)$fields[]='token';if(count($_POST)!==count($fields)||array_diff($fields,array_keys($_POST)))throw new RuntimeException('request');foreach($_POST as $v)if(!is_string($v))throw new RuntimeException('request');
   $f=$_FILES['archive']??null;if(count($_FILES)!==1||!is_array($f)||$f['error']!==UPLOAD_ERR_OK||$f['size']>1090519040||!is_uploaded_file($f['tmp_name']))throw new RuntimeException('backup_invalid');
-  $i->restore($_POST,$standalone?$localToken:$_POST['token'],$origin,$prefix,file_get_contents($root.'/core/schema.sql'),$f['tmp_name'],$_POST['backup_password']);$done=true;
+  $i->restore($_POST,$standalone?null:$_POST['token'],$origin,$prefix,file_get_contents($root.'/core/schema.sql'),$f['tmp_name'],$_POST['backup_password']);$done=true;
  }elseif($_SERVER['REQUEST_METHOD']!=='GET')throw new RuntimeException('request');
 }catch(Throwable $e){if(http_response_code()!==409)http_response_code(400);$safe=['already_installed','invalid_token','database_not_empty','ambiguous_install','private_file','private_root','busy','request','backup_invalid','incompatible backup'];$error=in_array($e->getMessage(),$safe,true)?$e->getMessage():'restore_failed';}
 ?>

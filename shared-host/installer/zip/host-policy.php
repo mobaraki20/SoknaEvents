@@ -350,7 +350,7 @@ function sz_complete(array $c,string $root):array{
 }
 
 function sz_route_proof(array $c,string $token):string{
- if(defined('SZ_STANDALONE')&&SZ_STANDALONE)sz_verify_claim($token);else if(!preg_match('/^[a-f0-9]{64}$/D',$token)||!hash_equals(SU_TOKEN_HASH,hash('sha256',$token)))su_fail('invalid_token');
+ if(!preg_match('/^[a-f0-9]{64}$/D',$token)||(!(defined('SZ_STANDALONE')&&SZ_STANDALONE)&&!hash_equals(SU_TOKEN_HASH,hash('sha256',$token))))su_fail('invalid_token');
  $mode=$GLOBALS['sz_route_mode']??'rewrite';
  return hash_hmac('sha256',"sokna-routing-proof-v2\0".SU_ARCHIVE_SHA."\0".$c['origin']."\0".$c['prefix'].((defined('SZ_STANDALONE')&&SZ_STANDALONE)?"\0".$mode:''),$token);
 }

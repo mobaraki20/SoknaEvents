@@ -4,7 +4,7 @@ namespace SoknaEvents\Install;
 use PDO;use RuntimeException;use Throwable;
 final class Installer {
  public const RELEASE='shared-host-first-use-qa1'; // historical data compatibility contract
- public const PRODUCT_VERSION='0.5.2';
+ public const PRODUCT_VERSION='0.5.3';
  public const BUILD_ID='unbound'; // factory substitutes the exact source commit
 
  private const MYSQL_PAYMENT="ALTER TABLE payment_entries DROP CHECK \x60payment_entries_chk_3\x60, ADD CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))";
@@ -137,11 +137,28 @@ final class Installer {
   $u=$rows[0];if(count($rows)!==1||$u['id']!==$id||$u['org_id']!=='installation'||$u['username']!==$name||(int)$u['enabled']!==0||(string)$u['auth_epoch']!=='1')throw new RuntimeException('public audit principal mismatch');
   foreach(['user_roles','event_access'] as $table){$q=$p->prepare('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?');$q->execute([$id]);if((int)$q->fetchColumn()!==0)throw new RuntimeException('public audit principal mismatch');}
  }
- public function run(array $b,string $token,string $origin,string $prefix,string $schema):array{
+ // Open setup is a property of the verified private deployment, not a request option.
+ public function usesOpenSetup():bool{
+  $p=$this->file('.universal-deploy.json');if(!file_exists($p)&&!is_link($p))return false;
+  $j=$this->readPrivate('.universal-deploy.json');return ($j['open_setup']??false)===true;
+ }
+ public function setupBoundary(string $mode,string $origin,string $prefix):bool{
+  if(!$this->usesOpenSetup()||!in_array($mode,['install','restore'],true))return false;
+  $j=$this->readPrivate('.universal-deploy.json');$p=$this->file('.setup-ddl-start');
+  return ($j['phase']??null)==='ready'&&($j['origin']??null)===$origin&&($j['prefix']??null)===$prefix&&is_file($p)&&!is_link($p)&&realpath($p)===$p&&(fileperms($p)&0777)===0600&&file_get_contents($p)===$mode."\n";
+ }
+ private function authorizeSetup(?string $token,string $mode,string $origin,string $prefix):void{
+  if($this->usesOpenSetup()){
+   if($token!==null||!$this->setupBoundary($mode,$origin,$prefix))throw new RuntimeException('invalid_request');
+   return;
+  }
+  $gate=$this->readPrivate('install-token.json');if($token===null||!is_string($gate['sha256']??null)||strlen($token)!==64||!hash_equals($gate['sha256'],hash('sha256',$token)))throw new RuntimeException('invalid_token');
+ }
+ public function run(array $b,?string $token,string $origin,string $prefix,string $schema):array{
   $lock=$this->lock();
   try{
    if($this->installed())throw new RuntimeException('already_installed');
-   $gate=$this->readPrivate('install-token.json');if(!is_string($gate['sha256']??null)||strlen($token)!==64||!hash_equals($gate['sha256'],hash('sha256',$token)))throw new RuntimeException('invalid_token');
+   $this->authorizeSetup($token,'install',$origin,$prefix);
    if(in_array(false,self::requirements(),true))throw new RuntimeException('requirements');
    $name=trim($b['admin_user']??'');$pass=$b['admin_password']??'';$brand=trim($b['brand']??'');
    if(!preg_match('/^[a-z][a-z0-9._-]{2,63}$/D',$name)||strlen($pass)<16||strlen($pass)>256||str_contains($pass,"\0")||!preg_match('//u',$pass)||!preg_match('/\A[^\p{Cc}]{1,120}\z/u',$brand))throw new RuntimeException('admin_fields');
@@ -203,11 +220,11 @@ final class Installer {
  }
 
  /** Restore to a new installation only. No overwrite of active data. */
- public function restore(array $b,string $token,string $origin,string $prefix,string $schema,string $archive,string $password):array{
+ public function restore(array $b,?string $token,string $origin,string $prefix,string $schema,string $archive,string $password):array{
   $lock=$this->lock();
   try{
    if($this->installed())throw new RuntimeException('already_installed');
-   $gate=$this->readPrivate('install-token.json');if(!is_string($gate['sha256']??null)||strlen($token)!==64||!hash_equals($gate['sha256'],hash('sha256',$token)))throw new RuntimeException('invalid_token');
+   $this->authorizeSetup($token,'restore',$origin,$prefix);
    if(in_array(false,self::requirements(),true))throw new RuntimeException('requirements');
    if(is_file($this->file('install-state.json')))throw new RuntimeException('ambiguous_install');
    $work=\SoknaEvents\Recovery\Maintenance::workspace($this->root);

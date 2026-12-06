@@ -1,22 +1,20 @@
-// Standalone signed distribution. Ownership of an uninitialized public endpoint
-// cannot be inferred from a browser visit, CSRF, or credentials to an arbitrary DB.
-// A private first-use URL is distinct from package integrity and recovery authority.
-function sz_verify_claim(string $claim):void{
- if(!preg_match('/^[a-f0-9]{64}$/D',$claim)||!hash_equals(SU_CLAIM_HASH,hash('sha256',$claim)))su_fail('first_use_required');
+// An uninitialized destination is open for setup, as with ordinary web installers.
+// A standard PHP session only binds route proofs to the current browser; it is not an installation credential.
+function sz_session_name(array $c):string{return '__Secure-sokna-setup-'.substr(hash('sha256',$c['origin'].$c['prefix']."\0".SU_ARCHIVE_SHA),0,24);}
+function sz_session_options(array $c):array{return ['use_strict_mode'=>1,'use_only_cookies'=>1,'use_cookies'=>1,'use_trans_sid'=>0,'cookie_secure'=>true,'cookie_httponly'=>true,'cookie_samesite'=>'Strict','cookie_path'=>$c['prefix'].'/','cookie_domain'=>'','cookie_lifetime'=>0,'cache_limiter'=>''];}
+function sz_setup_session(array $c,bool $start):string{
+ $name=sz_session_name($c);if(!$start&&(!isset($_COOKIE[$name])||!is_string($_COOKIE[$name])))su_fail('invalid_request');
+ session_name($name);if(!@session_start(sz_session_options($c)))su_fail('session_unavailable');
+ try{
+  if(!isset($_SESSION['routing_key'])&&$start)$_SESSION['routing_key']=bin2hex(random_bytes(32));
+  $key=$_SESSION['routing_key']??null;
+  if(!is_string($key)||!preg_match('/^[a-f0-9]{64}$/D',$key))su_fail('invalid_request');
+ }finally{if(!session_write_close())su_fail('session_unavailable');}
+ return $key;
 }
-function sz_claim_name():string{return '__Secure-sokna-setup-'.substr(SU_ARCHIVE_SHA,0,20);}
-function sz_claim():string{
- $claim=$_COOKIE[sz_claim_name()]??'';if(!is_string($claim))su_fail('first_use_required');sz_verify_claim($claim);return $claim;
-}
-function sz_claim_ready():bool{try{sz_claim();return true;}catch(RuntimeException){return false;}}
-function sz_claim_request(array $c,string $root):never{
- if(defined('SZ_ROUTE_ENTRY')||($_SERVER['REQUEST_METHOD']??'')!=='POST'||($_SERVER['HTTP_ORIGIN']??'')!==$c['origin']||($_SERVER['REQUEST_URI']??'')!==$c['prefix'].'/setup.php'||!str_starts_with($_SERVER['CONTENT_TYPE']??'','application/x-www-form-urlencoded')||(int)($_SERVER['CONTENT_LENGTH']??0)>256||array_keys($_POST)!==['mode','claim']||$_POST['mode']!=='claim'||!is_string($_POST['claim'])||!sz_ajax())su_fail('invalid_request');
- if(su_exists($root.'/config.json'))su_fail('already_installed');sz_verify_claim($_POST['claim']);
- if(!setcookie(sz_claim_name(),$_POST['claim'],['expires'=>time()+7200,'path'=>$c['prefix'].'/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']))su_fail('invalid_request');
- sz_json(200,['ok'=>true]);
-}
-function sz_local_install_token(string $root,#[\SensitiveParameter] string $claim):string{
- sz_verify_claim($claim);return hash_hmac('sha256',"sokna-local-install-v3\0".$root."\0".SU_ARCHIVE_SHA,$claim);
+function sz_finish_session(array $c):void{
+ if(@session_start(sz_session_options($c))){$_SESSION=[];session_destroy();}
+ setcookie(sz_session_name($c),'',['expires'=>time()-3600,'path'=>$c['prefix'].'/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);
 }
 function sz_private_pointer(string $root):string{
  return "<?php\nif(realpath(\$_SERVER['SCRIPT_FILENAME']??'')===__FILE__){http_response_code(404);exit;}\nreturn ".var_export($root,true).";\n";
