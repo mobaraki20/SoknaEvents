@@ -42,3 +42,6 @@
 html[data-theme="dark"] .report-brand-snapshot:not(:empty){background:#fff;color:#17312e;padding:10px;border-radius:8px}
 
 @media screen{#finance .report-net{border-color:var(--sc-brand);background:var(--sc-surface);border-inline-start:4px solid var(--sc-brand)}#finance .report-net strong{color:var(--sc-brand-strong)}#finance-panel,#seat-report{scroll-margin-block:16px}}
+
+/* Restricted readers get an explanatory line, not an empty financial card. */
+@media screen{#finance-panel.restricted-finance{background:transparent;border:0;box-shadow:none;padding-block:0}#finance-panel.restricted-finance #finance-note{margin:0}}

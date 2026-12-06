@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id),show=(id,v)=>$(id).hidden=!v,fa=n=>n.toLocaleString('fa-IR');
-const roleNames={'stage-admission':'پذیرش','stage-report-reader':'مشاهده گزارش بدون مالی','stage-registration':'ثبت‌نام و صدور بلیت','stage-manager':'مدیر'};
+const roleNames={'stage-admission':'پذیرش','stage-report-reader':'مشاهده گزارش بدون مالی','stage-registration':'ثبت‌نام و صدور بلیت','stage-manager':'مدیر','installation-manager':'مدیر نصب سامانه'};
 const permissionNames={'admission.confirm:event':'تأیید ورود','reports.read':'مشاهده گزارش','payments.manual':'ثبت پرداخت دستی','reservations.confirm':'تأیید رزرو','reservations.write':'ثبت رزرو','tickets.distribute':'دریافت بلیت'};
 let csrf='',busy=false,model=null,target=null,operation="create";
 function text(tag,s){const e=document.createElement(tag);e.textContent=s;return e;}

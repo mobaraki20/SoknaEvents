@@ -138,7 +138,8 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 page.locator('#clear-search').click();expect(page.locator('#rows .reservation-row')).to_have_count(2);check(db+' complete event search and no-result recovery',True)
                 qr=page.evaluate("""token=>{const matrix=window.SoknaQrCode.matrix(token);const c=document.createElement('canvas'),n=matrix.length,scale=8;c.width=c.height=(n+8)*scale;const g=c.getContext('2d');g.fillStyle='white';g.fillRect(0,0,c.width,c.height);g.fillStyle='black';matrix.forEach((row,y)=>row.forEach((v,x)=>{if(v)g.fillRect((x+4)*scale,(y+4)*scale,scale,scale)}));return c.toDataURL('image/png')}""",token)
         if name=='brand':expect(page.locator('#brand-note')).to_have_text('هویت فعلی دریافت شد.')
-        if name=='users':expect(page.locator('#note')).to_have_text('فهرست به‌روز است.')
+        if name=='users':
+            expect(page.locator('#note')).to_have_text('فهرست به‌روز است.');expect(page.locator('#rows')).to_contain_text('مدیر نصب سامانه');check(db+' manager role label is Persian',True)
         if name=='maintenance':expect(page.locator('#offsite-panel')).to_be_visible();expect(page.locator('#worker-info')).not_to_have_text('')
         shot(name)
     page.goto(urllib.parse.urljoin(url,shortcuts['staff']));expect(page.locator('#work')).to_be_visible();expect(page.locator('#event')).to_have_value(eid);previews=[];admissions=[]
@@ -237,7 +238,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     try:
         p=reader.new_page();p.goto(asset('reports.html'));expect(p.locator('#login')).to_be_visible()
         p.locator('#username').fill(username);p.locator('#password').fill(password);p.locator('#login button').click()
-        expect(p.locator('#report')).to_be_visible();expect(p.locator('#finance-note')).to_have_text('مشاهده مبالغ نیازمند مجوز مالی گزارش است.')
+        expect(p.locator('#report')).to_be_visible();expect(p.locator('#finance-note')).to_have_text('مشاهده مبالغ نیازمند مجوز مالی گزارش است.');expect(p.locator('#finance-panel h2')).to_be_hidden();expect(p.locator('#finance')).to_be_hidden();check(db+' restricted report replaces empty finance card with explanatory line',True)
         expect(p.locator('#finance .report-metric')).to_have_count(0);expect(p.locator('#online-payments')).to_be_hidden()
         check(db+' real restricted report reader has no finance or external refund controls',True)
         if evidence is not None:p.screenshot(path=str(evidence/(db+'-eux-report-reader.png')),full_page=True,animations='disabled')
