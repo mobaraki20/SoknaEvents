@@ -1,5 +1,6 @@
 'use strict';
 const root=document.getElementById('public-events'),notice=document.getElementById('public-status'),all=document.getElementById('all');
+document.querySelector('.skip-link')?.addEventListener('click',e=>{e.preventDefault();document.getElementById('main-content').focus();});
 const date=new Intl.DateTimeFormat('fa-IR-u-ca-persian',{dateStyle:'long',timeStyle:'short',timeZone:'Asia/Tehran'});
 function add(parent,tag,value,cls=''){const el=document.createElement(tag);el.className=cls;el.textContent=value;parent.append(el);return el;}
 // Candidate only: detail reads the qualified catalog contract, never a quote or hold.

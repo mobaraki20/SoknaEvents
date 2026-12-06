@@ -20,7 +20,10 @@
 /* Shared product shell; all links are real installed routes. Session capability flags
    control presentation only; authorization remains in the existing server endpoints. */
 (()=>{
- const doc=document,body=doc.body;if(!body.classList.contains('product-admin'))return;
+ const doc=document,body=doc.body;
+ const management=window.SoknaRoute?.url('events.html?manage=1')||'events.html?manage=1';
+ for(const a of doc.querySelectorAll('a[href]')){const u=new URL(a.href,location.href);if(u.origin===location.origin&&(u.pathname.endsWith('/events.html')||(u.pathname.endsWith('/asset.php')&&u.searchParams.get('name')==='events.html')))a.href=management;}
+ if(!body.classList.contains('product-admin'))return;
  const header=doc.querySelector('.topbar'),main=doc.querySelector('main');if(!header||!main)return;
  const routes=[['events.html','رویدادها','calendar','nav_events'],['registration.html','ثبت‌نام‌ها','ticket','nav_registration'],['staff.html','پذیرش','scan','nav_admission'],['reports.html','گزارش‌ها','chart','nav_reports'],['users.html','کاربران و دسترسی','users','staff_admin'],['brand.html','هویت سامانه','palette','brand_settings'],['maintenance.html','نگهداری','settings','maintenance'],['events-public.html','سایت رویدادها','globe',null]];
  const paths={calendar:'M4 7h16v13H4z M4 10h16 M8 4v5 M16 4v5',ticket:'M4 5h16v5a2 2 0 0 0 0 4v5H4v-5a2 2 0 0 0 0-4z M14 6v3 M14 11v2 M14 15v3',scan:'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5 M3 12h18 M9 8v1 M15 16v1',chart:'M4 4v16h16 M8 16v-4 M12 16V8 M16 16V5',users:'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6 M3 20v-3a5 5 0 0 1 10 0v3 M16 5a3 3 0 0 1 0 6 M17 14a4 4 0 0 1 4 4v2',palette:'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 1.5 1.5 0 0 1 1-2.8h3a3 3 0 0 0 3-3c0-5-4-8.5-9-8.5z M7 11h.1 M9 7h.1 M14 7h.1 M17 11h.1',settings:'M4 5h16 M4 12h16 M4 19h16 M9 3v4 M15 10v4 M8 17v4',globe:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M3 12h18 M12 3c5 5 5 13 0 18 M12 3c-5 5-5 13 0 18',menu:'M4 6h16 M4 12h16 M4 18h16',close:'M5 5l14 14 M19 5L5 19',arrow:'M15 5l-7 7 7 7',sun:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M19 5l-2 2 M7 17l-2 2'};
@@ -31,7 +34,7 @@
  const nav=make('nav','product-nav');nav.setAttribute('aria-label','ناوبری اصلی');const navItems=[];
  for(const [i,[url,label,key,cap]] of routes.entries()){
   if(i===0||i===4||i===7){const h=make('small','nav-group',i===0?'عملیات':i===4?'مدیریت':'مخاطبان');h.dataset.group=String(i);nav.append(h);}
-  const target=window.SoknaRoute?.url(url)||url;const a=[...header.querySelectorAll('a[href]')].find(x=>x.href===new URL(target,location.href).href)||make('a','product-nav-link');a.className='product-nav-link';a.replaceChildren();a.href=target;a.hidden=true;a.append(icon(key),make('span','nav-label',label));if(url===active)a.setAttribute('aria-current','page');nav.append(a);navItems.push({a,cap,url});
+  const target=url==='events.html'?management:window.SoknaRoute?.url(url)||url;const a=[...header.querySelectorAll('a[href]')].find(x=>x.href===new URL(target,location.href).href)||make('a','product-nav-link');a.className='product-nav-link';a.replaceChildren();a.href=target;a.hidden=true;a.append(icon(key),make('span','nav-label',label));if(url===active)a.setAttribute('aria-current','page');nav.append(a);navItems.push({a,cap,url});
  }
  side.append(nav);const footer=make('div','side-bottom');footer.append(make('small','','سامانه یکپارچه رویدادها'));const version=doc.querySelector('meta[name="sokna-product-version"]');if(version){const label=make('small','','نسخه محصول: '),v=doc.createElement('bdi');v.textContent=version.content||'بدون شماره ثبت‌شده';label.append(v);footer.append(label);}side.append(footer);body.prepend(side);
  const toggle=make('button','btn shell-toggle');toggle.type='button';toggle.hidden=true;toggle.setAttribute('aria-controls',side.id);toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label','باز کردن منو');toggle.append(icon('menu'));header.prepend(toggle);
@@ -82,4 +85,26 @@ window.SoknaSeats=(()=>{
   return {selection,qty,gross,labels:()=>labels(selection().map(x=>({label:places[x.place].label,quantity:x.quantity}))),lines:()=>selection().map(x=>({price:BigInt(places[x.place].price_irr),quantity:x.quantity})),clear:()=>{selected.clear();render();update();}};
  }
  return {mount,labels};
+})();
+
+/* Shared, bounded controls; the original field and existing validators stay authoritative. */
+(()=>{
+ const doc=document,fa=n=>n.toLocaleString('fa-IR',{useGrouping:false}),digits=s=>String(s).replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c)%10));
+ const counts={capacity:[1,100000],quantity:[1,100000],qty:[1,100000],'customer-quantity':[1,10],'tariff-quota':[1,100000],'group-min':[0,100000],'gift-paid':[0,100000],'gift-free':[0,100000],'code-limit':[1,100000],'venue-section-cap':[1,100000],'venue-row-count':[1,40],'venue-seat-count':[1,100]};
+ for(const [id,range] of Object.entries(counts)){
+  const input=doc.getElementById(id);if(!input)continue;const label=doc.querySelector(`label[for="${id}"]`)?.textContent||'تعداد';const box=doc.createElement('div'),minus=doc.createElement('button'),plus=doc.createElement('button');box.className='quantity-control';
+  for(const [b,mark,word] of [[minus,'−','کاهش'],[plus,'+','افزایش']]){b.type='button';b.className='btn';b.textContent=mark;b.setAttribute('aria-label',word+' '+label);}
+  input.before(box);box.append(minus,input,plus);
+  function sync(){box.hidden=input.hidden;for(const b of [minus,plus])b.disabled=input.disabled||input.readOnly||input.hidden;}
+  function step(delta){if(input.disabled||input.readOnly||input.hidden)return;const max=Number(input.dataset.countMax||range[1]),min=range[0];if(!Number.isSafeInteger(max)||max<min)return;const raw=digits(input.value.trim()),n=/^\d+$/.test(raw)?Number(raw):min;if(!Number.isSafeInteger(n))return;const next=Math.min(max,Math.max(min,n+delta));if(String(next)===raw)return;input.value=String(next);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));}
+  minus.onclick=()=>step(-1);plus.onclick=()=>step(1);new MutationObserver(sync).observe(input,{attributes:true,attributeFilter:['disabled','readonly','hidden','data-count-max']});sync();
+ }
+ const times=new Map();
+ function addTime(input){const box=doc.createElement('div'),hour=doc.createElement('select'),minute=doc.createElement('select');box.className='time-control';const label=doc.querySelector(`label[for="${input.id}"]`);for(const [el,name,limit] of [[hour,'ساعت',24],[minute,'دقیقه',60]]){el.id=input.id+'-'+(el===hour?'hour':'minute');el.setAttribute('aria-label',(label?.textContent||'زمان')+'، '+name);for(let n=0;n<limit;n++){const opt=new Option(fa(n).padStart(2,'۰'),String(n).padStart(2,'0'));el.add(opt);}const field=doc.createElement('div'),l=doc.createElement('label');l.htmlFor=el.id;l.textContent=name;field.append(l,el);box.append(field);}input.after(box);if(label){label.htmlFor=hour.id;label.textContent=label.textContent.replace('ساعت','زمان');}input.hidden=true;input.required=false;
+  function update(){input.value=hour.value+':'+minute.value;input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));}hour.onchange=minute.onchange=update;
+  function sync(){hour.disabled=minute.disabled=input.disabled;}new MutationObserver(sync).observe(input,{attributes:true,attributeFilter:['disabled']});sync();times.set(input,{hour,minute});if(input.value)setTime(input,input.value);
+ }
+ function setTime(input,value){const x=times.get(input);if(x&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)){x.hour.value=value.slice(0,2);x.minute.value=value.slice(3,5);}}
+ for(const input of doc.querySelectorAll('input[type="time"]'))addTime(input);
+ window.SoknaInput=Object.freeze({setTime});
 })();

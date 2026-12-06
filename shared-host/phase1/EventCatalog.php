@@ -20,20 +20,22 @@ trait EventCatalog {
  }
  public function saveEvent(string $actor,string $epoch,array $b):array{
   $keys=['id','version','title','venue','starts_at','ends_at','capacity','slug','summary'];
+  $publish=array_key_exists('publish_open',$b);if($publish){if(($b['version']??null)!==0||$b['publish_open']!==true)throw new RuntimeException('invalid event');$keys[]='publish_open';}
   if(($b['version']??null)===0)$keys[]='price_irr';self::fields($b,$keys);
   $id=self::id($b['id']);$v=$b['version'];$title=trim($b['title']);$venue=trim($b['venue']);$slug=$b['slug'];$summary=$b['summary'];$cap=$b['capacity'];
   if(!is_int($v)||$v<0||$v>=2147483647||!self::privateNote($title,160)||!self::privateNote($venue,160)||!preg_match('/^[a-z0-9][a-z0-9-]{0,79}$/D',$slug)||!preg_match('/\A.{0,1000}\z/us',$summary)||preg_match('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/',$summary)||!is_int($cap)||$cap<1||$cap>100000)throw new RuntimeException('invalid event');
   $start=self::localDate($b['starts_at']);$end=self::localDate($b['ends_at']);if($start>=$end)throw new RuntimeException('invalid event');
   $price=$v===0?self::price($b['price_irr']):null;
-  return $this->atomic(function()use($actor,$epoch,$id,$v,$title,$venue,$slug,$summary,$cap,$start,$end,$price){
+  return $this->atomic(function()use($actor,$epoch,$id,$v,$title,$venue,$slug,$summary,$cap,$start,$end,$price,$publish){
    if($v===0){
     // Use the independent IAM mutex before actor, because event creation grants a new scope.
     $this->lockIamOrg($actor);$u=$this->globalActor($actor,$epoch,'events.manage');
     if($this->row('SELECT id FROM events WHERE id=?',[$id])||$this->row('SELECT event_id FROM event_public_content WHERE slug=?',[$slug]))throw new RuntimeException('event or slug already exists');
-    $this->q("INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,registration_to,admission_from,admission_to,capacity,status,registration_status,version) VALUES(?,?,?,?,'Asia/Tehran',?,?,?,?,?,?,'draft','closed',1)",[$id,$u['org_id'],$title,$venue,$start,$end,$start,$start,$end,$cap]);
+    $now=$this->moment();if($publish&&$start<=$now)throw new RuntimeException('cannot publish');
+    $this->q("INSERT INTO events(id,org_id,title,venue,timezone,starts_at,ends_at,registration_to,admission_from,admission_to,capacity,status,registration_status,version) VALUES(?,?,?,?,'Asia/Tehran',?,?,?,?,?,?,?,?,1)",[$id,$u['org_id'],$title,$venue,$start,$end,$start,$start,$end,$cap,$publish?'scheduled':'draft',$publish?'open':'closed']);
     $this->q('INSERT INTO event_access VALUES(?,?)',[$actor,$id]);
     $this->q("INSERT INTO ticket_types(id,event_id,name,price_irr,enabled) VALUES(?,?,'بلیت عمومی',?,1)",[self::uuid(),$id,$price]);
-    $this->q("INSERT INTO event_public_content(event_id,slug,visibility,summary,version) VALUES(?,?,'draft',?,1)",[$id,$slug,$summary]);
+    $this->q('INSERT INTO event_public_content(event_id,slug,visibility,summary,publish_at,version) VALUES(?,?,?,?,?,1)',[$id,$slug,$publish?'public':'draft',$summary,$publish?$now:null]);
     $ev=['org_id'=>$u['org_id']];$next=1;
    }else{
     $ev=$this->lockScope($actor,$epoch,$id,'events.manage');
@@ -49,6 +51,7 @@ trait EventCatalog {
     $this->q('UPDATE event_public_content SET summary=?,version=version+1 WHERE event_id=?',[$summary,$id]);$next=$v+1;
    }
    $this->audit($ev,$actor,$v===0?'event.created':'event.edited','event',$id,self::uuid(),$this->moment());
+   if($publish)$this->audit($ev,$actor,'event.publish_open','event',$id,self::uuid(),$this->moment());
    return ['id'=>$id,'version'=>$next];
   });
  }
@@ -90,8 +93,12 @@ trait EventCatalog {
    if((int)$ev['version']!==$version||$version>=2147483647||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
    if(!$this->row("SELECT event_id FROM event_public_content WHERE event_id=? AND visibility IN('draft','public')",[$event]))throw new RuntimeException('unsupported content');
    $enabled=$this->row('SELECT id FROM ticket_types WHERE event_id=? AND enabled=1 LIMIT 1',[$event]);
-   if(in_array($action,['schedule','open','publish'],true)&&!$this->seatSalesEnabled())$this->seatPlanningOnly($event);
+   if(in_array($action,['schedule','open','publish','publish_open'],true)&&!$this->seatSalesEnabled())$this->seatPlanningOnly($event);
    switch($action){
+    case 'publish_open':
+     if($ev['starts_at']<=$now||$ev['ends_at']<=$now||($ev['registration_to']!==null&&$ev['registration_to']<=$now)||!$enabled)throw new RuntimeException('cannot publish');
+     $this->q("UPDATE events SET status='scheduled',registration_status='open' WHERE id=?",[$event]);
+     $this->q("UPDATE event_public_content SET visibility='public',publish_at=?,version=version+1 WHERE event_id=?",[$now,$event]);break;
     case 'schedule':if($ev['status']!=='draft'||$ev['starts_at']<=$now||!$enabled)throw new RuntimeException('cannot schedule');$this->q("UPDATE events SET status='scheduled' WHERE id=?",[$event]);break;
     case 'open':if($ev['status']!=='scheduled'||$ev['starts_at']<=$now||($ev['registration_to']!==null&&$ev['registration_to']<=$now))throw new RuntimeException('cannot open');$this->q("UPDATE events SET registration_status='open' WHERE id=?",[$event]);break;
     case 'close':$this->q("UPDATE events SET registration_status='closed' WHERE id=?",[$event]);break;

@@ -10,7 +10,7 @@ def exercise(port,form,out,check,sales_enabled=False):
   browser=p.chromium.launch(headless=True,executable_path=os.environ.get('SOKNA_CHROMIUM') or None,args=['--no-sandbox','--no-proxy-server','--host-resolver-rules=MAP root.qa.invalid 127.0.0.1'])
   ctx=browser.new_context(ignore_https_errors=True,viewport={'width':1440,'height':1000},color_scheme='light');page=ctx.new_page();page.set_default_timeout(12000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   # Browser network requests use the disposable Apache virtual host. No provider traffic.
-  page.goto(origin+'/events.html');expect(page.locator('#login')).to_be_visible()
+  page.goto(origin+'/events.html?manage=1');expect(page.locator('#login')).to_be_visible()
   page.locator('#username').fill(form['admin_user']);page.locator('#password').fill(form['admin_password']);page.locator('#login button').click();expect(page.locator('#venue-open')).to_be_visible();page.locator('#venue-open').click();expect(page.locator('#venue-panel')).to_be_visible()
   def fill(n,v):page.locator('#venue-'+n).fill(str(v))
   def click(n):page.locator('#venue-'+n).click()

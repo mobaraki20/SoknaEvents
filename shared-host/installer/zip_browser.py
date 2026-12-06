@@ -49,7 +49,7 @@ def exercise(port,fields,out,check):
     h=api('hold',{'event':eid,'type':cat['types'][0]['id'],'first':first,'last':last,'phone':None,'source':'in_person','quantity':qty,'key':uuid.uuid4().hex},csrf);api('confirm',{'event':eid,'reservation':h['reservation_id'],'amount_irr':str(6500000*qty),'method':'cash','reference':None,'key':uuid.uuid4().hex},csrf)
    check(label+' real installed product report',api('report/summary',{'event':eid},csrf)['confirmed_people']==3)
    for name in ('events','registration','staff','reports','users','brand','maintenance','events-public'):
-    page.goto(root+'/'+name+'.html',wait_until='domcontentloaded')
+    page.goto(root+'/'+name+'.html'+('?manage=1' if name=='events' else ''),wait_until='domcontentloaded')
     if name!='events-public':expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
     if name in ('registration','staff','reports'):page.locator('#event').select_option(eid)
     if name=='events':expect(page.locator('#cards')).to_contain_text('ورکشاپ آزمایشی عطرسازی')

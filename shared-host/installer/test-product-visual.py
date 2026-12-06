@@ -34,7 +34,7 @@ try:
   page=ctx.new_page();page.set_default_timeout(15000)
   page.on("pageerror",lambda e:errors.append(str(e)))
   for name in ("events","registration","staff","reports","users","brand","maintenance","events-public"):
-   page.set_viewport_size({"width":1440,"height":1000});page.goto(root+"/"+name+".html",wait_until="domcontentloaded");print("VISUAL",name,flush=True)
+   page.set_viewport_size({"width":1440,"height":1000});page.goto(root+"/"+name+".html"+("?manage=1" if name=="events" else ""),wait_until="domcontentloaded");print("VISUAL",name,flush=True)
    if name!="events-public":expect(page.locator("body")).to_have_class(__import__("re").compile(r"\bproduct-auth\b"))
    if name in ("registration","staff","reports"):
     page.locator("#event").select_option(event)

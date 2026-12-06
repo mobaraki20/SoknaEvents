@@ -4,7 +4,7 @@ namespace SoknaEvents\Install;
 use PDO;use RuntimeException;use Throwable;
 final class Installer {
  public const RELEASE='shared-host-first-use-qa1'; // historical data compatibility contract
- public const PRODUCT_VERSION='0.5.3';
+ public const PRODUCT_VERSION='0.5.4';
  public const BUILD_ID='unbound'; // factory substitutes the exact source commit
 
  private const MYSQL_PAYMENT="ALTER TABLE payment_entries DROP CHECK \x60payment_entries_chk_3\x60, ADD CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))";
@@ -154,6 +154,7 @@ final class Installer {
   }
   $gate=$this->readPrivate('install-token.json');if($token===null||!is_string($gate['sha256']??null)||strlen($token)!==64||!hash_equals($gate['sha256'],hash('sha256',$token)))throw new RuntimeException('invalid_token');
  }
+ public static function validInitialPassword(string $pass):bool{return preg_match('/\A.{8,}\z/us',$pass)===1&&strlen($pass)<=256&&!str_contains($pass,"\0");}
  public function run(array $b,?string $token,string $origin,string $prefix,string $schema):array{
   $lock=$this->lock();
   try{
@@ -161,7 +162,7 @@ final class Installer {
    $this->authorizeSetup($token,'install',$origin,$prefix);
    if(in_array(false,self::requirements(),true))throw new RuntimeException('requirements');
    $name=trim($b['admin_user']??'');$pass=$b['admin_password']??'';$brand=trim($b['brand']??'');
-   if(!preg_match('/^[a-z][a-z0-9._-]{2,63}$/D',$name)||strlen($pass)<16||strlen($pass)>256||str_contains($pass,"\0")||!preg_match('//u',$pass)||!preg_match('/\A[^\p{Cc}]{1,120}\z/u',$brand))throw new RuntimeException('admin_fields');
+   if(!preg_match('/^[a-z][a-z0-9._-]{2,63}$/D',$name)||!self::validInitialPassword($pass)||!preg_match('/\A[^\p{Cc}]{1,120}\z/u',$brand))throw new RuntimeException('admin_fields');
    $p=self::installConnection($b,$schema);$sql=self::statements($schema,self::databaseEngine($p));$digest=hash('sha256',$schema);
    $target=hash('sha256',json_encode([$b['db_host'],$b['db_port'],$b['db_name'],$b['db_user'],$origin,$prefix,...(self::schemaHasPayment($schema)?[self::databaseEngine($p)]:[])],JSON_THROW_ON_ERROR));
    // Database advisory lock also prevents two different package copies installing into the same DB.

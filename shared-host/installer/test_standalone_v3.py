@@ -76,14 +76,49 @@ def browser_exercise(port,fields,modes,check,evidence=None):
                 url=f'https://{host}:{port}{prefix}/';page.goto(url,wait_until='domcontentloaded');expect(page.locator('body')).to_have_attribute('data-ready','1');assert not urllib.parse.urlsplit(page.url).fragment and not urllib.parse.urlsplit(page.url).query
                 page.locator('#next').click();page.locator('#next').click();expect(page.locator('[data-step="2"]')).to_be_visible()
                 check(db+' browser automatic routing and no extra file/key input',page.locator('[name=token],#install-key-file,[name=routing_proof],[name=root_proof]').count()==0)
-                cfg=fields(db)
+                cfg=fields(db)|{'admin_password':'abcdefgh'}
                 if evidence is not None:evidence.mkdir(parents=True,exist_ok=True);page.screenshot(path=str(evidence/(db+'-database.png')))
                 for name in ['db_host','db_port','db_name','db_user','db_password']:page.locator(f'[name="{name}"]').fill(cfg[name])
                 page.locator('#db-test').click();expect(page.locator('#db-result')).to_have_class(re.compile(r'\bsuccess\b'));page.locator('#next').click()
                 for name in ['brand','admin_user','admin_password']:page.locator(f'[name="{name}"]').fill(cfg[name])
-                page.locator('#next').click();page.locator('#install-submit').click();expect(page.locator('#enter')).to_be_visible(timeout=60000);
+                page.locator('[name=admin_password]').fill('1234567');page.locator('#next').click();expect(page.locator('[data-step="3"]')).to_be_visible();page.locator('[name=admin_password]').fill(cfg['admin_password']);page.locator('#next').click();check(db+' seven rejected eight plain characters accepted',True);page.locator('#install-submit').click();expect(page.locator('#enter')).to_be_visible(timeout=60000);
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-installed.png')))
                 page.locator('#enter').click();expect(page.locator('#login')).to_be_visible();page.locator('#username').fill(cfg['admin_user']);page.locator('#password').fill(cfg['admin_password']);page.locator('#login button').click();expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-manager.png')))
-                check(db+' browser actual login after automatic selection',not errors and page.locator('body').is_visible());ctx.close()
+                check(db+' browser actual login after automatic selection',not errors and page.locator('body').is_visible());eux_browser(page,ctx,url,db,check,evidence);check(db+' E-UX browser no JS errors',not errors);ctx.close()
         finally:browser.close()
+
+def eux_browser(page,ctx,url,db,check,evidence):
+    """Real browser against installed synthetic product. Camera callback is a test double,
+    never represented as a physical camera test. No real services or owner data."""
+    from playwright.sync_api import expect
+    import uuid
+    def asset(name,**query):return url+'asset.php?'+urllib.parse.urlencode({'name':name,**query})
+    def shot(name):
+        g=page.evaluate('({width:innerWidth,scroll:document.documentElement.scrollWidth,dir:document.documentElement.dir})')
+        check(db+' '+name+' RTL without page overflow',g['dir']=='rtl' and g['scroll']<=g['width']+1)
+        if evidence is not None:page.screenshot(path=str(evidence/(db+'-eux-'+name+'.png')),full_page=True,animations='disabled')
+    page.goto(url);expect(page.locator('#public-events')).to_be_visible();expect(page.locator('#manage-entry')).to_be_visible();check(db+' root public even with manager session',page.locator('#login').count()==0);page.locator('#manage-entry').click();expect(page.locator('#new')).to_be_visible()
+    page.locator('#new').click();expect(page.locator('#editor')).to_be_visible();page.locator('#title').fill('رویداد آزمایشی ساده');page.locator('#venue').fill('سالن نمونه');page.locator('#capacity').fill('30');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('افزایش')).click();expect(page.locator('#capacity')).to_have_value('31');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('کاهش')).click();expect(page.locator('#capacity')).to_have_value('30')
+    # Browse a future month without accidentally committing a date, then choose a day.
+    start=page.locator('#start-date');before=page.locator('#start-date-month').input_value();start.locator('summary').click();start.get_by_role('button',name='ماه بعد').click();expect(page.locator('#start-date-month')).to_have_value(before);start.locator('.jalali-grid button').first.click();expect(page.locator('#end-date-month')).to_have_value(page.locator('#start-date-month').input_value());page.locator('#start-time-hour').select_option('17');page.locator('#start-time-minute').select_option('30');page.locator('#end-time-hour').select_option('19');page.locator('#end-time-minute').select_option('45');expect(page.locator('#start-time')).to_have_value('17:30');expect(page.locator('#end-time')).to_have_value('19:45');check(db+' bounded date time quantity controls',True);page.locator('#price').fill('650000');shot('event-editor')
+    changes=[]
+    def mutation(r):
+        route=urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get('route',[''])[0]
+        if r.method=='POST' and route in ('manage/save','manage/action'):changes.append(route)
+    page.on('request',mutation);page.once('dialog',lambda dialog:dialog.accept());page.locator('#save-publish').click();expect(page.locator('#cards')).to_contain_text('رویداد آزمایشی ساده');check(db+' UI creates publishes opens in one request',changes==['manage/save']);shot('events')
+    def api(name,body=None):
+        r=page.evaluate('''async ({name,body})=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/'+name,body===null?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)});return [r.status,await r.json()]}''',{'name':name,'body':body});assert r[0]==200,(name,r[0]);return r[1]
+    e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id'];cat=api('registration/catalog',{'event':eid});hold=api('hold',{'event':eid,'type':cat['types'][0]['id'],'first':'نمونه','last':'آزمایشی','phone':None,'source':'in_person','quantity':2,'key':uuid.uuid4().hex});res=hold['reservation_id'];api('confirm',{'event':eid,'reservation':res,'amount_irr':'13000000','method':'cash','reference':None,'key':uuid.uuid4().hex});ticket=api('ticket/retrieve',{'event':eid,'reservation':res});token=ticket['token']
+    for name in ('registration','reports','users','brand','maintenance'):
+        page.goto(asset(name+'.html'));expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
+        if name in ('registration','reports'):page.locator('#event').select_option(eid);expect(page.locator('#event')).to_have_value(eid)
+        shot(name)
+    page.goto(asset('staff.html'));expect(page.locator('#work')).to_be_visible();page.locator('#event').select_option(eid);previews=[];admissions=[]
+    def scanreq(r):
+        route=urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get('route',[''])[0]
+        if route=='qr/preview' and r.method=='POST':previews.append(1)
+        if route=='qr/admit' and r.method=='POST':admissions.append(1)
+    page.on('request',scanreq);page.evaluate('(token)=>{camera.read(token);camera.read(token)}',token);expect(page.locator('#ticket-status')).to_have_text('پذیرش بسته است');expect(page.locator('#token')).to_have_value(token);check(db+' camera callback automatically previews once without admission',len(previews)==1 and not admissions);expect(page.locator('#admit')).to_be_hidden();page.locator('#token').fill('a'*64);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('نامعتبر');check(db+' manual invalid ticket remains available',len(previews)==2 and not admissions);shot('staff')
+    # Public catalog with fresh session (no manager cookie).
+    public=ctx.browser.new_context(ignore_https_errors=True,viewport=page.viewport_size);p=public.new_page();p.goto(url);expect(p.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');expect(p.locator('#manage-entry')).to_be_visible();public.close();page.goto(url);expect(page.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');shot('public')
