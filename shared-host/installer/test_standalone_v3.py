@@ -169,6 +169,24 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg):
     expect(page.locator('#adjustment')).to_be_hidden();expect(page.locator('#note')).to_contain_text('ثبت برگشت وجه انجام شد')
     d=api('adjustment/detail',{'event':eid,'reservation':res})
     check(db+' actual cancellation and Persian decimal-toman refund exactly 1234501 rial',d['finance']['refunded_irr']=='1234501' and d['status']=='cancelled')
+    # Contrast and focus on real loaded UI; change presentation only, not saved brand settings.
+    brand=api('public/brand')
+    contrast=page.evaluate("""brand=>{
+      const root=document.documentElement,old=root.dataset.theme,rows=[];
+      const lum=hex=>{const c=hex.trim().match(/^#([a-f0-9]{6})$/i);if(!c)throw Error('color '+hex);return [0,2,4].map(i=>parseInt(c[1].slice(i,i+2),16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0)};
+      for(const theme of ['light','dark'])for(const palette of ['teal','navy','plum','charcoal']){
+        root.dataset.theme=theme;window.SoknaBrand.apply({...brand,palette});const style=getComputedStyle(root);
+        for(const [fg,bg] of [['brand','surface'],['brand','bg'],['brand','brand-soft'],['brand-strong','surface'],['muted','surface'],['text','surface'],['on-primary','primary']]){
+          const a=lum(style.getPropertyValue('--sc-'+fg)),b=lum(style.getPropertyValue('--sc-'+bg));rows.push({theme,palette,fg,bg,ratio:(Math.max(a,b)+.05)/(Math.min(a,b)+.05)});
+        }
+      }
+      root.dataset.theme=old;window.SoknaBrand.apply(brand);return rows;
+    }""",brand)
+    check(db+' all four brand palettes light and dark main text/link/button token contrast >= 4.5:1',len(contrast)==56 and min(x['ratio'] for x in contrast)>=4.5)
+    page.locator('.skip-link').focus()
+    check(db+' keyboard skip-link visible on focus',page.evaluate("document.activeElement.classList.contains('skip-link') && getComputedStyle(document.activeElement).clipPath==='none'"))
+    page.locator('.skip-link').blur()
+    if evidence is not None:(evidence/(db+'-eux-contrast.json')).write_text(json.dumps(contrast,indent=2))
     # Fresh browser with a genuine limited role. No manager cookies.
     roles={r['name']:r['id'] for r in api('iam/list',{})['roles']}
     username='qa-report-reader';password='Disposable browser report reader 054!'

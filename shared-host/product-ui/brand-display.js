@@ -5,8 +5,7 @@
  function name(v){return typeof v==='string'&&v.length>0&&[...v].length<=120&&!/[\x00-\x1f\x7f]/.test(v);}
  function validate(v){return v&&Number.isSafeInteger(v.revision)&&v.revision>0&&name(v.display_name)&&name(v.product_name)&&Object.hasOwn(colors,v.palette)&&typeof v.phone==='string'&&(v.phone===''||/^\+?[0-9]{7,15}$/.test(v.phone))&&typeof v.email==='string'&&(v.email===''||v.email.length<=120&&/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(v.email))&&(v.logo_id===null||typeof v.logo_id==='string'&&uuid.test(v.logo_id));}
  function apply(v){if(!validate(v))return false;
-  const root=document.documentElement;const page=document.querySelector('main h1')?.textContent?.trim();if(page)document.title=page+' | '+v.product_name;const [main,hover,strong,soft]=colors[v.palette];
-  for(const [k,val] of Object.entries({'--sc-brand':main,'--sc-brand-hover':hover,'--sc-brand-strong':strong,'--sc-brand-soft':soft}))root.style.setProperty(k,val);
+  const root=document.documentElement;const page=document.querySelector('main h1')?.textContent?.trim();if(page)document.title=page+' | '+v.product_name;root.dataset.brandPalette=v.palette;
   for(const el of document.querySelectorAll('.topbar .context b')){el.textContent=v.display_name;el.style.overflowWrap='anywhere';}
   for(const el of document.querySelectorAll('.topbar .context .product')){el.textContent=v.product_name;el.style.overflowWrap='anywhere';}
   for(const img of document.querySelectorAll('.topbar .context img')){img.style.objectFit='contain';img.onerror=()=>{img.onerror=null;img.src=window.SoknaRoute?.url('brand-icon.png')||'brand-icon.png';};const url=v.logo_id?'api/brand/logo?id='+v.logo_id:'brand-icon.png';img.src=window.SoknaRoute?.url(url)||url;}

@@ -37,3 +37,6 @@
  #report-print-snapshot .report-print-foot{font-size:9pt;line-height:1.6}
  #report-print-snapshot .muted,#report-print-snapshot small{color:#344b46!important}
 }
+
+/* Historical report identity retains its original print palette on a readable surface. */
+html[data-theme="dark"] .report-brand-snapshot:not(:empty){background:#fff;color:#17312e;padding:10px;border-radius:8px}
