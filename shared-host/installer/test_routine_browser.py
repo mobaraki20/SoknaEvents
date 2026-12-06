@@ -54,7 +54,7 @@ def routine_browser(page,ctx,url,db,check,evidence,cfg,package):
     p=ctx.new_page();p.on('pageerror',lambda e:errors.append(str(e)))
     r=p.goto(route_url);assert r.status==200
     expect(p.locator('#current')).to_have_text(source);expect(p.locator('#archive')).to_be_enabled();check(db+' fresh installed signed routine gateway ready',True)
-    p.goto(url+'asset.php?name=maintenance.html');expect(p.locator('#routine-link')).to_be_visible();p.locator('#routine-link').click();expect(p.locator('#archive')).to_be_enabled();shot(p,'ready')
+    p.goto(url+'asset.php?name=maintenance.html');expect(p.locator('#routine-link')).to_be_visible();p.locator('#routine-link').click();expect(p.locator('#archive')).to_be_enabled();expect(p.locator('label[for=archive]')).to_have_text('انتخاب فایل ZIP');expect(p.locator('#archive-name')).to_have_text('فایلی انتخاب نشده است.');shot(p,'ready')
     check(db+' routine update no emergency credential and one explicit confirmation',p.locator('[name=recovery_key]').count()==0 and p.locator('#start').count()==1)
     # Reject an altered signature before confirmation; no mutation.
     corrupt=io.BytesIO()
@@ -62,7 +62,7 @@ def routine_browser(page,ctx,url,db,check,evidence,cfg,package):
         for i in z.infolist():
             b=z.read(i.filename);o.writestr(i,bytes([b[0]^1])+b[1:] if i.filename=='manifest.sig' else b)
     p.locator('#archive').set_input_files({'name':'damaged.zip','mimeType':'application/zip','buffer':corrupt.getvalue()});expect(p.locator('#error')).to_be_visible();expect(p.locator('#confirmation')).to_be_hidden();shot(p,'invalid')
-    p.locator('#archive').set_input_files(good);expect(p.locator('#start')).to_be_enabled();expect(p.locator('#target')).to_have_text(target);expect(p.locator('#current')).to_have_text(source);shot(p,'confirmed-package')
+    p.locator('#archive').set_input_files(good);expect(p.locator('#start')).to_be_enabled();expect(p.locator('#target')).to_have_text(target);expect(p.locator('#current')).to_have_text(source);expect(p.locator('#archive-name')).to_have_text(good['name']);expect(p.locator('#refresh')).to_be_disabled();shot(p,'confirmed-package')
     # Commit prepare exactly once on the real server, then deliberately lose its response.
     # A probe is temporarily prevented from reaching the server until a new browser session.
     prepared=[];attempts=[]
@@ -71,7 +71,14 @@ def routine_browser(page,ctx,url,db,check,evidence,cfg,package):
         if req.method=='POST' and b'name="action"' in body and re.search(rb'name="action"\r?\n\r?\nnext\r?\n',body):
             phase='probing' if re.search(rb'name="phase"\r?\n\r?\nprobing\r?\n',body) else 'staged';attempts.append(phase)
             if phase=='staged':
-                assert not prepared,'prepare replayed after lost response';res=r.fetch(timeout=60000);assert res.ok and res.json()['routine']['state']=='probing';prepared.append(True)
+                assert not prepared,'prepare replayed after lost response'
+                # APIRequestContext does not inherit Chromium's test DNS resolver.
+                parsed=urllib.parse.urlsplit(req.url)
+                assert parsed.scheme=='https' and (parsed.hostname=='localhost' or parsed.hostname.endswith('.qa.invalid')) and parsed.port
+                headers=req.all_headers();headers['host']=parsed.netloc
+                destination=urllib.parse.urlunsplit(('https','127.0.0.1:'+str(parsed.port),parsed.path,parsed.query,''))
+                res=r.fetch(url=destination,headers=headers,timeout=60000,max_redirects=0)
+                assert res.ok and res.json()['routine']['state']=='probing';prepared.append(True)
             r.abort('failed');return
         r.continue_()
     p.route(route_url,fault);p.locator('#start').click();expect(p.locator('#status')).to_contain_text('نقطه بازگشت ثبت شده',timeout=60000);check(db+' actual lost prepare response reconciled from server without duplicate prepare',len(prepared)==1 and attempts.count('staged')==1);expect(p.locator('#error')).to_contain_text('ادامه خودکار متوقف شده است',timeout=30000);expect(p.locator('#status')).to_contain_text('نقطه بازگشت ثبت شده');shot(p,'paused')
