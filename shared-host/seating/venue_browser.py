@@ -14,9 +14,9 @@ def exercise(port,form,out,check,sales_enabled=False):
   page.locator('#username').fill(form['admin_user']);page.locator('#password').fill(form['admin_password']);page.locator('#login button').click();expect(page.locator('#venue-open')).to_be_visible();page.locator('#venue-open').click();expect(page.locator('#venue-panel')).to_be_visible()
   def fill(n,v):page.locator('#venue-'+n).fill(str(v))
   def click(n):page.locator('#venue-'+n).click()
-  fill('name','سالن تئاتر آزمایشی سکنا');fill('location','سالن نمونه · داده آزمایشی');fill('section-name','جایگاه اصلی');click('section-add');fill('row-count',4);fill('seat-count',10);page.locator('#venue-placement summary').click();fill('aisle-after',5);click('rows-add')
+  fill('name','سالن تئاتر آزمایشی سکنا');fill('location','سالن نمونه · داده آزمایشی');fill('section-name','جایگاه اصلی');click('section-add');fill('row-count',2);fill('seat-count',10);page.locator('#venue-placement summary').click();fill('aisle-after',5);click('rows-add');expect(page.locator('#venue-row-label')).to_have_value('C');click('rows-add');expect(page.locator('#venue-row-label')).to_have_value('E');check('two successive automatic row batches continue labels and avoid overlap',True)
   expect(page.locator('.venue-seat')).to_have_count(40);page.locator('.venue-seat').first.click();click('seats-block');expect(page.locator('.venue-seat.blocked')).to_have_count(1)
-  page.locator('#venue-kind').select_option('general');fill('section-name','ایستاده');fill('section-cap',20);fill('x',2);fill('y',8);click('section-add');expect(page.locator('.venue-general')).to_have_count(1)
+  page.locator('#venue-kind').select_option('general');fill('section-name','ایستاده');fill('section-cap',20);page.locator('#venue-position-manual').check();fill('x',2);fill('y',8);click('section-add');expect(page.locator('.venue-general')).to_have_count(1)
   page.locator('details').filter(has_text='صحنه، راهرو، ورودی و خروجی').locator('summary').click();click('marker-add');expect(page.locator('.venue-marker.stage')).to_have_count(1);click('save');expect(page.locator('#note')).to_contain_text('ذخیره شد');check('actual browser creates and stores mixed venue',True)
   page.evaluate('document.fonts.ready');check('actual Vazirmatn loaded',page.evaluate("document.fonts.check('16px Vazirmatn')"))
   findings=[]

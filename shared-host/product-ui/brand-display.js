@@ -110,3 +110,10 @@ window.SoknaSeats=(()=>{
 
 /* Shared money entry: exact toman input -> canonical integer rial, never floating point. */
 window.SoknaMoney=Object.freeze({tomanToRial(value){if(typeof value!=='string')return null;const s=value.trim().replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c)%10)).replace('٫','.');if(!/^(0|[1-9][0-9]{0,16})(?:\.[0-9])?$/.test(s))return null;const [a,b='0']=s.split('.'),n=BigInt(a)*10n+BigInt(b);return n<=100000000000000000n?String(n):null;}});
+
+// An event shortcut carries selection only, never authorization or customer/ticket data.
+window.SoknaEventContext=Object.freeze({
+ requested(){return /^#event=([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(location.hash)?.[1]||'';},
+ url(page,id){if(!['registration.html','reports.html','staff.html'].includes(page)||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)))throw Error('event shortcut');return (window.SoknaRoute?.url(page)||page)+'#event='+id;},
+ remember(id){if(id&&!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))return;history.replaceState(null,'',location.pathname+location.search+(id?'#event='+id:''));}
+});

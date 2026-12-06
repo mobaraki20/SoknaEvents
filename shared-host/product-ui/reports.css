@@ -40,3 +40,5 @@
 
 /* Historical report identity retains its original print palette on a readable surface. */
 html[data-theme="dark"] .report-brand-snapshot:not(:empty){background:#fff;color:#17312e;padding:10px;border-radius:8px}
+
+@media screen{#finance .report-net{border-color:var(--sc-brand);background:var(--sc-surface);border-inline-start:4px solid var(--sc-brand)}#finance .report-net strong{color:var(--sc-brand-strong)}#finance-panel,#seat-report{scroll-margin-block:16px}}

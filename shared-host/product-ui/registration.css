@@ -33,3 +33,7 @@
 
 /* Task-specific sale panel, compact reservation actions and consistent search field. */
 .sale-panel{background:var(--sc-surface);padding:12px 16px}.sale-panel>form{min-width:0}.reservation-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.reservation-actions>.btn{width:100%;min-height:44px;min-width:0;justify-self:stretch;white-space:normal;overflow-wrap:anywhere;padding-inline:8px}.lookup-search input[type=search]{min-height:44px;border:1px solid var(--sc-border-strong);border-radius:var(--sc-radius-sm);padding:8px 10px;background:var(--sc-surface);color:var(--sc-text);font:inherit}.sale-panel summary{color:var(--sc-brand-strong)}@media(max-width:350px){.reservation-actions{grid-template-columns:1fr}}
+
+.reservation-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}.reservation-head b{font-size:var(--sc-text-md);line-height:1.55}.reservation-head .chip{flex:none}.reservation-row{gap:8px;padding:14px}.reservation-actions>.btn.primary{font-weight:700}#received-full{justify-self:start;min-height:44px}#confirm-due{font-weight:700;font-size:var(--sc-text-lg)}
+
+#adjust-full{justify-self:start;min-height:44px}
