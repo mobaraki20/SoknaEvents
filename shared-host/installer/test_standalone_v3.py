@@ -115,7 +115,7 @@ def eux_browser(page,ctx,url,db,check,evidence):
         if name in ('registration','reports'):
             page.locator('#event').select_option(eid);expect(page.locator('#event')).to_have_value(eid)
             if name=='reports':
-                expect(page.locator('#report')).to_be_visible();expect(page.locator('#event-title')).to_have_text('رویداد آزمایشی ساده')
+                expect(page.locator('#report')).to_be_visible();expect(page.locator('#event-title')).to_have_text('رویداد آزمایشی ساده · برنامه‌ریزی‌شده')
             else:
                 expect(page.locator('#hold')).to_be_visible();expect(page.locator('#reservations')).to_be_visible()
                 page.locator('#first').fill('رزرو');page.locator('#last').fill('میان‌بر');page.locator('#quantity').fill('1');page.locator('#source').select_option('in_person');page.locator('#submit-hold').click();expect(page.locator('#recent-reservation-action')).to_have_text('ادامه برای تأیید همین رزرو');page.locator('#recent-reservation-action').click();expect(page.locator('#confirm')).to_be_visible();expect(page.locator('#confirm-person')).to_contain_text('رزرو میان‌بر');expect(page.locator('#received')).to_have_value('');expect(page.locator('#submit-confirm')).to_be_disabled();page.locator('#received').fill('650000');page.locator('#method').select_option('cash');page.locator('#ack').check();page.locator('#submit-confirm').click();expect(page.locator('#recent-reservation-action')).to_have_text('نمایش بلیت همین رزرو');page.locator('#recent-reservation-action').click();expect(page.locator('#ticket-card')).to_be_visible();check(db+' actual hold confirm and exact ticket shortcut, explicit amount and acknowledgment',True);shot('registration-ticket');page.locator('#ticket-close').click()
