@@ -6,7 +6,7 @@ require_once __DIR__.'/SmsContract.php';
 /** Candidate only. Trusted transport; durable claim before send. Never resend unknown. */
 final class TicketSmsService {
  public function __construct(private TransactionCore $core,private string $provider,private string $account,private string $template,private string $base,private \Closure $send,private ?\Closure $report=null){
-  if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9_-]+)*/events-public\.html$~D',$base))throw new RuntimeException('sms configuration');
+  if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9_-]+)*/(?:events-public\.html|asset\.php\?name=events-public\.html)$~D',$base))throw new RuntimeException('sms configuration');
  }
  public function request(string $phone,string $res,string $key):array{
   $a=$this->core->claimTicketSms($phone,$res,$key,$this->provider,$this->account,$this->template);

@@ -27,11 +27,19 @@ trait ReadBoundary {
    foreach($rows as &$r){$r['price_irr']=(string)$r['price_irr'];$r['complimentary_allowed']=$guest;$r['discount_allowed']=$discount;}unset($r);$map=$this->seatingView($ev,$this->moment());return ['types'=>$rows]+($map?['seating'=>$map]:[]);
   });
  }
- public function registrationPage(string $actor,string $epoch,string $event,?string $after,int $limit):array{
+ public function registrationPage(string $actor,string $epoch,string $event,?string $after,int $limit,?string $query=null):array{
   if($after!==null)self::id($after);if($limit<1||$limit>50)throw new RuntimeException('invalid limit');
-  return $this->atomic(function()use($actor,$epoch,$event,$after,$limit){
+  $query=$query===null?'':trim($query);if(strlen($query)>640||!preg_match('//u',$query))throw new RuntimeException('invalid query');
+  $filter='';$params=[$event];if($after!==null)$params[]=$after;
+  if($query!==''){
+   if(preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iD',$query)){$filter=' AND r.id=?';$params[]=strtolower($query);}
+   else{$normalized=strtr($query,['ي'=>'ی','ى'=>'ی','ك'=>'ک',"\u{200C}"=>' ',"\u{200D}"=>' ']);$terms=preg_split('/\s+/u',trim($normalized),-1,PREG_SPLIT_NO_EMPTY);if(!$terms||count($terms)>8)throw new RuntimeException('invalid query');
+    // Literal substring matching, no wildcard or dynamic user SQL; keep event ACL and cursor.
+    foreach($terms as $term){$filter.=" AND LOCATE(?,REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CONCAT_WS(' ',r.first_name_snapshot,r.last_name_snapshot),'ي','ی'),'ى','ی'),'ك','ک'),'‌',' '),'‍',' '))>0";$params[]=$term;}}
+  }
+  return $this->atomic(function()use($actor,$epoch,$event,$after,$limit,$filter,$params){
    $this->lockScope($actor,$epoch,$event,'reservations.write');
-   $rows=$this->q("SELECT r.id,r.first_name_snapshot AS first,r.last_name_snapshot AS last,r.status,r.quantity,r.expires_at,r.category,r.inviter_name AS inviter,r.complimentary_reason,r.manual_discount_reason,r.automatic_offer,(SELECT SUM(i.line_total_irr) FROM reservation_items i WHERE i.reservation_id=r.id AND i.event_id=r.event_id) amount_irr,(SELECT SUM(i.discount_irr) FROM reservation_items i WHERE i.reservation_id=r.id AND i.event_id=r.event_id) discount_irr FROM reservations r WHERE r.event_id=?".($after===null?'':' AND r.id>?')." ORDER BY r.id LIMIT ".($limit+1),$after===null?[$event]:[$event,$after])->fetchAll(PDO::FETCH_ASSOC);
+   $rows=$this->q("SELECT r.id,r.first_name_snapshot AS first,r.last_name_snapshot AS last,r.status,r.quantity,r.expires_at,r.category,r.inviter_name AS inviter,r.complimentary_reason,r.manual_discount_reason,r.automatic_offer,(SELECT SUM(i.line_total_irr) FROM reservation_items i WHERE i.reservation_id=r.id AND i.event_id=r.event_id) amount_irr,(SELECT SUM(i.discount_irr) FROM reservation_items i WHERE i.reservation_id=r.id AND i.event_id=r.event_id) discount_irr FROM reservations r WHERE r.event_id=?".($after===null?'':' AND r.id>?').$filter." ORDER BY r.id LIMIT ".($limit+1),$params)->fetchAll(PDO::FETCH_ASSOC);
    $next=count($rows)>$limit?$rows[$limit-1]['id']:null;$rows=array_slice($rows,0,$limit);
    foreach($rows as &$r){$r['quantity']=(int)$r['quantity'];$r['expires_at']=self::iso($r['expires_at']);foreach(['amount_irr','discount_irr'] as $k)$r[$k]=$r[$k]===null?null:(string)$r[$k];$r['automatic_offer']=$r['automatic_offer']===null?null:json_decode($r['automatic_offer'],true,16,JSON_THROW_ON_ERROR);$seats=$this->allocationLabels($event,$r['id']);if($seats)$r['seats']=$seats;}unset($r);
    return ['rows'=>$rows,'next'=>$next];

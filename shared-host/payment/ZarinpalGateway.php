@@ -8,7 +8,7 @@ require_once __DIR__.'/PaymentCoordinator.php';
 final class ZarinpalGateway implements PaymentGateway {
  private const BASE='https://api.zarinpal.com/pg/v4/payment/';
  public function __construct(#[\SensitiveParameter] private string $merchant,private string $callback,private ?\Closure $transport=null){
-  if(!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$merchant)||!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9_-]+)*/events-public\.html$~D',$callback))throw new RuntimeException('gateway configuration');
+  if(!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$merchant)||!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9_-]+)*/(?:events-public\.html|asset\.php\?name=events-public\.html)$~D',$callback))throw new RuntimeException('gateway configuration');
   if($transport===null&&!extension_loaded('curl'))throw new RuntimeException('gateway transport unavailable');
  }
  public function provider():string{return 'zarinpal:'.hash('sha256','live-v4|'.$this->merchant);}
@@ -53,7 +53,7 @@ final class ZarinpalGateway implements PaymentGateway {
 final class AlternatePaymentGateway implements PaymentGateway {
  public function __construct(private string $kind,#[\SensitiveParameter] private string $key,private string $callback,private ?\Closure $transport=null){
   self::validate($kind,$key);
-  if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9_-]+)*/events-public\.html$~D',$callback)||strlen($callback)>255)throw new RuntimeException('gateway configuration');
+  if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9_-]+)*/(?:events-public\.html|asset\.php\?name=events-public\.html)$~D',$callback)||strlen($callback)>255)throw new RuntimeException('gateway configuration');
   if($transport===null&&!extension_loaded('curl'))throw new RuntimeException('gateway transport unavailable');
  }
  public static function validate(string $kind,#[\SensitiveParameter] string $key):void{

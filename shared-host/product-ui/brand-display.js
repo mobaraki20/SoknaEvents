@@ -108,3 +108,6 @@ window.SoknaSeats=(()=>{
  for(const input of doc.querySelectorAll('input[type="time"]'))addTime(input);
  window.SoknaInput=Object.freeze({setTime});
 })();
+
+/* Shared money entry: exact toman input -> canonical integer rial, never floating point. */
+window.SoknaMoney=Object.freeze({tomanToRial(value){if(typeof value!=='string')return null;const s=value.trim().replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c)%10)).replace('٫','.');if(!/^(0|[1-9][0-9]{0,16})(?:\.[0-9])?$/.test(s))return null;const [a,b='0']=s.split('.'),n=BigInt(a)*10n+BigInt(b);return n<=100000000000000000n?String(n):null;}});

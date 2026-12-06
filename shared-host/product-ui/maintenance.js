@@ -16,7 +16,7 @@ async function refresh(){
  const h=await r.json();document.querySelector('#worker-info').textContent=h.worker_active?'اجرای دوره‌ای اخیراً موفق بوده است.':'اجرای دوره‌ای تأیید نشده یا متوقف است.';document.querySelector('#health').textContent=h.last_verified_at?'آخرین اعتبارسنجی اولیه: '+date(h.last_verified_at):'هنوز پشتیبان معتبر ثبت نشده است.';document.querySelector('#offsite-health').textContent=h.offsite_due?'نگهداری نسخه خارج از هاست را بررسی کنید.':'نگهداری خارج از هاست به اظهار مدیر ثبت شده است.';
  document.querySelector('#auto-option').disabled=!h.automatic_export_available;
  portable=h.last_portable??null;document.querySelector('#offsite-panel').hidden=false;
- document.querySelector('#portable-info').textContent=portable?'آخرین خروجی ساخته‌شده: '+portable.name+'؛ زمان داده‌ها: '+date(portable.created_at)+'؛ SHA-256: '+portable.sha256:'هنوز خروجی قابل انتقال ثبت نشده است.';
+ const portableInfo=document.querySelector('#portable-info');portableInfo.textContent=portable?'آخرین خروجی: '+portable.name+' · '+date(portable.created_at):'هنوز خروجی قابل انتقال ثبت نشده است.';if(portable){const details=document.createElement('details'),summary=document.createElement('summary'),p=document.createElement('p');details.className='task-disclosure';summary.textContent='شناسه بررسی صحت فایل';p.textContent='SHA-256: '+portable.sha256;p.style.overflowWrap='anywhere';details.append(summary,p);portableInfo.append(details);}
  document.querySelector('#offsite-info').textContent=h.offsite_confirmation?'آخرین تأیید مدیر: '+date(h.offsite_confirmation.confirmed_at)+'؛ زمان داده‌ها: '+date(h.offsite_confirmation.created_at):'هنوز تأیید نگهداری خارج از هاست ثبت نشده است.';
  off.hidden=!portable;off.elements.confirmed.checked=false;
 }
