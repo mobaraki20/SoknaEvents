@@ -6,6 +6,7 @@ from pathlib import Path
 qa_commit=os.environ.get("SOKNA_FACTORY_QA_COMMIT")
 private_commit=os.environ.get("SOKNA_FACTORY_PRIVATE_COMMIT")
 control_profile=os.environ.get("SOKNA_FACTORY_CONTROL","fixed-v1")
+standalone=os.environ.get("SOKNA_INSTALLER_FORMAT")=="standalone-v3"
 if private_commit:
  if qa_commit or os.environ.get("GITHUB_ACTIONS")=="true" or not re.fullmatch(r"[0-9a-f]{40}",private_commit) or not os.environ.get("SOKNA_UPDATE_PUBLIC_KEY"):
   raise RuntimeError("private owner test build must stay outside public CI")
@@ -120,9 +121,10 @@ if control_profile=="versioned-v2":
  (private/"control-state.json").write_text(json.dumps({"format":2,"active":hashlib.sha256(raw.encode()).hexdigest(),"previous":None,"sequence":0,"high_water":0,"phase":"ready","candidate":None,"guard":None,"recovery":None}))
  for n in ["control-baseline.json","control-state.json"]:(private/n).chmod(0o600)
  p=web/"bootstrap.php";p.write_text(p.read_text().replace("declare(strict_types=1);","declare(strict_types=1);\ndefine('SOKNA_CONTROL_V2',true);",1))
-token=fixture_token('install')
-(private/"install-token.json").write_text(json.dumps({"sha256":hashlib.sha256(token.encode()).hexdigest()}))
-(private/"install-token.json").chmod(0o600)
+if not standalone:
+ token=fixture_token('install')
+ (private/"install-token.json").write_text(json.dumps({"sha256":hashlib.sha256(token.encode()).hexdigest()}))
+ (private/"install-token.json").chmod(0o600)
 manifest={"product_version":product_version,"build_id":build_id,"release":"shared-host-first-use-qa1","status":"PRIVATE_FIRST_USE_QA_NOT_PRODUCTION","files":{},"directories":["private/releases"] if trust else []}
 if control_profile=="versioned-v2":manifest["directories"].append("private/control-releases");manifest["control_profile"]=control_profile
 if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"disposable-ci-v1","schema_profile":schema_profile})
@@ -147,7 +149,8 @@ with zipfile.ZipFile(zip_path,"w",compression=zipfile.ZIP_DEFLATED) as z:
    i=zipfile.ZipInfo(name+"/",(1980,1,1,0,0,0));i.create_system=3;i.external_attr=(0o40700<<16)|0x10;z.writestr(i,b"")
   else:z.write(root/name,name+"/")
 zip_path.chmod(0o600)
-(out/"install-token.txt").write_text(token);(out/"install-token.txt").chmod(0o600)
+if not standalone:
+ (out/"install-token.txt").write_text(token);(out/"install-token.txt").chmod(0o600)
 with zipfile.ZipFile(zip_path) as z:
  assert z.testzip() is None
  assert set(z.namelist())==set(manifest["files"])|{"MANIFEST.json"}|{n+"/" for n in manifest["directories"]}

@@ -2,6 +2,58 @@
 declare(strict_types=1);
 // Candidate bootstrap. Private directory is prepared using hosting File Manager.
 ini_set('display_errors','0');
+// An include-only file never discloses content through a direct PHP request.
+if(realpath($_SERVER['SCRIPT_FILENAME']??'')===__FILE__){http_response_code(404);exit;}
+// Only the installer may select direct mode, by writing an exact private marker.
+// A request cannot choose the server routing mode. Missing marker means legacy Rewrite.
+function sokna_direct(string $root):bool{
+ $p=$root.'/routing-mode.json';clearstatcache(true,$p);
+ if(!file_exists($p)&&!is_link($p))return false;
+ if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0777)!==0600||filesize($p)>128||file_get_contents($p)!=="{\"format\":1,\"mode\":\"direct\"}\n")throw new RuntimeException('routing configuration');
+ return true;
+}
+// Parse a single named transport selector; never accept array/duplicate aliases.
+// Return the other raw query parameters unchanged for the existing API dispatcher.
+function sokna_transport_query(string $key):array{
+ $raw=$_SERVER['QUERY_STRING']??'';if(!is_string($raw)||strlen($raw)>8192)throw new RuntimeException('routing request');
+ $parts=explode('&',$raw);$rest=[];$found=null;
+ foreach($parts as $part){
+  if($part==='')continue;
+  $pair=explode('=',$part,2);$name=urldecode($pair[0]);
+  if($name===$key){if($found!==null||count($pair)!==2)throw new RuntimeException('routing request');$found=urldecode($pair[1]);continue;}
+  if(str_starts_with($name,$key.'[')||str_contains($name,"\0")||preg_match('/[\x00-\x20.]/',$name))throw new RuntimeException('routing request');
+  $rest[]=$part;
+ }
+ if(!is_string($found)||!is_string($_GET[$key]??null)||$_GET[$key]!==$found)throw new RuntimeException('routing request');
+ return [$found,implode('&',$rest)];
+}
+function sokna_direct_api(string $root,string $prefix):void{
+ $direct=sokna_direct($root);$path=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);
+ if($path!==$prefix.'/api.php')return;
+ if(($_SERVER['SCRIPT_NAME']??'')!==$prefix.'/api.php')throw new RuntimeException('routing request');
+ if(!$direct)throw new RuntimeException('routing unavailable');
+ [$route,$query]=sokna_transport_query('route');
+ if(strlen($route)>200||!preg_match('~^[a-z0-9_-]+(?:/[a-z0-9_-]+)*$~D',$route))throw new RuntimeException('routing request');
+ // The existing authentication, CSRF, release guard and lock use this canonical path.
+ unset($_GET['route']);$_SERVER['QUERY_STRING']=$query;
+ $_SERVER['REQUEST_URI']=$prefix.'/api/'.$route.($query===''?'':'?'.$query);
+}
+function sokna_ui_path(string $name,string $root):string{
+ if(!preg_match('/^[a-z0-9-]+\.html$/D',$name))throw new RuntimeException('routing request');
+ return sokna_direct($root)?'asset.php?name='.rawurlencode($name):$name;
+}
+
+function sokna_navigation_url(string $name,string $root):string{try{return sokna_ui_path($name,$root);}catch(Throwable){return 'index.php';}}
+function sokna_asset_url(string $name,string $release,bool $direct):string{
+ if(!preg_match('/^[a-z0-9-]+\.(?:html|js|css|png)$/D',$name))throw new RuntimeException('routing request');
+ if($direct)return 'asset.php?name='.rawurlencode($name).(str_ends_with($name,'.html')?'':'&sokna_release='.rawurlencode($release));
+ return $name.(str_ends_with($name,'.html')?'':'?sokna_release='.rawurlencode($release));
+}
+function sokna_api_url(string $route,bool $direct):string{
+ if(!preg_match('~^[a-z0-9_-]+(?:/[a-z0-9_-]+)*$~D',$route))throw new RuntimeException('routing request');
+ return $direct?'api.php?route='.rawurlencode($route):'api/'.$route;
+}
+
 function sokna_root():string{
  $doc=realpath($_SERVER['DOCUMENT_ROOT']??'');$web=realpath(__DIR__);
  if(!$doc||!$web)throw new RuntimeException('document_root');
@@ -54,6 +106,7 @@ function sokna_core(string $root):string{
 function sokna_dispatch(?\Closure $customerComposition=null):void{
 try{
  [$origin,$prefix]=sokna_route();$root=sokna_root();
+ sokna_direct_api($root,$prefix);
  $requestPath=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);
  $exclusive=in_array($requestPath,[$prefix.'/api/maintenance/backup',$prefix.'/api/maintenance/offsite',$prefix.'/api/providers/change',$prefix.'/api/providers/recovery-review'],true);
  if(sokna_has_control($root)||defined('SOKNA_CONTROL_V2')){$runtimeLock=sokna_runtime_lock($root,$exclusive);}

@@ -4,7 +4,8 @@ Optional browser screenshots use synthetic credentials only. No owner credential
 """
 import io,base64,struct,hashlib,http.client,json,os,pwd,re,shutil,socket,ssl,subprocess,sys,tempfile,time,urllib.parse,zipfile,uuid,http.cookies
 from pathlib import Path
-package,owner,inventory,deps,report=map(lambda x:Path(x).resolve(),sys.argv[1:]);meta=json.loads(inventory.read_text());digest=lambda b:hashlib.sha256(b).hexdigest();original=digest(package.read_bytes());assert original==meta['package_sha256'];checks=[];visual=[]
+package,owner,inventory,deps,report=map(lambda x:Path(x).resolve(),sys.argv[1:]);meta=json.loads(inventory.read_text());digest=lambda b:hashlib.sha256(b).hexdigest();original=digest(package.read_bytes());assert original==meta['package_sha256'];checks=[];visual=[];v3_receipt=None
+v3_package=os.getenv('SOKNA_QA_V3_PACKAGE');v3_inventory=os.getenv('SOKNA_QA_V3_INVENTORY');assert bool(v3_package)==bool(v3_inventory)
 def check(n,v):
  if not v:raise AssertionError(n)
  checks.append(n);print('PASS '+n,flush=True)
@@ -46,6 +47,21 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    x=p/n
    if not x.parent.exists():mk(x.parent)
    put(x,b)
+ v3_modes=[];v3_hosts={};v3_browser=[]
+ if v3_package:
+  assert os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
+  with zipfile.ZipFile(v3_package) as zv3:v3_entries={n:zv3.read(n) for n in zv3.namelist()};assert zv3.testzip() is None
+  v3_main=mk(home/'v3-main');v3_nested=mk(mk(v3_main/'nested')/'level2');v3_root=mk(home/'v3-root');v3_sub=mk(home/'v3-sub');v3_rewrite=mk(home/'v3-rewrite')
+  v3_modes=[('v3-root.qa.invalid','',v3_root,'sz_v3_root','direct'),('v3-sub.qa.invalid','',v3_sub,'sz_v3_sub','direct'),('v3-main.qa.invalid','/nested/level2',v3_nested,'sz_v3_nested','direct'),('v3-rewrite.qa.invalid','',v3_rewrite,'sz_v3_rewrite','rewrite')]
+  v3_hosts={'v3-root.qa.invalid':v3_root,'v3-sub.qa.invalid':v3_sub,'v3-main.qa.invalid':v3_main,'v3-rewrite.qa.invalid':v3_rewrite}
+  targets=[m[2] for m in v3_modes]
+  if os.getenv('SOKNA_QA_ZIP_BROWSER')=='1':
+   vd=mk(home/'v3-browser-direct');vr=mk(home/'v3-browser-rewrite');v3_hosts.update({'v3-browser-direct.qa.invalid':vd,'v3-browser-rewrite.qa.invalid':vr});targets.extend([vd,vr]);v3_browser=[('v3-browser-direct.qa.invalid','','sz_v3_browser_direct','direct',390),('v3-browser-rewrite.qa.invalid','','sz_v3_browser_rewrite','rewrite',1440)]
+  for dest in targets:
+   for n,b in v3_entries.items():
+    p=dest/n
+    if not p.parent.exists():mk(p.parent)
+    put(p,b)
  independent=mk(home/'independent');main=mk(home/'public_html');sub=mk(main/'events');nested=mk(mk(main/'nested')/'level2');retry=mk(main/'retry');bad=mk(main/'tamper');sigbad=mk(main/'bad-signature');unavailable=mk(main/'no-private');nosodium=mk(main/'no-sodium');collision=mk(main/'collision');ambiguous=mk(main/'ambiguous');limited=mk(main/'limited');restore=mk(main/'restore-target');aclweb=mk(main/'acl-fixture');browser_mobile=mk(main/'browser-mobile');browser_desktop=mk(main/'browser-desktop');htconflict=mk(main/'host-conflict');iniconflict=mk(main/'ini-conflict');legacyconflict=mk(main/'legacy-conflict');existingsite=mk(main/'existing-site');lowlimits=mk(main/'low-limits');norewrite=mk(main/'no-rewrite')
  site=b'<?php echo "UNCHANGED MAIN SITE";';put(main/'index.php',site);ht=b'RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . index.php [L]\n';put(main/'.htaccess',ht)
  for p in (independent,sub,nested,retry,bad,sigbad,unavailable,nosodium,collision,ambiguous,limited,restore,aclweb,browser_mobile,browser_desktop,htconflict,iniconflict,legacyconflict,existingsite,lowlimits,norewrite):extract(p)
@@ -97,8 +113,8 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if subprocess.run(cli+['-e','SELECT 1'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
    time.sleep(.15)
   else:raise RuntimeError('DB startup')
-  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied'];sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
-  httpsport=port();httpport=port();vhosts={'root.qa.invalid':independent,'events.qa.invalid':sub,'main.qa.invalid':main,'unsafe.qa.invalid':unavailable,'sodium.qa.invalid':nosodium,'limits.qa.invalid':lowlimits,'routing.qa.invalid':norewrite}
+  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser];sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
+  httpsport=port();httpport=port();vhosts={'root.qa.invalid':independent,'events.qa.invalid':sub,'main.qa.invalid':main,'unsafe.qa.invalid':unavailable,'sodium.qa.invalid':nosodium,'limits.qa.invalid':lowlimits,'routing.qa.invalid':norewrite}|v3_hosts
   router=w/'router.php';router.write_text(r'''<?php
   $doc=realpath(getenv('QA_DOC'));$path=explode('?',$_SERVER['REQUEST_URI'],2)[0];$file=realpath('/'.ltrim($path,'/'));
   if(!$file||!str_starts_with($file,$doc.'/')||!str_ends_with($file,'.php')||($_SERVER['REMOTE_ADDR']??'')!=='127.0.0.1'||!preg_match('~^[A-Z]+ (/[^\x00-\x20]*) HTTP/[0-9.]+$~D',$_SERVER['HTTP_X_SOKNA_QA_ORIGINAL']??'',$m)){http_response_code(404);exit;}
@@ -115,7 +131,8 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    else:
     proc=subprocess.Popen(['runuser','-u','www-data','--',*cmd,'-S',f'127.0.0.1:{backend}','-t',str(doc),str(router)],env=e,stdout=log,stderr=log,start_new_session=True)
    procs.append(proc)
-   common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride {"None" if host=="routing.qa.invalid" else "All"}\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
+   common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride {"None" if host in ("routing.qa.invalid","v3-root.qa.invalid","v3-sub.qa.invalid","v3-main.qa.invalid","v3-browser-direct.qa.invalid") else "All"}\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
+   if host=='v3-browser-rewrite.qa.invalid':common+='RewriteEngine On\nRewriteCond %{QUERY_STRING} ^probe=direct$\nRewriteRule ^/setup\.php$ - [R=404,L]\n'
    if fpm:common=common.replace(f'proxy:http://127.0.0.1:{backend}/',f'proxy:fcgi://127.0.0.1:{backend}')
    configs.append(f'<VirtualHost 127.0.0.1:{httpsport}>\n'+common+f'SSLEngine on\nSSLCertificateFile "{cert}"\nSSLCertificateKeyFile "{key}"\nRequestHeader set X-Sokna-QA-TLS "on"\n</VirtualHost>\n<VirtualHost 127.0.0.1:{httpport}>\n'+common+'RequestHeader set X-Sokna-QA-TLS "off"\n</VirtualHost>\n')
   conf=w/'apache.conf';modules='/usr/lib/apache2/modules/'
@@ -280,6 +297,11 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    assert native and os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
    from zip_browser import exercise
    visual=exercise(httpsport,fields,report.parent/'visual',check)
+  if v3_package:
+   from test_standalone_v3 import exercise,browser_exercise
+   claim=hashlib.sha256(('sokna-standalone-first-use-ci-v1:'+os.environ['GITHUB_SHA']).encode()).hexdigest()
+   v3_receipt=exercise(v3_package,v3_inventory,claim,v3_modes,request,fields,tablecount,root,check)
+   if v3_browser:browser_exercise(httpsport,claim,fields,v3_browser,check);v3_receipt['browser_destinations']=[m[2] for m in v3_browser]
   check('exact ZIP digest unchanged throughout',digest(package.read_bytes())==original)
  except Exception:
   if (w/'apache.log').exists():print((w/'apache.log').read_text()[-1800:])
@@ -293,4 +315,4 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    except ProcessLookupError:pass
   if dbproc:dbproc.terminate();dbproc.wait(timeout=10);db_log.close()
   for l in logs:l.close()
-report.write_text(json.dumps({'zip_sha256':original,'inner_payload_sha256':meta['inner_payload_sha256'],'inner_wrapper_sha256':meta['inner_wrapper_sha256'],'source_commit':meta['source_commit'],'transport_source_commit':meta['transport_source_commit'],'php_version':ver,'php_backend':'native-fpm' if fpm else 'loopback-cli-server','database':dbver,'scope':'Apache HTTPS actual rewrite/authz; '+('native PHP-FPM' if fpm else 'PHP loopback CLI-server backend')+'; extracted ZIP in three modes; synthetic data, owner host not tested','checks':checks,'passed':len(checks),'visual':visual,'production_authorized':False,'provider_calls':'none'},ensure_ascii=False,indent=2));print('ALL PASS',len(checks),flush=True)
+report.write_text(json.dumps({'standalone_v3':v3_receipt,'zip_sha256':original,'inner_payload_sha256':meta['inner_payload_sha256'],'inner_wrapper_sha256':meta['inner_wrapper_sha256'],'source_commit':meta['source_commit'],'transport_source_commit':meta['transport_source_commit'],'php_version':ver,'php_backend':'native-fpm' if fpm else 'loopback-cli-server','database':dbver,'scope':'Apache HTTPS actual rewrite/authz; '+('native PHP-FPM' if fpm else 'PHP loopback CLI-server backend')+'; extracted ZIP in three modes; synthetic data, owner host not tested','checks':checks,'passed':len(checks),'visual':visual,'production_authorized':False,'provider_calls':'none'},ensure_ascii=False,indent=2));print('ALL PASS',len(checks),flush=True)

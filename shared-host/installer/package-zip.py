@@ -3,31 +3,49 @@
 Inner payload bytes and accepted database/install/update/recovery engines do not change.
 The owner key stays offline. Public CI may use only its own disposable key.
 """
-import base64, hashlib, json, os, re, subprocess, sys, zipfile
+import base64, hashlib, json, os, re, secrets, subprocess, sys, zipfile
 from pathlib import Path
 wrapper,keys,source,out,inventory=map(Path,sys.argv[1:]);ins=source/'shared-host/installer';assets=source/'shared-host/product-ui';zdir=ins/'zip'
 sha=lambda b:hashlib.sha256(b).hexdigest();b64=lambda b:base64.b64encode(b).decode()
-INSTALLER_VERSION='2.1.0' # user-facing transport version, independent of product
-raw=wrapper.read_text();template=(ins/'universal.php').read_text();values={k:re.search(r"const SU_"+k+r"='([^']+)';",raw)[1] for k in ('PUBLIC_KEY','ARCHIVE_SHA','TOKEN_HASH','NONCE','SIGNATURE','CIPHERTEXT')}
-reconstructed=template
-for k,v in values.items():
- assert reconstructed.count('@'+k+'@')==1;reconstructed=reconstructed.replace('@'+k+'@',v)
-# The sole historical variant is the previously accepted 8.2 wrapper, byte-exact.
-legacy=reconstructed.replace('PHP_VERSION_ID>=80300','PHP_VERSION_ID>=80200').replace('PHP 8.3+ (64-bit)','PHP 8.2+ (64-bit)').replace('حداقل رسمی PHP 8.3 است؛ PHP 8.4 یا نسخه جدیدترِ تحت پشتیبانی توصیه می\u200cشود.','برای بهره\u200cبرداری PHP 8.4 یا نسخه جدیدترِ تحت پشتیبانی توصیه می\u200cشود؛ پشتیبانی رسمی PHP 8.2 در ۳۱ دسامبر ۲۰۲۶ پایان می\u200cیابد.')
-assert raw in (reconstructed,legacy),'accepted wrapper does not match exact transport template'
-with zipfile.ZipFile(keys) as key:
- secret=key.read('OFFLINE-ONLY/ed25519-secret.key');token=key.read('install-token.txt');recovery=key.read('update-recovery-key.txt')
-assert sha(token)==values['TOKEN_HASH']
-# Verify inner signature and authenticated archive before generating anything. No credential in argv/logs.
-payload=base64.b64decode(values['CIPHERTEXT'],validate=True)
-php=r'''$v=json_decode(stream_get_contents(STDIN),true,8,JSON_THROW_ON_ERROR);$s=base64_decode($v['secret'],true);$pk=base64_decode($v['PUBLIC_KEY'],true);if(!hash_equals($pk,sodium_crypto_sign_publickey_from_secretkey($s)))exit(4);$n=base64_decode($v['NONCE'],true);$c=base64_decode($v['CIPHERTEXT'],true);if(!sodium_crypto_sign_verify_detached(base64_decode($v['SIGNATURE'],true),"sokna-universal-v1\0".$v['ARCHIVE_SHA']."\0".$v['TOKEN_HASH']."\0".$n.$c,$pk))exit(5);$k=hash('sha256',"sokna-universal-encryption-v1\0".$v['token'],true);$z=sodium_crypto_secretbox_open($c,$n,$k);if(!is_string($z)||hash('sha256',$z)!==$v['ARCHIVE_SHA'])exit(6);echo $z;sodium_memzero($k);sodium_memzero($s);'''
-inner=subprocess.run(['php','-r',php],input=json.dumps(values|{'secret':b64(secret),'token':token.decode()}).encode(),capture_output=True,check=True).stdout
+standalone=os.environ.get('SOKNA_INSTALLER_FORMAT')=='standalone-v3'
+INSTALLER_VERSION='3.0.0' if standalone else '2.1.0'
+format_name='sokna-setup-zip-v3' if standalone else 'sokna-setup-zip-v2'
+claim=None
+if standalone:
+ template=(ins/'universal.php').read_text();raw=template;inner=wrapper.read_bytes()
+ with zipfile.ZipFile(keys) as key:
+  secret=key.read('OFFLINE-ONLY/ed25519-secret.key');recovery=key.read('update-recovery-key.txt')
+ assert len(secret)==64 and re.fullmatch(rb'[a-f0-9]{64}',recovery)
+ values={'PUBLIC_KEY':b64(secret[32:]),'ARCHIVE_SHA':sha(inner)}
+ # CI only: reproducible synthetic credentials; private builds always use new entropy.
+ if os.environ.get('GITHUB_ACTIONS')=='true':
+  assert os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and re.fullmatch(r'[a-f0-9]{40}',os.environ['GITHUB_SHA'])
+  claim=hashlib.sha256(('sokna-standalone-first-use-ci-v1:'+os.environ['GITHUB_SHA']).encode()).hexdigest()
+ else:claim=secrets.token_hex(32)
+ claim_hash=sha(claim.encode());token=None;payload=inner
+else:
+ raw=wrapper.read_text();template=(ins/'universal.php').read_text();values={k:re.search(r"const SU_"+k+r"='([^']+)';",raw)[1] for k in ('PUBLIC_KEY','ARCHIVE_SHA','TOKEN_HASH','NONCE','SIGNATURE','CIPHERTEXT')}
+ reconstructed=template
+ for k,v in values.items():
+  assert reconstructed.count('@'+k+'@')==1;reconstructed=reconstructed.replace('@'+k+'@',v)
+ # The sole historical variant is the previously accepted 8.2 wrapper, byte-exact.
+ legacy=reconstructed.replace('PHP_VERSION_ID>=80300','PHP_VERSION_ID>=80200').replace('PHP 8.3+ (64-bit)','PHP 8.2+ (64-bit)').replace('حداقل رسمی PHP 8.3 است؛ PHP 8.4 یا نسخه جدیدترِ تحت پشتیبانی توصیه می\u200cشود.','برای بهره\u200cبرداری PHP 8.4 یا نسخه جدیدترِ تحت پشتیبانی توصیه می\u200cشود؛ پشتیبانی رسمی PHP 8.2 در ۳۱ دسامبر ۲۰۲۶ پایان می\u200cیابد.')
+ assert raw in (reconstructed,legacy),'accepted wrapper does not match exact transport template'
+ with zipfile.ZipFile(keys) as key:
+  secret=key.read('OFFLINE-ONLY/ed25519-secret.key');token=key.read('install-token.txt');recovery=key.read('update-recovery-key.txt')
+ assert sha(token)==values['TOKEN_HASH']
+ # Verify inner signature and authenticated archive before generating anything. No credential in argv/logs.
+ payload=base64.b64decode(values['CIPHERTEXT'],validate=True)
+ php=r'''$v=json_decode(stream_get_contents(STDIN),true,8,JSON_THROW_ON_ERROR);$s=base64_decode($v['secret'],true);$pk=base64_decode($v['PUBLIC_KEY'],true);if(!hash_equals($pk,sodium_crypto_sign_publickey_from_secretkey($s)))exit(4);$n=base64_decode($v['NONCE'],true);$c=base64_decode($v['CIPHERTEXT'],true);if(!sodium_crypto_sign_verify_detached(base64_decode($v['SIGNATURE'],true),"sokna-universal-v1\0".$v['ARCHIVE_SHA']."\0".$v['TOKEN_HASH']."\0".$n.$c,$pk))exit(5);$k=hash('sha256',"sokna-universal-encryption-v1\0".$v['token'],true);$z=sodium_crypto_secretbox_open($c,$n,$k);if(!is_string($z)||hash('sha256',$z)!==$v['ARCHIVE_SHA'])exit(6);echo $z;sodium_memzero($k);sodium_memzero($s);'''
+ inner=subprocess.run(['php','-r',php],input=json.dumps(values|{'secret':b64(secret),'token':token.decode()}).encode(),capture_output=True,check=True).stdout
 import io
 with zipfile.ZipFile(io.BytesIO(inner)) as z:
  m=json.loads(z.read('MANIFEST.json'));assert z.testzip() is None and m['schema_profile']=='allocation-v5' and m['control_profile']=='versioned-v2'
  assert set(z.namelist())==set(m['files'])|{'MANIFEST.json'}|{x+'/' for x in m['directories']}
  assert all(len(z.read(n))==v['bytes'] and sha(z.read(n))==v['sha256'] for n,v in m['files'].items())
- assert z.read('private/release-trust.pub').decode()==values['PUBLIC_KEY'] and json.loads(z.read('private/install-token.json'))['sha256']==sha(token) and json.loads(z.read('private/update-recovery.json'))['sha256']==sha(recovery)
+ assert z.read('private/release-trust.pub').decode()==values['PUBLIC_KEY'] and json.loads(z.read('private/update-recovery.json'))['sha256']==sha(recovery)
+ if standalone:assert 'private/install-token.json' not in m['files'] and 'private/first-use-claim.json' not in m['files'] and 'private/routing-mode.json' not in m['files']
+ else:assert json.loads(z.read('private/install-token.json'))['sha256']==sha(token)
  # Keep credentials and their verifier files out of the public inventory. All other file paths, sizes and digests can be inspected.
  inner_inventory=[{'path':n,'bytes':v['bytes'],'sha256':v['sha256'] if n not in ('private/install-token.json','private/update-recovery.json') else 'withheld: credential verifier'} for n,v in sorted(m['files'].items())]
  probe_ht=z.read('web/.htaccess').replace(b'DirectoryIndex index.php\n',b'DirectoryIndex disabled\nDirectoryIndex index.php\n');probe_ht+=b'\n<FilesMatch "^(?:php\\.ini|user\\.ini|sokna-install\\.php)$">\n Require all denied\n</FilesMatch>\n'
@@ -51,7 +69,10 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
  del schema
 # Preserve exact accepted functions, modifying only entry location, encrypted payload read and ZIP-owned destination allowlist.
 head=raw.split("$error='';$req=[];$ready=false;",1)[0];assert len(head)<12000000 and 'function su_deploy' in head
-head=head.replace("const SU_CIPHERTEXT='"+values['CIPHERTEXT']+"';","if(!defined('SZ_ENTRY')){http_response_code(404);exit;}")
+if standalone:
+ start=head.index("const SU_PUBLIC_KEY=");end=head.index("ini_set('display_errors'",start)
+ head=head[:start]+"const SU_PUBLIC_KEY='"+values['PUBLIC_KEY']+"';\nconst SU_ARCHIVE_SHA='"+values['ARCHIVE_SHA']+"';\nconst SU_CLAIM_HASH='"+claim_hash+"';\nif(!defined('SZ_ENTRY')){http_response_code(404);exit;}\n"+head[end:]
+else:head=head.replace("const SU_CIPHERTEXT='"+values['CIPHERTEXT']+"';","if(!defined('SZ_ENTRY')){http_response_code(404);exit;}")
 assert len(head)<100000
 start=head.index("ini_set('display_errors','0');");end=head.index('function su_fail',start);head=head[:start]+head[end:]
 assert head.count('__FILE__')==5,head.count('__FILE__')
@@ -69,27 +90,66 @@ a='$data=su_entries($root,$zip);';assert head.count(a)==2;head=head.replace(a,a+
 a='if(!su_matches($p,$v,$public?0644:0600))';assert head.count(a)==1;head=head.replace(a,"if(!su_matches($p,$v,$n==='web/.htaccess'?sz_host_plan($root)['mode']:($public?0644:0600)))")
 a="foreach(['.htaccess','private-location.php','bootstrap.php'] as $name)";assert head.count(a)==1;head=head.replace(a,"sz_publish_ht($c,$root);unset($public['.htaccess']);foreach(['private-location.php','bootstrap.php'] as $name)")
 a=' }finally{flock($lock,LOCK_UN);fclose($lock);}';assert head.count(a)==1;head=head.replace(a," }catch(Throwable $e){sz_rollback_ht_if_safe($c,$root);throw $e;}finally{flock($lock,LOCK_UN);fclose($lock);}")
-a='$cipher=base64_decode(SU_CIPHERTEXT,true);';assert head.count(a)==1
-head=head.replace(a,"$cipher=file_get_contents(SZ_ROOT.'/setup-package/payload.bin');")
+if standalone:
+ start=head.index('function su_decrypt(');end=head.index('/** Read only exact manifest-listed',start)
+ head=head[:start]+"""function su_decrypt(#[\\SensitiveParameter] string $claim):string{
+ sz_verify_claim($claim);
+ $zip=sz_guarded_bytes(SZ_ROOT.'/'.SZ_PAYLOAD);
+ if(strlen($zip)>8388608||!hash_equals(SU_ARCHIVE_SHA,hash('sha256',$zip)))su_fail('invalid_package');return $zip;
+}
+"""+head[end:]
+ a="||json_decode($data['private/install-token.json']??'',true)['sha256']!==SU_TOKEN_HASH";assert head.count(a)==1;head=head.replace(a,"||isset($data['private/install-token.json'],$data['private/first-use-claim.json'])")
+ # Dynamic authorization verifier is generated for this private destination, not distributed.
+ a="  return $data;\n }finally{if($opened)";assert head.count(a)==1;head=head.replace(a,"  if(isset($data['private/install-token.json'])||isset($data['private/first-use-claim.json']))su_fail('invalid_package');\n  $data['private/install-token.json']=json_encode(['sha256'=>hash('sha256',sz_local_install_token($root,sz_claim()))],JSON_THROW_ON_ERROR);\n  $data['private/first-use-claim.json']=json_encode(['format'=>1,'archive'=>SU_ARCHIVE_SHA,'sha256'=>SU_CLAIM_HASH],JSON_THROW_ON_ERROR);\n  return $data;\n }finally{if($opened)")
+else:
+ a='$cipher=base64_decode(SU_CIPHERTEXT,true);';assert head.count(a)==1
+ head=head.replace(a,"$cipher=file_get_contents(SZ_ROOT.'/setup-package/payload.bin');")
 a='su_dir($root);if(!defined(';assert head.count(a)==1;head=head.replace(a,'su_dir($root);sz_private_probe($root);if(!defined(')
+if standalone:
+ a="  $state['phase']='ready';su_mark($root,$state);";assert head.count(a)==1;head=head.replace(a,"  if(sz_host_plan($root)['routing']==='direct')sz_quarantine_archives($c,$root);\n"+a)
+ a="   if(su_exists($root.'/config.json'))su_fail('already_installed');\n   return;";assert head.count(a)==1;head=head.replace(a,"   if(sz_host_plan($root)['routing']==='direct')sz_quarantine_archives($c,$root);\n"+a)
+
+guard=b'<?php http_response_code(404); exit; __halt_compiler();\n'
+if standalone:
+ # The old placeholder-based wrapper remains an internal code template only, no embedded credential.
+ assert '@TOKEN_HASH@' not in head and '@CIPHERTEXT@' not in head and '@NONCE@' not in head and '@SIGNATURE@' not in head
+ a='"<?php\\nreturn ".var_export($root,true).";\\n"';assert head.count(a)==2;head=head.replace(a,'sz_private_pointer($root)')
+ # Host plan will publish only the chosen transport, and create its exact private marker.
+ head=head.replace("$data=sz_plan_data($c,$root,$data);","$data=sz_plan_data($c,$root,$data);")
 guide_style='\n'.join([(assets/'tokens.css').read_text(),(zdir/'setup.css').read_text(),(zdir/'guide.css').read_text()])
 assert '</style' not in guide_style.lower() and '<?' not in guide_style
 guide=(zdir/'guide.php').read_text()
 for placeholder,value in {'@GUIDE_STYLE_HASH@':b64(hashlib.sha256(guide_style.encode()).digest()),'@GUIDE_STYLE@':guide_style,'@GUIDE_ICON@':b64((assets/'brand-icon.png').read_bytes()),'@PRODUCT_VERSION@':product_label,'@INSTALLER_VERSION@':INSTALLER_VERSION}.items():
  assert guide.count(placeholder)==1
  guide=guide.replace(placeholder,value)
-files={'guide.php':guide.encode(),'index.php':(zdir/'index.php').read_bytes(),'index.html':(zdir/'index.html').read_bytes(),'setup.php':(zdir/'setup.php').read_text().replace('@ZIP_TRUST@',values['PUBLIC_KEY']).encode(),'setup-engine.php':(head+(zdir/'host-policy.php').read_text()+(zdir/'engine-tail.php').read_text()).encode(),'INSTALL-FA.txt':(zdir/'INSTALL-FA.txt').read_text().replace('@PRODUCT_VERSION@',product_label).replace('@INSTALLER_VERSION@',INSTALLER_VERSION).encode(),'setup-assets/tokens.css':(assets/'tokens.css').read_bytes(),'setup-assets/brand-icon.png':(assets/'brand-icon.png').read_bytes(),'setup-assets/setup.css':(zdir/'setup.css').read_bytes(),'setup-assets/setup.js':(zdir/'setup.js').read_bytes(),'setup-package/.htaccess':b'Options -Indexes\nRequire all denied\n','setup-package/payload.bin':payload,'setup-check/.htaccess':probe_ht,'setup-check/api.php':(zdir/'probe-api.php').read_bytes(),'setup-check/asset.php':(zdir/'probe-asset.php').read_bytes(),'setup-check/index.php':(zdir/'probe-index.php').read_bytes(),'setup-check/bootstrap.php':(zdir/'probe-protected.php').read_bytes()}
+files={'guide.php':guide.encode(),'index.php':(zdir/'index.php').read_bytes(),'index.html':(zdir/'index.html').read_bytes(),'setup.php':(zdir/'setup.php').read_text().replace('@ZIP_TRUST@',values['PUBLIC_KEY']).replace('@ZIP_FORMAT@',format_name).encode(),'setup-engine.php':(head+(zdir/'host-policy.php').read_text()+((zdir/'first-use.php').read_text() if standalone else '')+(zdir/'engine-tail.php').read_text()).encode(),'INSTALL-FA.txt':(zdir/'INSTALL-FA.txt').read_text().replace('@PRODUCT_VERSION@',product_label).replace('@INSTALLER_VERSION@',INSTALLER_VERSION).encode(),'setup-assets/tokens.css':(assets/'tokens.css').read_bytes(),'setup-assets/brand-icon.png':(assets/'brand-icon.png').read_bytes(),'setup-assets/setup.css':(zdir/'setup.css').read_bytes(),'setup-assets/setup.js':(zdir/'setup.js').read_bytes(),'setup-package/.htaccess':b'Options -Indexes\nRequire all denied\n','setup-package/payload.bin':payload,'setup-check/.htaccess':probe_ht,'setup-check/api.php':(zdir/'probe-api.php').read_bytes(),'setup-check/asset.php':(zdir/'probe-asset.php').read_bytes(),'setup-check/index.php':(zdir/'probe-index.php').read_bytes(),'setup-check/bootstrap.php':(zdir/'probe-protected.php').read_bytes()}
+if standalone:
+ files['setup-package/payload.php']=guard+files.pop('setup-package/payload.bin')
+ # PHP itself denies direct reads. Avoid directives unavailable on shared hosts.
+ files['setup-package/.htaccess']=b'# SOKNA signed PHP-guarded distribution\n'
+ files['INSTALL-FA.txt']=(zdir/'INSTALL-V3-FA.txt').read_text().replace('@PRODUCT_VERSION@',product_label).replace('@INSTALLER_VERSION@',INSTALLER_VERSION).encode()
+ # Guide source uses a generated flag, not a request switch.
+ files['guide.php']=files['guide.php'].replace(b'@STANDALONE@',b'1')
+else:files['guide.php']=files['guide.php'].replace(b'@STANDALONE@',b'0')
 transport_commit=os.environ.get('SOKNA_TRANSPORT_SOURCE_COMMIT',m['source_commit']);assert re.fullmatch(r'[0-9a-f]{40}',transport_commit)
 if os.environ.get('GITHUB_ACTIONS')=='true':assert transport_commit==os.environ.get('GITHUB_SHA')
-manifest={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'format':'sokna-setup-zip-v2','minimum_php_id':80300,'product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':sha(raw.encode()),'web_files':{n[4:]:v for n,v in m['files'].items() if n.startswith('web/')},'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
-mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached("sokna-setup-zip-v2\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
-sig=subprocess.run(['php','-r',sign],input=json.dumps({'sk':b64(secret),'manifest':b64(mraw)}).encode(),capture_output=True,check=True).stdout;del secret,inner
-files.update({'setup-package/manifest.json':mraw,'setup-package/manifest.sig':sig})
-assert all(token not in x and recovery not in x for x in files.values())
+manifest={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'format':format_name,'minimum_php_id':80300,'product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':None if standalone else sha(raw.encode()),'web_files':{n[4:]:v for n,v in m['files'].items() if n.startswith('web/')},'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
+if standalone:manifest['claim_sha256']=claim_hash
+mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached($v['format']."\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
+sig=subprocess.run(['php','-r',sign],input=json.dumps({'sk':b64(secret),'manifest':b64(mraw),'format':format_name}).encode(),capture_output=True,check=True).stdout;del secret,inner
+if standalone:files.update({'setup-package/manifest.php':guard+mraw,'setup-package/manifest-sig.php':guard+sig})
+else:files.update({'setup-package/manifest.json':mraw,'setup-package/manifest.sig':sig})
+assert all((token is None or token not in x) and recovery not in x and (claim is None or claim.encode() not in x) for x in files.values())
 with zipfile.ZipFile(out,'x',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
  for n,b in sorted(files.items()):
   i=zipfile.ZipInfo(n,date_time=(2026,12,5,0,0,0));i.external_attr=0o100644<<16;i.compress_type=zipfile.ZIP_DEFLATED;z.writestr(i,b,compresslevel=9)
 out.chmod(0o600)
 with zipfile.ZipFile(out) as z:assert z.testzip() is None and set(z.namelist())==set(files)
-inv={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'minimum_php_id':80300,'package_sha256':sha(out.read_bytes()),'package_bytes':out.stat().st_size,'source_commit':m['source_commit'],'inner_payload_sha256':manifest['inner_archive_sha256'],'inner_wrapper_sha256':manifest['inner_wrapper_sha256'],'schema_tables':31,'control_profile':'versioned-v2','outer_files':[{'path':n,'bytes':len(b),'sha256':sha(b)} for n,b in sorted(files.items())],'inner_product_files':inner_inventory,'inner_directories':m['directories'],'note':'Private paths describe the product after authenticated deployment; no private plaintext is included in outer ZIP.'}
+inv={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'minimum_php_id':80300,'package_sha256':sha(out.read_bytes()),'package_bytes':out.stat().st_size,'source_commit':m['source_commit'],'inner_payload_sha256':manifest['inner_archive_sha256'],'inner_wrapper_sha256':manifest['inner_wrapper_sha256'],'schema_tables':31,'control_profile':'versioned-v2','outer_files':[{'path':n,'bytes':len(b),'sha256':sha(b)} for n,b in sorted(files.items())],'inner_product_files':inner_inventory,'inner_directories':m['directories'],'note':'Standalone signed code-only distribution; runtime private credentials are not shipped.' if standalone else 'Private paths describe the product after authenticated deployment; no private plaintext is included in outer ZIP.'}
 inventory.write_text(json.dumps(inv,ensure_ascii=False,indent=2));print(json.dumps({k:inv[k] for k in ('package_sha256','package_bytes','source_commit','inner_payload_sha256','inner_wrapper_sha256','schema_tables')}))
+
+if standalone and os.environ.get('GITHUB_ACTIONS')!='true':
+ # Never place the first-use capability in the ZIP or in the public inventory.
+ # This private handoff record is used to issue a clickable fragment URL at the actual destination.
+ receipt=out.with_suffix('.first-use-private.json')
+ with os.fdopen(os.open(receipt,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as f:json.dump({'format':'sokna-first-use-link-v1','package_sha256':sha(out.read_bytes()),'fragment':'#claim='+claim},f)

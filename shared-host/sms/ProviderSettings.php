@@ -241,9 +241,9 @@ final class ProviderSettings {
  }
  /** Trusted composition, also used with an injected synthetic transport in disposable CI.
   * HTTP callers cannot choose transports or qualification state. */
- public static function assemble(array $cfg,TransactionCore $core,TicketKeyring $ring,#[\SensitiveParameter] array $sms,#[\SensitiveParameter] ?array $payment=null,?\Closure $smsTransport=null,?\Closure $paymentTransport=null):array{
+ public static function assemble(array $cfg,TransactionCore $core,TicketKeyring $ring,#[\SensitiveParameter] array $sms,#[\SensitiveParameter] ?array $payment=null,?\Closure $smsTransport=null,?\Closure $paymentTransport=null,?string $privateRoot=null):array{
   self::credentials('sms',$sms);if($payment!==null)self::credentials('payment',$payment);
-  $url=$cfg['origin'].$cfg['prefix'].'/events-public.html';
+  $url=$cfg['origin'].$cfg['prefix'].'/'.($privateRoot!==null&&function_exists('sokna_ui_path')?\sokna_ui_path('events-public.html',$privateRoot):'events-public.html');
   $provider=$sms['provider']??'kavenegar';
   if($provider==='kavenegar'){
    $otp=new OtpSmsSender($sms['api_key'],$sms['otp_template'],$smsTransport);$sender=$otp->send(...);
@@ -264,16 +264,16 @@ final class ProviderSettings {
   * Still blocked unless the provider release has been qualified. */
  public function paymentForReview(array $cfg,TransactionCore $core,TicketKeyring $ring):?CustomerPayment{
   $v=$this->read();if(!self::qualified('payment')||!extension_loaded('curl')||$v['payment']===null)return null;
-  $payment=$v['payment']['credentials'];$url=$cfg['origin'].$cfg['prefix'].'/events-public.html';
+  $payment=$v['payment']['credentials'];$url=$cfg['origin'].$cfg['prefix'].'/'.(function_exists('sokna_ui_path')?\sokna_ui_path('events-public.html',$this->root):'events-public.html');
   $kind=$payment['provider']??'zarinpal';$g=$kind==='zarinpal'?new ZarinpalGateway($payment['merchant_id'],$url):new AlternatePaymentGateway($kind,$payment['api_key'],$url);
   return new CustomerPayment($core,$ring,$g->provider(),$g,$g->redirect(...));
  }
  public function smsForReview(array $cfg,TransactionCore $core,TicketKeyring $ring):?TicketSmsService{
   $v=$this->read();if(!self::qualified('sms')||!extension_loaded('curl')||$v['sms']===null||($v['sms']['credentials']['provider']??'kavenegar')==='faraz')return null;
-  return self::assemble($cfg,$core,$ring,$v['sms']['credentials'])['sms'];
+  return self::assemble($cfg,$core,$ring,$v['sms']['credentials'],null,null,null,$this->root)['sms'];
  }
  public function services(array $cfg,TransactionCore $core,TicketKeyring $ring):?array{
   $v=$this->read();if(!$this->active($v,'sms'))return null;
-  return self::assemble($cfg,$core,$ring,$v['sms']['credentials'],$this->active($v,'payment')?$v['payment']['credentials']:null);
+  return self::assemble($cfg,$core,$ring,$v['sms']['credentials'],$this->active($v,'payment')?$v['payment']['credentials']:null,null,null,$this->root);
  }
 }

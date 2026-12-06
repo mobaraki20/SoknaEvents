@@ -21,13 +21,15 @@ function sz_retained_archive(string $p):?string{
  $z=new ZipArchive();if($z->open($p,ZipArchive::RDONLY)!==true)return null;
  try{
   if($z->numFiles>24||$z->numFiles<18)return null;
-  $meta='setup-package/manifest.json';$sigName='setup-package/manifest.sig';
+  $meta=defined('SZ_META')?SZ_META:'setup-package/manifest.json';$sigName=defined('SZ_SIG')?SZ_SIG:'setup-package/manifest.sig';
   foreach([$meta,$sigName] as $n){$v=$z->statName($n);if(!$v||$v['size']<1||$v['size']>65536)return null;}
   $raw=$z->getFromName($meta);$sigRaw=$z->getFromName($sigName);if(!is_string($raw)||!is_string($sigRaw))return null;
+  $rawFile=$raw;$sigFile=$sigRaw;
+  if(defined('SZ_STANDALONE')&&SZ_STANDALONE){$guard="<?php http_response_code(404); exit; __halt_compiler();\n";if(!str_starts_with($raw,$guard)||!str_starts_with($sigRaw,$guard))return null;$raw=substr($raw,strlen($guard));$sigRaw=substr($sigRaw,strlen($guard));}
   $sig=base64_decode($sigRaw,true);$pk=base64_decode(SZ_TRUST,true);
-  if(!is_string($sig)||strlen($sig)!==64||!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,"sokna-setup-zip-v2\0".$raw,$pk))return null;
-  $m=json_decode($raw,true,12);if(!is_array($m)||($m['format']??null)!=='sokna-setup-zip-v2'||($m['product']??null)!=='sokna-events'||!is_array($m['files']??null))return null;
-  $expected=$m['files']+[$meta=>['bytes'=>strlen($raw),'sha256'=>hash('sha256',$raw)],$sigName=>['bytes'=>strlen($sigRaw),'sha256'=>hash('sha256',$sigRaw)]];
+  if(!is_string($sig)||strlen($sig)!==64||!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,(defined('SZ_FORMAT')?SZ_FORMAT:'sokna-setup-zip-v2')."\0".$raw,$pk))return null;
+  $m=json_decode($raw,true,12);if(!is_array($m)||($m['format']??null)!==(defined('SZ_FORMAT')?SZ_FORMAT:'sokna-setup-zip-v2')||($m['product']??null)!=='sokna-events'||!is_array($m['files']??null))return null;
+  $expected=$m['files']+[$meta=>['bytes'=>strlen($rawFile),'sha256'=>hash('sha256',$rawFile)],$sigName=>['bytes'=>strlen($sigFile),'sha256'=>hash('sha256',$sigFile)]];
   // Historical v2 before guide.php is also recognized; other layouts remain untouched.
   $catalog=array_keys(SZ_ARCHIVE_FILES);$names=array_keys($expected);sort($catalog);sort($names);
   if($names!==$catalog&&$names!==array_values(array_diff($catalog,['guide.php'])))return null;
@@ -68,31 +70,43 @@ function sz_db_test(array $b,string $root):array{
 }
 function sz_fields(string $mode):array{
  $fields=['db_host','db_port','db_name','db_user','db_password','admin_user','admin_password','brand','token','mode','routing_proof','root_proof'];$required=$mode==='restore'?['token','mode','routing_proof','root_proof']:($mode==='test'?array_values(array_diff($fields,['admin_user','admin_password','brand','root_proof'])):($mode==='prepare'?array_values(array_diff($fields,['root_proof'])):$fields));
+ if(defined('SZ_STANDALONE')&&SZ_STANDALONE){$fields=array_values(array_diff($fields,['token']));$required=array_values(array_diff($required,['token']));}
  if(array_diff(array_keys($_POST),$fields)||array_diff($required,array_keys($_POST)))su_fail('invalid_request');
  foreach($_POST as $v)if(!is_string($v))su_fail('invalid_request');return $_POST;
 }
 function sz_handle(array $s):array{
  try{
-  $s['requirements']=su_requirements();if(in_array(false,$s['requirements'],true))su_fail('requirements');
+  $s['requirements']=su_requirements();if(!(defined('SZ_STANDALONE')&&SZ_STANDALONE)&&in_array(false,$s['requirements'],true))su_fail('requirements');
   $c=su_context();$s['origin']=$c['origin'];$s['prefix']=$c['prefix'];$root=su_private($c);$s['private_ready']=true;$st=su_state($root,$c);
-  if(su_exists($root.'/config.json')){if(!sz_host_plan($root))su_fail('already_installed');if(($_SERVER['REQUEST_METHOD']??'')!=='GET')su_fail('already_installed');$s['cleanup_pending']=sz_complete($c,$root);if(!$s['cleanup_pending']){header('Location: events.html',true,303);exit;}$s['done']=true;return $s;}if(SZ_MISSING_PAYLOAD)su_fail('invalid_package');
-  $s['resource_warnings']=sz_limits($c,$root);$s['host_files']=sz_dest($c,$root,$st,true);$s['retained_archives']=array_map('basename',sz_archive_paths());if(!empty($GLOBALS['sz_deferred_host']))$s['resource_warnings'][]='اثر بعضی تنظیمات میزبان در آزمون واقعی بررسی می‌شود؛ پیش از تأیید، فایل و دیتابیس تغییر نمی‌کنند.';$s['resume']=$st!==null;$s['ready']=true;
+  $standalone=defined('SZ_STANDALONE')&&SZ_STANDALONE;$plan=sz_host_plan($root);
+  $s['routing']=$plan['routing']??'';$s['entry_url']=$s['routing']==='direct'?'asset.php?name=events.html':'events.html';
+  if($standalone&&($_SERVER['REQUEST_METHOD']??'')==='POST'&&($_POST['mode']??null)==='claim')sz_claim_request($c,$root);
+  if($standalone&&($_SERVER['REQUEST_METHOD']??'')==='GET'&&($_SERVER['REQUEST_URI']??'')===$c['prefix'].'/setup.php?probe=direct'&&!defined('SZ_ROUTE_ENTRY')){header('Content-Type: text/plain; charset=utf-8');echo 'SOKNA-ROUTING-DIRECT-V3';exit;}
+  if(in_array(false,$s['requirements'],true))su_fail('requirements');
+
+  if(su_exists($root.'/config.json')){if(!sz_host_plan($root))su_fail('already_installed');if(($_SERVER['REQUEST_METHOD']??'')!=='GET')su_fail('already_installed');$s['cleanup_pending']=sz_complete($c,$root);if(!$s['cleanup_pending']){header('Location: '.$s['entry_url'],true,303);exit;}$s['done']=true;return $s;}if(SZ_MISSING_PAYLOAD)su_fail('invalid_package');
+  $s['resource_warnings']=sz_limits($c,$root);$s['host_files']=sz_dest($c,$root,$st,true);$s['retained_archives']=array_map('basename',sz_archive_paths());if(!empty($GLOBALS['sz_deferred_host']))$s['resource_warnings'][]='اثر بعضی تنظیمات میزبان در آزمون واقعی بررسی می‌شود؛ پیش از تأیید، فایل و دیتابیس تغییر نمی‌کنند.';$s['resume']=$st!==null;
+  if($standalone&&!sz_claim_ready())su_fail('first_use_required');$s['ready']=true;
   $method=$_SERVER['REQUEST_METHOD']??'';if($method==='GET')return $s;
   if($method!=='POST'||($_SERVER['HTTP_ORIGIN']??'')!==$c['origin']||!str_starts_with($_SERVER['CONTENT_TYPE']??'','application/x-www-form-urlencoded')||(int)($_SERVER['CONTENT_LENGTH']??0)>8192)su_fail('invalid_request');
   $mode=$_POST['mode']??null;
   if($mode==='cancel'&&!defined('SZ_ROUTE_ENTRY')){
-   if(array_keys($_POST)!==['token','mode']||!is_string($_POST['token'])||!sz_ajax())su_fail('invalid_request');
-   sz_cancel_prepared($c,$root,$_POST['token']);sz_json(200,['ok'=>true]);
+   if(!$standalone&&(array_keys($_POST)!==['token','mode']||!is_string($_POST['token'])||!sz_ajax()))su_fail('invalid_request');
+   if($standalone&&(array_keys($_POST)!==['mode']||!sz_ajax()))su_fail('invalid_request');
+   $GLOBALS['sz_route_mode']=$plan['routing']??'rewrite';sz_cancel_prepared($c,$root,$standalone?sz_claim():$_POST['token']);sz_json(200,['ok'=>true]);
   }
   $uri=$_SERVER['REQUEST_URI']??'';$initial=$c['prefix'].'/setup-check/api/preflight';$prepared=$c['prefix'].'/api/setup-preflight';
+  $direct=$standalone&&!defined('SZ_ROUTE_ENTRY')&&in_array($uri,[$c['prefix'].'/setup.php?direct=initial',$c['prefix'].'/setup.php?direct=prepared'],true);
+  if($direct){$initial=$c['prefix'].'/setup.php?direct=initial';$prepared=$c['prefix'].'/setup.php?direct=prepared';}
+  $GLOBALS['sz_route_mode']=$direct?'direct':'rewrite';
   // The actual server route, not a client assertion, is the entry for mutations.
-  if(!defined('SZ_ROUTE_ENTRY')||SZ_ROUTE_ENTRY!==SZ_ROOT.'/setup-check/api.php'||!in_array($uri,[$initial,$prepared],true))su_fail('routing_unverified');
-  if(array_keys($_POST)===['token']){
-   if(!is_string($_POST['token'])||!sz_ajax())su_fail('invalid_request');
-   sz_json(200,['ok'=>true,'proof'=>$uri===$prepared?sz_root_proof($c,$root,$_POST['token']):sz_initial_proof($c,$root,$_POST['token'])]);
+  if((!$direct&&(!defined('SZ_ROUTE_ENTRY')||SZ_ROUTE_ENTRY!==SZ_ROOT.'/setup-check/api.php'))||!in_array($uri,[$initial,$prepared],true))su_fail('routing_unverified');
+  if((!$standalone&&array_keys($_POST)===['token'])||($standalone&&array_keys($_POST)===['mode']&&$mode==='proof')){
+   if((!$standalone&&!is_string($_POST['token']))||!sz_ajax())su_fail('invalid_request');
+   $claim=$standalone?sz_claim():$_POST['token'];sz_json(200,['ok'=>true,'proof'=>$uri===$prepared?sz_root_proof($c,$root,$claim):sz_initial_proof($c,$root,$claim)]);
   }
   if(($uri===$initial&&!in_array($mode,['test','prepare'],true))||($uri===$prepared&&!in_array($mode,['install','restore'],true)))su_fail('routing_unverified');
-  $mode=$_POST['mode']??null;if(!is_string($mode)||!in_array($mode,['test','prepare','install','restore'],true))su_fail('invalid_request');$b=sz_fields($mode);$token=$b['token'];$proof=$b['routing_proof']??'';$rootProof=$b['root_proof']??'';unset($b['token'],$b['mode'],$b['routing_proof'],$b['root_proof']);
+  $mode=$_POST['mode']??null;if(!is_string($mode)||!in_array($mode,['test','prepare','install','restore'],true))su_fail('invalid_request');$b=sz_fields($mode);$token=$standalone?sz_claim():$b['token'];$proof=$b['routing_proof']??'';$rootProof=$b['root_proof']??'';unset($b['token'],$b['mode'],$b['routing_proof'],$b['root_proof']);
   sz_accept_initial_proof($c,$root,$token,$proof);
   if($uri===$initial&&!hash_equals($GLOBALS['sz_module_mask'],sz_probe_mask()))su_fail('routing_unverified');
   if($mode==='test'){
@@ -100,25 +114,27 @@ function sz_handle(array $s):array{
    sz_json(200,['ok'=>true,'message'=>'اتصال '.$db['engine'].' موفق بود. '.($db['resume']?'نصب نیمه‌تمام باید از نقطه امن بررسی شود.':'دیتابیس خالی است؛ مجوز نوشتن هنگام نصب بررسی می‌شود.')]);
   }
   if($mode==='prepare'){
-   if(!sz_ajax())su_fail('invalid_request');su_deploy($c,$root,$token);sz_json(200,['ok'=>true,'message'=>'بسته و مسیر خصوصی بررسی و آماده شدند.']);
+   if(!sz_ajax())su_fail('invalid_request');su_deploy($c,$root,$token);sz_json(200,['ok'=>true,'routing'=>$GLOBALS['sz_route_mode'],'message'=>'بسته و مسیر خصوصی بررسی و آماده شدند.']);
   }
   if(!hash_equals(sz_root_proof($c,$root,$token),$rootProof))su_fail('routing_unverified');
   su_deploy($c,$root,$token);
   sz_dest($c,$root,su_state($root,$c));sz_limits($c,$root);
   sz_begin_db($c,$root,$mode);
   if($mode==='restore'){header('Location: '.$c['prefix'].'/restore.php',true,303);exit;}
-  require_once SZ_ROOT.'/bootstrap.php';$i=sokna_load($root);$r=$i->run($b,$token,$c['origin'],$c['prefix'],file_get_contents($root.'/core/schema.sql'));
+  require_once SZ_ROOT.'/bootstrap.php';$i=sokna_load($root);$r=$i->run($b,$standalone?sz_local_install_token($root,$token):$token,$c['origin'],$c['prefix'],file_get_contents($root.'/core/schema.sql'));
   if(($r['installed']??false)!==true||($r['tables']??0)!==31)su_fail('verification_failed');
   [$db,$payment,$allocated]=\SoknaEvents\Install\Installer::installedConnection($i->readPrivate('config.json'),$root.'/core/schema.sql');
   if(!$payment||!$allocated||(int)$db->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchColumn()!==31)su_fail('verification_failed');
+  $s['routing']=$GLOBALS['sz_route_mode'];$s['entry_url']=$s['routing']==='direct'?'asset.php?name=events.html':'events.html';
   $s['cleanup_pending']=sz_complete($c,$root);$s['done']=true;$s['ready']=false;
-  if(!sz_ajax()){header('Location: '.$c['prefix'].'/events.html',true,303);exit;}
+  if($standalone)setcookie(sz_claim_name(),'',['expires'=>time()-3600,'path'=>$c['prefix'].'/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);
+  if(!sz_ajax()){header('Location: '.$c['prefix'].'/'.$s['entry_url'],true,303);exit;}
  }catch(Throwable $e){
-  $safe=['https_required','invalid_destination','requirements','private_unavailable','private_permissions','private_conflict','destination_not_empty','host_settings_conflict','host_settings_unverified','resource_limit','routing_unverified','invalid_token','invalid_package','invalid_request','busy','file_conflict','write_failed','already_installed','verification_failed','database_fields','database_connection','database_permission','database_not_empty','unsupported_database','admin_fields','ambiguous_install','schema_changed','different_installation','private_file','private_write','installation_failed'];
+  $safe=['https_required','invalid_destination','requirements','private_unavailable','private_permissions','private_conflict','destination_not_empty','host_settings_conflict','host_settings_unverified','resource_limit','routing_unverified','first_use_required','invalid_token','invalid_package','invalid_request','busy','file_conflict','write_failed','already_installed','verification_failed','database_fields','database_connection','database_permission','database_not_empty','unsupported_database','admin_fields','ambiguous_install','schema_changed','different_installation','private_file','private_write','installation_failed'];
   $s['error']=in_array($e->getMessage(),$safe,true)?$e->getMessage():($e instanceof PDOException?(in_array((int)($e->errorInfo[1]??0),[1044,1142,1143,1227],true)?'database_permission':'database_connection'):'installation_failed');
   $s['blocker']=$GLOBALS['sz_blocker']??null;
   if($s['error']==='installation_failed')error_log('SOKNA_SETUP_FAILURE '.get_class($e).' '.basename($e->getFile()).':'.$e->getLine());
-  if(in_array($s['error'],['already_installed','verification_failed','invalid_package','destination_not_empty','host_settings_conflict','host_settings_unverified','resource_limit','private_permissions','private_conflict','ambiguous_install','schema_changed','different_installation'],true))$s['ready']=false;
+  if(in_array($s['error'],['first_use_required','already_installed','verification_failed','invalid_package','destination_not_empty','host_settings_conflict','host_settings_unverified','resource_limit','private_permissions','private_conflict','ambiguous_install','schema_changed','different_installation'],true))$s['ready']=false;
  }
  return $s;
 }
