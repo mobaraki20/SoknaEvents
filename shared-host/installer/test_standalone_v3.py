@@ -112,7 +112,13 @@ def eux_browser(page,ctx,url,db,check,evidence):
     e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id'];cat=api('registration/catalog',{'event':eid});hold=api('hold',{'event':eid,'type':cat['types'][0]['id'],'first':'نمونه','last':'آزمایشی','phone':None,'source':'in_person','quantity':2,'key':uuid.uuid4().hex});res=hold['reservation_id'];api('confirm',{'event':eid,'reservation':res,'amount_irr':'13000000','method':'cash','reference':None,'key':uuid.uuid4().hex});ticket=api('ticket/retrieve',{'event':eid,'reservation':res});token=ticket['token']
     for name in ('registration','reports','users','brand','maintenance'):
         page.goto(asset(name+'.html'));expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
-        if name in ('registration','reports'):page.locator('#event').select_option(eid);expect(page.locator('#event')).to_have_value(eid)
+        if name in ('registration','reports'):
+            page.locator('#event').select_option(eid);expect(page.locator('#event')).to_have_value(eid)
+            if name=='reports':
+                expect(page.locator('#report')).to_be_visible();expect(page.locator('#event-title')).to_have_text('رویداد آزمایشی ساده')
+            else:
+                expect(page.locator('#hold')).to_be_visible();expect(page.locator('#reservations')).to_be_visible()
+                page.locator('#first').fill('رزرو');page.locator('#last').fill('میان‌بر');page.locator('#quantity').fill('1');page.locator('#source').select_option('in_person');page.locator('#submit-hold').click();expect(page.locator('#recent-reservation-action')).to_have_text('ادامه برای تأیید همین رزرو');page.locator('#recent-reservation-action').click();expect(page.locator('#confirm')).to_be_visible();expect(page.locator('#confirm-person')).to_contain_text('رزرو میان‌بر');expect(page.locator('#received')).to_have_value('');expect(page.locator('#submit-confirm')).to_be_disabled();page.locator('#received').fill('650000');page.locator('#method').select_option('cash');page.locator('#ack').check();page.locator('#submit-confirm').click();expect(page.locator('#recent-reservation-action')).to_have_text('نمایش بلیت همین رزرو');page.locator('#recent-reservation-action').click();expect(page.locator('#ticket-card')).to_be_visible();check(db+' actual hold confirm and exact ticket shortcut, explicit amount and acknowledgment',True);shot('registration-ticket');page.locator('#ticket-close').click()
         shot(name)
     page.goto(asset('staff.html'));expect(page.locator('#work')).to_be_visible();page.locator('#event').select_option(eid);previews=[];admissions=[]
     def scanreq(r):
