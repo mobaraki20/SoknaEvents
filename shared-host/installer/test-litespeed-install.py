@@ -2,13 +2,21 @@
 Run only on disposable CI infrastructure. Uses vendor image unchanged, except fixture files.
 No external provider calls and no owner material.
 """
-import hashlib,http.client,json,os,ssl,subprocess,sys,time,urllib.parse,zipfile
+import hashlib,http.client,json,os,re,ssl,subprocess,sys,time,urllib.parse,zipfile
 from pathlib import Path
 from test_standalone_v3 import exercise,browser_exercise
 assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
 package,inventory,mount,report=map(lambda x:Path(x).resolve(),sys.argv[1:]); port=int(os.environ['SOKNA_LS_PORT']);dbcontainer='sokna-ls-db';doc=mount/'html';checks=[];identity={}
 def docker(*args):return subprocess.check_output(['docker',*args],text=True).strip()
 def sql(q):return docker('exec',dbcontainer,'mariadb','-uroot','-pdisposable-root-only','-N','-B','-e',q)
+def browser_admission_fixture(db,cfg,event):
+ # Deliberately open only the disposable browser event's test window after closed-state checks.
+ assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+ assert db=='sz_ls_browser' and cfg['db_name']==db and cfg['db_host']==dbcontainer and cfg['db_user']=='sz_qa'
+ assert re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',event)
+ q=f"UPDATE events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE WHERE id='{event}' AND starts_at>UTC_TIMESTAMP(6) AND admission_to>UTC_TIMESTAMP(6);SELECT ROW_COUNT();"
+ result=docker('exec',dbcontainer,'mariadb','--protocol=tcp','-h127.0.0.1','-usz_qa','-pdisposable-ci-only','-N','-B',db,'-e',q)
+ assert result=='1','disposable browser event window not prepared'
 def check(n,v):
  if not v:raise AssertionError(n)
  checks.append(n);print('PASS '+n,flush=True)
@@ -49,7 +57,7 @@ try:
  check('Native private data outside document root with mode 0700/0600',root(doc).stat().st_mode&0o777==0o700 and (root(doc)/'config.json').stat().st_mode&0o777==0o600)
  # Add a second fresh destination only after the parent has installed.
  nested=doc/'browser';extract(nested)
- browser_exercise(port,fields,[('localhost','/browser','sz_ls_browser','direct',390)],check,evidence=report.parent/'native-visual')
+ browser_exercise(port,fields,[('localhost','/browser','sz_ls_browser','direct',390)],check,evidence=report.parent/'native-visual',admission_fixture=browser_admission_fixture)
  check('Native browser installation has 31 tables and preserves parent',tablecount('sz_ls_browser')==31 and tablecount('sz_ls_native')==31 and request('localhost','/api.php?route=session')[0]==200)
 except Exception as exc:
  error=type(exc).__name__+': '+str(exc);raise

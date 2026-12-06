@@ -26,7 +26,7 @@ def exercise(port,form,out,check,sales_enabled=False):
    if w<=430:
     layout=page.evaluate("""()=>{const y=id=>document.getElementById(id).getBoundingClientRect().top+scrollY;return {map_y:y('venue-map-heading'),save_y:y('venue-save-tools'),advanced_y:y('venue-placement'),row_y:y('venue-row-edit-tools'),page_height:document.documentElement.scrollHeight}}""");geo.update(layout);check('map and save precede specialist tools on mobile '+str(w),layout['map_y']<layout['advanced_y'] and layout['save_y']<layout['row_y'])
    if w in (1440,390):page.locator('.venue-map-scroll').screenshot(path=str(out/f'venue-map-{w}.png'));page.screenshot(path=str(out/f'venue-editor-{w}.png'),full_page=True)
-  page.set_viewport_size({'width':1440,'height':1000});click('close')
+  page.set_viewport_size({'width':1440,'height':1000});click('close');page.locator('#venue-open').click();expect(page.locator('#venue-panel')).to_be_visible();page.locator('#venue-picker').select_option(index=1);expect(page.locator('.venue-seat')).to_have_count(40);expect(page.locator('#venue-row-label')).to_have_value('E');check('reopening stored hall derives next row label from selected section',True);click('close')
   # Create an existing draft and existing tariff using authenticated real API. UI binds hall and sets price assignment.
   def api(name,body=None,csrf=None):
    v=page.evaluate('''async ({name,body,csrf})=>{const r=await fetch('api/'+name,body===null?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)});return [r.status,await r.json()]}''',{'name':name,'body':body,'csrf':csrf});assert v[0]==200,(name,v);return v[1]

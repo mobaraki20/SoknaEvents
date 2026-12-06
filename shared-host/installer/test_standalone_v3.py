@@ -63,7 +63,7 @@ def restore_exercise(target,request,fields,tablecount,root,check,backup,password
     st,raw,headers=request(host,prefix+'/setup.php');check('open setup restored destination finalizes and closes installation',st==303 and headers.get('Location')=='asset.php?name=events.html' and request(host,prefix+'/install.php')[0]==409 and request(host,prefix+'/api.php?route=session')[0]==200)
     return True
 
-def browser_exercise(port,fields,modes,check,evidence=None):
+def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=None):
     import os
     from playwright.sync_api import sync_playwright,expect
     with sync_playwright() as p:
@@ -85,10 +85,10 @@ def browser_exercise(port,fields,modes,check,evidence=None):
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-installed.png')))
                 page.locator('#enter').click();expect(page.locator('#login')).to_be_visible();page.locator('#username').fill(cfg['admin_user']);page.locator('#password').fill(cfg['admin_password']);page.locator('#login button').click();expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-manager.png')))
-                check(db+' browser actual login after automatic selection',not errors and page.locator('body').is_visible());eux_browser(page,ctx,url,db,check,evidence,cfg);check(db+' E-UX browser no JS errors',not errors);ctx.close()
+                check(db+' browser actual login after automatic selection',not errors and page.locator('body').is_visible());eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture);check(db+' E-UX browser no JS errors',not errors);ctx.close()
         finally:browser.close()
 
-def eux_browser(page,ctx,url,db,check,evidence,cfg):
+def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     """Real browser against installed synthetic product. A canvas video stream carries a real product QR through jsQR, not a physical camera. No real services or owner data."""
     from playwright.sync_api import expect
     import uuid
@@ -148,16 +148,19 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg):
     # in the disposable browser DB only. Never change host/owner data or runtime gates.
     import os,subprocess
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
-    assert db in ('sz_v3_browser_direct','sz_v3_browser_rewrite') and cfg['db_name']==db and cfg['db_host']=='127.0.0.1' and cfg['db_user']=='sz_qa'
     groups=api('registration/page',{'event':eid,'after':None,'limit':20})['rows']
     group=next(r for r in groups if r['first']=='رزرو' and r['last']=='میان‌بر')
     assert group['quantity']==2 and group['status']=='confirmed'
     group_token=api('ticket/retrieve',{'event':eid,'reservation':group['id']})['token']
-    change_window="""$c=json_decode(stream_get_contents(STDIN),true,16,JSON_THROW_ON_ERROR);
-    if(!in_array($c['db_name'],['sz_v3_browser_direct','sz_v3_browser_rewrite'],true)||$c['db_host']!=='127.0.0.1'||$c['db_user']!=='sz_qa')exit(2);
-    $p=new PDO('mysql:host=127.0.0.1;port='.(int)$c['db_port'].';dbname='.$c['db_name'].';charset=utf8mb4',$c['db_user'],$c['db_password'],[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
-    $s=$p->prepare('UPDATE events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE WHERE id=? AND starts_at>UTC_TIMESTAMP(6) AND admission_to>UTC_TIMESTAMP(6)');$s->execute([$c['event']]);if($s->rowCount()!==1)exit(3);"""
-    subprocess.run(['php','-r',change_window],input=json.dumps({k:cfg[k] for k in ('db_name','db_host','db_port','db_user','db_password')}|{'event':eid}),text=True,check=True,capture_output=True,timeout=10)
+    if admission_fixture is not None:
+        admission_fixture(db,cfg,eid)
+    else:
+        assert db in ('sz_v3_browser_direct','sz_v3_browser_rewrite') and cfg['db_name']==db and cfg['db_host']=='127.0.0.1' and cfg['db_user']=='sz_qa'
+        change_window="""$c=json_decode(stream_get_contents(STDIN),true,16,JSON_THROW_ON_ERROR);
+        if(!in_array($c['db_name'],['sz_v3_browser_direct','sz_v3_browser_rewrite'],true)||$c['db_host']!=='127.0.0.1'||$c['db_user']!=='sz_qa')exit(2);
+        $p=new PDO('mysql:host=127.0.0.1;port='.(int)$c['db_port'].';dbname='.$c['db_name'].';charset=utf8mb4',$c['db_user'],$c['db_password'],[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+        $s=$p->prepare('UPDATE events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE WHERE id=? AND starts_at>UTC_TIMESTAMP(6) AND admission_to>UTC_TIMESTAMP(6)');$s->execute([$c['event']]);if($s->rowCount()!==1)exit(3);"""
+        subprocess.run(['php','-r',change_window],input=json.dumps({k:cfg[k] for k in ('db_name','db_host','db_port','db_user','db_password')}|{'event':eid}),text=True,check=True,capture_output=True,timeout=10)
     page.locator('#scan button[type=submit]').click();expect(page.locator('#token')).to_have_attribute('aria-invalid','true');expect(page.locator('#token')).to_be_focused()
     check(db+' empty manual ticket focuses the invalid field without a request',len(previews)==2 and not admissions)
     # Inject a single read-only connection failure, not a synthetic success or mutation.
