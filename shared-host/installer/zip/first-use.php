@@ -1,17 +1,18 @@
 // An uninitialized destination is open for setup, as with ordinary web installers.
-// A standard PHP session only binds route proofs to the current browser; it is not an installation credential.
+// A standard PHP session binds the two internal installation requests. No distributed installation credential.
 function sz_session_name(array $c):string{return '__Secure-sokna-setup-'.substr(hash('sha256',$c['origin'].$c['prefix']."\0".SU_ARCHIVE_SHA),0,24);}
 function sz_session_options(array $c):array{return ['use_strict_mode'=>1,'use_only_cookies'=>1,'use_cookies'=>1,'use_trans_sid'=>0,'cookie_secure'=>true,'cookie_httponly'=>true,'cookie_samesite'=>'Strict','cookie_path'=>$c['prefix'].'/','cookie_domain'=>'','cookie_lifetime'=>0,'cache_limiter'=>''];}
-function sz_setup_session(array $c,bool $start):string{
+function sz_setup_session(array $c,bool $start,string $phase=''):void{
  $name=sz_session_name($c);if(!$start&&(!isset($_COOKIE[$name])||!is_string($_COOKIE[$name])))su_fail('invalid_request');
  session_name($name);if(!@session_start(sz_session_options($c)))su_fail('session_unavailable');
  try{
-  if(!isset($_SESSION['routing_key'])&&$start)$_SESSION['routing_key']=bin2hex(random_bytes(32));
-  $key=$_SESSION['routing_key']??null;
-  if(!is_string($key)||!preg_match('/^[a-f0-9]{64}$/D',$key))su_fail('invalid_request');
+  if($start)$_SESSION['setup_ready']=true;
+  if(($_SESSION['setup_ready']??null)!==true)su_fail('invalid_request');
+  if($phase==='prepared')$_SESSION['prepared']=SU_ARCHIVE_SHA;
+  if($phase==='require_prepared'&&($_SESSION['prepared']??null)!==SU_ARCHIVE_SHA)su_fail('invalid_request');
  }finally{if(!session_write_close())su_fail('session_unavailable');}
- return $key;
 }
+
 function sz_finish_session(array $c):void{
  if(@session_start(sz_session_options($c))){$_SESSION=[];session_destroy();}
  setcookie(sz_session_name($c),'',['expires'=>time()-3600,'path'=>$c['prefix'].'/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);

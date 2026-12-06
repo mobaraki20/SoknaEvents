@@ -69,8 +69,13 @@ function sz_db_test(array $b,string $root):array{
  }catch(PDOException $e){su_fail('database_connection');}
 }
 function sz_fields(string $mode):array{
+ if(defined('SZ_STANDALONE')&&SZ_STANDALONE){
+  $fields=['mode'];if(in_array($mode,['test','install'],true))$fields=array_merge($fields,['db_host','db_port','db_name','db_user','db_password']);
+  if($mode==='install')$fields=array_merge($fields,['admin_user','admin_password','brand']);
+  if(count($_POST)!==count($fields)||array_diff($fields,array_keys($_POST)))su_fail('invalid_request');
+  foreach($_POST as $v)if(!is_string($v))su_fail('invalid_request');return $_POST;
+ }
  $fields=['db_host','db_port','db_name','db_user','db_password','admin_user','admin_password','brand','token','mode','routing_proof','root_proof'];$required=$mode==='restore'?['token','mode','routing_proof','root_proof']:($mode==='test'?array_values(array_diff($fields,['admin_user','admin_password','brand','root_proof'])):($mode==='prepare'?array_values(array_diff($fields,['root_proof'])):$fields));
- if(defined('SZ_STANDALONE')&&SZ_STANDALONE){$fields=array_values(array_diff($fields,['token']));$required=array_values(array_diff($required,['token']));}
  if(array_diff(array_keys($_POST),$fields)||array_diff($required,array_keys($_POST)))su_fail('invalid_request');
  foreach($_POST as $v)if(!is_string($v))su_fail('invalid_request');return $_POST;
 }
@@ -79,8 +84,7 @@ function sz_handle(array $s):array{
   $s['requirements']=su_requirements();if(!(defined('SZ_STANDALONE')&&SZ_STANDALONE)&&in_array(false,$s['requirements'],true))su_fail('requirements');
   $c=su_context();$s['origin']=$c['origin'];$s['prefix']=$c['prefix'];$root=su_private($c);$s['private_ready']=true;$st=su_state($root,$c);
   $standalone=defined('SZ_STANDALONE')&&SZ_STANDALONE;$plan=sz_host_plan($root);
-  $s['routing']=$plan['routing']??'';$s['entry_url']=$s['routing']==='direct'?'asset.php?name=events.html':'events.html';
-  if($standalone&&($_SERVER['REQUEST_METHOD']??'')==='GET'&&($_SERVER['REQUEST_URI']??'')===$c['prefix'].'/setup.php?probe=direct'&&!defined('SZ_ROUTE_ENTRY')){header('Content-Type: text/plain; charset=utf-8');echo 'SOKNA-ROUTING-DIRECT-V3';exit;}
+  $s['routing']=$standalone?'direct':($plan['routing']??'');$s['entry_url']=$s['routing']==='direct'?'asset.php?name=events.html':'events.html';
   if(in_array(false,$s['requirements'],true))su_fail('requirements');
 
   if(su_exists($root.'/config.json')){if(!sz_host_plan($root))su_fail('already_installed');if(($_SERVER['REQUEST_METHOD']??'')!=='GET')su_fail('already_installed');$s['cleanup_pending']=sz_complete($c,$root);if(!$s['cleanup_pending']){header('Location: '.$s['entry_url'],true,303);exit;}$s['done']=true;return $s;}if(SZ_MISSING_PAYLOAD)su_fail('invalid_package');
@@ -88,25 +92,36 @@ function sz_handle(array $s):array{
   $s['ready']=true;
   $method=$_SERVER['REQUEST_METHOD']??'';if($method==='GET'){if($standalone)sz_setup_session($c,true);return $s;}
   if($method!=='POST'||($_SERVER['HTTP_ORIGIN']??'')!==$c['origin']||!str_starts_with($_SERVER['CONTENT_TYPE']??'','application/x-www-form-urlencoded')||(int)($_SERVER['CONTENT_LENGTH']??0)>8192)su_fail('invalid_request');
-  $routingKey=$standalone?sz_setup_session($c,false):null;
   $mode=$_POST['mode']??null;
+  if($standalone){
+   // One standard PHP endpoint; no synthetic URL, Apache module mask or client route selector.
+   if(defined('SZ_ROUTE_ENTRY')||parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH)!==$c['prefix'].'/setup.php'||($_SERVER['SCRIPT_NAME']??'')!==$c['prefix'].'/setup.php'||!sz_ajax()||!is_string($mode)||!in_array($mode,['test','prepare','install','restore'],true))su_fail('invalid_request');
+   $GLOBALS['sz_route_mode']='direct';sz_setup_session($c,false);$token='';$b=sz_fields($mode);unset($b['mode']);
+   if($mode==='test'){
+    $db=sz_db_test($b,$root);sz_json(200,['ok'=>true,'message'=>'اتصال '.$db['engine'].' موفق بود. '.($db['resume']?'نصب نیمه‌تمام از نقطه امن بررسی می‌شود.':'دیتابیس خالی است.')]);
+   }
+   if($mode==='prepare'){
+    su_deploy($c,$root,$token);sz_setup_session($c,false,'prepared');
+    // Only actual existing host configuration files require a protection check.
+    $protected=array_values(array_intersect(['.htaccess','.user.ini','php.ini'], $s['host_files']));
+    sz_json(200,['ok'=>true,'routing'=>'direct','protected'=>$protected,'message'=>'فایل‌های امضاشده در مسیر امن آماده شدند.']);
+   }
+   sz_setup_session($c,false,'require_prepared');
+  }else{
+  // Legacy encrypted transport, retained for its historical acceptance contract.
   if($mode==='cancel'&&!defined('SZ_ROUTE_ENTRY')){
-   if(!$standalone&&(array_keys($_POST)!==['token','mode']||!is_string($_POST['token'])||!sz_ajax()))su_fail('invalid_request');
-   if($standalone&&(array_keys($_POST)!==['mode']||!sz_ajax()))su_fail('invalid_request');
-   $GLOBALS['sz_route_mode']=$plan['routing']??'rewrite';sz_cancel_prepared($c,$root,$standalone?$routingKey:$_POST['token']);sz_json(200,['ok'=>true]);
+   if(array_keys($_POST)!==['token','mode']||!is_string($_POST['token'])||!sz_ajax())su_fail('invalid_request');
+   $GLOBALS['sz_route_mode']='rewrite';sz_cancel_prepared($c,$root,$_POST['token']);sz_json(200,['ok'=>true]);
   }
   $uri=$_SERVER['REQUEST_URI']??'';$initial=$c['prefix'].'/setup-check/api/preflight';$prepared=$c['prefix'].'/api/setup-preflight';
-  $direct=$standalone&&!defined('SZ_ROUTE_ENTRY')&&in_array($uri,[$c['prefix'].'/setup.php?direct=initial',$c['prefix'].'/setup.php?direct=prepared'],true);
-  if($direct){$initial=$c['prefix'].'/setup.php?direct=initial';$prepared=$c['prefix'].'/setup.php?direct=prepared';}
-  $GLOBALS['sz_route_mode']=$direct?'direct':'rewrite';
-  // The actual server route, not a client assertion, is the entry for mutations.
-  if((!$direct&&(!defined('SZ_ROUTE_ENTRY')||SZ_ROUTE_ENTRY!==SZ_ROOT.'/setup-check/api.php'))||!in_array($uri,[$initial,$prepared],true))su_fail('routing_unverified');
-  if((!$standalone&&array_keys($_POST)===['token'])||($standalone&&array_keys($_POST)===['mode']&&$mode==='proof')){
-   if((!$standalone&&!is_string($_POST['token']))||!sz_ajax())su_fail('invalid_request');
-   $proofKey=$standalone?$routingKey:$_POST['token'];sz_json(200,['ok'=>true,'proof'=>$uri===$prepared?sz_root_proof($c,$root,$proofKey):sz_initial_proof($c,$root,$proofKey)]);
+  $GLOBALS['sz_route_mode']='rewrite';
+  if(!defined('SZ_ROUTE_ENTRY')||SZ_ROUTE_ENTRY!==SZ_ROOT.'/setup-check/api.php'||!in_array($uri,[$initial,$prepared],true))su_fail('routing_unverified');
+  if(array_keys($_POST)===['token']){
+   if(!is_string($_POST['token'])||!sz_ajax())su_fail('invalid_request');
+   $proofKey=$_POST['token'];sz_json(200,['ok'=>true,'proof'=>$uri===$prepared?sz_root_proof($c,$root,$proofKey):sz_initial_proof($c,$root,$proofKey)]);
   }
   if(($uri===$initial&&!in_array($mode,['test','prepare'],true))||($uri===$prepared&&!in_array($mode,['install','restore'],true)))su_fail('routing_unverified');
-  $mode=$_POST['mode']??null;if(!is_string($mode)||!in_array($mode,['test','prepare','install','restore'],true))su_fail('invalid_request');$b=sz_fields($mode);$token=$standalone?$routingKey:$b['token'];$proof=$b['routing_proof']??'';$rootProof=$b['root_proof']??'';unset($b['token'],$b['mode'],$b['routing_proof'],$b['root_proof']);
+  if(!is_string($mode)||!in_array($mode,['test','prepare','install','restore'],true))su_fail('invalid_request');$b=sz_fields($mode);$token=$b['token'];$proof=$b['routing_proof'];$rootProof=$b['root_proof']??'';unset($b['token'],$b['mode'],$b['routing_proof'],$b['root_proof']);
   sz_accept_initial_proof($c,$root,$token,$proof);
   if($uri===$initial&&!hash_equals($GLOBALS['sz_module_mask'],sz_probe_mask()))su_fail('routing_unverified');
   if($mode==='test'){
@@ -117,6 +132,8 @@ function sz_handle(array $s):array{
    if(!sz_ajax())su_fail('invalid_request');su_deploy($c,$root,$token);sz_json(200,['ok'=>true,'routing'=>$GLOBALS['sz_route_mode'],'message'=>'بسته و مسیر خصوصی بررسی و آماده شدند.']);
   }
   if(!hash_equals(sz_root_proof($c,$root,$token),$rootProof))su_fail('routing_unverified');
+  }
+  // Recheck the exact staged files, private boundary and unmodified host settings before any DDL.
   su_deploy($c,$root,$token);
   sz_dest($c,$root,su_state($root,$c));sz_limits($c,$root);
   sz_begin_db($c,$root,$mode);

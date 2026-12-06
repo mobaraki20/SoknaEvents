@@ -8,7 +8,7 @@ from pathlib import Path
 wrapper,keys,source,out,inventory=map(Path,sys.argv[1:]);ins=source/'shared-host/installer';assets=source/'shared-host/product-ui';zdir=ins/'zip'
 sha=lambda b:hashlib.sha256(b).hexdigest();b64=lambda b:base64.b64encode(b).decode()
 standalone=os.environ.get('SOKNA_INSTALLER_FORMAT')=='standalone-v3'
-INSTALLER_VERSION='3.1.0' if standalone else '2.1.0'
+INSTALLER_VERSION='3.2.0' if standalone else '2.1.0'
 format_name='sokna-setup-zip-v3' if standalone else 'sokna-setup-zip-v2'
 if standalone:
  template=(ins/'universal.php').read_text();raw=template;inner=wrapper.read_bytes()
@@ -42,16 +42,18 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
  else:assert json.loads(z.read('private/install-token.json'))['sha256']==sha(token)
  # Keep credentials and their verifier files out of the public inventory. All other file paths, sizes and digests can be inspected.
  inner_inventory=[{'path':n,'bytes':v['bytes'],'sha256':v['sha256'] if n not in ('private/install-token.json','private/update-recovery.json') else 'withheld: credential verifier'} for n,v in sorted(m['files'].items())]
- probe_ht=z.read('web/.htaccess').replace(b'DirectoryIndex index.php\n',b'DirectoryIndex disabled\nDirectoryIndex index.php\n');probe_ht+=b'\n<FilesMatch "^(?:php\\.ini|user\\.ini|sokna-install\\.php)$">\n Require all denied\n</FilesMatch>\n'
- # Server-side module-state probes, no client headers or dynamic host config files.
- catalog=re.search(r"function sz_probe_catalog\(\):array\{return (\[[^\n]+\]);\}",(zdir/'host-policy.php').read_text())[1]
- import ast
- modules=ast.literal_eval(catalog);assert len(modules)==len(set(modules)) and all(re.fullmatch(r'[A-Za-z0-9_.]+',x) for x in modules)
- probe_ht+=b'\n<IfModule env_module>\n'
- for i,name in enumerate(modules):
-  key=f'SOKNA_INSTALL_MODULE_{i:02d}'
-  probe_ht+=(f'<IfModule {name}>\n SetEnv {key} 2\n</IfModule>\n<IfModule !{name}>\n SetEnv {key} 1\n</IfModule>\n').encode()
- probe_ht+=b'</IfModule>\n'
+ if standalone:probe_ht=b'# Legacy installation paths; not used by the direct PHP installer.\n'
+ else:
+  probe_ht=z.read('web/.htaccess').replace(b'DirectoryIndex index.php\n',b'DirectoryIndex disabled\nDirectoryIndex index.php\n');probe_ht+=b'\n<FilesMatch "^(?:php\\.ini|user\\.ini|sokna-install\\.php)$">\n Require all denied\n</FilesMatch>\n'
+  # Server-side module-state probes, no client headers or dynamic host config files.
+  catalog=re.search(r"function sz_probe_catalog\(\):array\{return (\[[^\n]+\]);\}",(zdir/'host-policy.php').read_text())[1]
+  import ast
+  modules=ast.literal_eval(catalog);assert len(modules)==len(set(modules)) and all(re.fullmatch(r'[A-Za-z0-9_.]+',x) for x in modules)
+  probe_ht+=b'\n<IfModule env_module>\n'
+  for i,name in enumerate(modules):
+   key=f'SOKNA_INSTALL_MODULE_{i:02d}'
+   probe_ht+=(f'<IfModule {name}>\n SetEnv {key} 2\n</IfModule>\n<IfModule !{name}>\n SetEnv {key} 1\n</IfModule>\n').encode()
+  probe_ht+=b'</IfModule>\n'
  identity=z.read('private/core/Installer.php').decode();versions=re.findall(r"^ public const PRODUCT_VERSION='([0-9]+\.[0-9]+\.[0-9]+)';$",identity,re.M);builds=re.findall(r"^ public const BUILD_ID='([a-f0-9]{40}|unbound)';",identity,re.M)
  product_version=m.get('product_version');build_id=m.get('build_id')
  if product_version is None:
@@ -86,7 +88,7 @@ a="foreach(['.htaccess','private-location.php','bootstrap.php'] as $name)";asser
 a=' }finally{flock($lock,LOCK_UN);fclose($lock);}';assert head.count(a)==1;head=head.replace(a," }catch(Throwable $e){sz_rollback_ht_if_safe($c,$root);throw $e;}finally{flock($lock,LOCK_UN);fclose($lock);}")
 if standalone:
  start=head.index('function su_decrypt(');end=head.index('/** Read only exact manifest-listed',start)
- head=head[:start]+"""function su_decrypt(#[\\SensitiveParameter] string $routingKey):string{
+ head=head[:start]+"""function su_decrypt(#[\\SensitiveParameter] string $unused):string{
  $zip=sz_guarded_bytes(SZ_ROOT.'/'.SZ_PAYLOAD);
  if(strlen($zip)>8388608||!hash_equals(SU_ARCHIVE_SHA,hash('sha256',$zip)))su_fail('invalid_package');return $zip;
 }
@@ -121,6 +123,7 @@ if standalone:
  files['setup-package/payload.php']=guard+files.pop('setup-package/payload.bin')
  # PHP itself denies direct reads. Avoid directives unavailable on shared hosts.
  files['setup-package/.htaccess']=b'# SOKNA signed PHP-guarded distribution\n'
+ # Keep the prior signed file layout for safe replacement of an unstarted installer. No Apache probe rules are needed.
  files['INSTALL-FA.txt']=(zdir/'INSTALL-V3-FA.txt').read_text().replace('@PRODUCT_VERSION@',product_label).replace('@INSTALLER_VERSION@',INSTALLER_VERSION).encode()
  # Guide source uses a generated flag, not a request switch.
  files['guide.php']=files['guide.php'].replace(b'@STANDALONE@',b'1')

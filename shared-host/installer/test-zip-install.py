@@ -52,12 +52,12 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   assert os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
   with zipfile.ZipFile(v3_package) as zv3:v3_entries={n:zv3.read(n) for n in zv3.namelist()};assert zv3.testzip() is None
   v3_main=mk(home/'v3-main');v3_nested=mk(mk(v3_main/'nested')/'level2');v3_root=mk(home/'v3-root');v3_sub=mk(home/'v3-sub');v3_rewrite=mk(home/'v3-rewrite')
-  v3_modes=[('v3-root.qa.invalid','',v3_root,'sz_v3_root','direct'),('v3-sub.qa.invalid','',v3_sub,'sz_v3_sub','direct'),('v3-main.qa.invalid','/nested/level2',v3_nested,'sz_v3_nested','direct'),('v3-rewrite.qa.invalid','',v3_rewrite,'sz_v3_rewrite','rewrite')]
+  v3_modes=[('v3-root.qa.invalid','',v3_root,'sz_v3_root','direct'),('v3-sub.qa.invalid','',v3_sub,'sz_v3_sub','direct'),('v3-main.qa.invalid','/nested/level2',v3_nested,'sz_v3_nested','direct'),('v3-rewrite.qa.invalid','',v3_rewrite,'sz_v3_rewrite','direct')]
   v3_hosts={'v3-root.qa.invalid':v3_root,'v3-sub.qa.invalid':v3_sub,'v3-main.qa.invalid':v3_main,'v3-rewrite.qa.invalid':v3_rewrite}
   v3_restore=('v3-restore.qa.invalid','',mk(home/'v3-restore'),'sz_v3_restore','direct');v3_hosts[v3_restore[0]]=v3_restore[2]
   targets=[m[2] for m in v3_modes]+[v3_restore[2]]
   if os.getenv('SOKNA_QA_ZIP_BROWSER')=='1':
-   vd=mk(home/'v3-browser-direct');vr=mk(home/'v3-browser-rewrite');v3_hosts.update({'v3-browser-direct.qa.invalid':vd,'v3-browser-rewrite.qa.invalid':vr});targets.extend([vd,vr]);v3_browser=[('v3-browser-direct.qa.invalid','','sz_v3_browser_direct','direct',390),('v3-browser-rewrite.qa.invalid','','sz_v3_browser_rewrite','rewrite',1440)]
+   vd=mk(home/'v3-browser-direct');vr=mk(home/'v3-browser-rewrite');v3_hosts.update({'v3-browser-direct.qa.invalid':vd,'v3-browser-rewrite.qa.invalid':vr});targets.extend([vd,vr]);v3_browser=[('v3-browser-direct.qa.invalid','','sz_v3_browser_direct','direct',390),('v3-browser-rewrite.qa.invalid','','sz_v3_browser_rewrite','direct',1440)]
   for dest in targets:
    for n,b in v3_entries.items():
     p=dest/n
@@ -133,7 +133,6 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
     proc=subprocess.Popen(['runuser','-u','www-data','--',*cmd,'-S',f'127.0.0.1:{backend}','-t',str(doc),str(router)],env=e,stdout=log,stderr=log,start_new_session=True)
    procs.append(proc)
    common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride {"None" if host in ("routing.qa.invalid","v3-root.qa.invalid","v3-sub.qa.invalid","v3-main.qa.invalid","v3-browser-direct.qa.invalid","v3-restore.qa.invalid") else "All"}\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
-   if host=='v3-browser-rewrite.qa.invalid':common+='RewriteEngine On\nRewriteCond %{QUERY_STRING} ^probe=direct$\nRewriteRule ^/setup\.php$ - [R=404,L]\n'
    if fpm:common=common.replace(f'proxy:http://127.0.0.1:{backend}/',f'proxy:fcgi://127.0.0.1:{backend}')
    configs.append(f'<VirtualHost 127.0.0.1:{httpsport}>\n'+common+f'SSLEngine on\nSSLCertificateFile "{cert}"\nSSLCertificateKeyFile "{key}"\nRequestHeader set X-Sokna-QA-TLS "on"\n</VirtualHost>\n<VirtualHost 127.0.0.1:{httpport}>\n'+common+'RequestHeader set X-Sokna-QA-TLS "off"\n</VirtualHost>\n')
   conf=w/'apache.conf';modules='/usr/lib/apache2/modules/'

@@ -2,7 +2,7 @@ name: Shared hosting extracted ZIP installer acceptance
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','.github/workflows/shared-host-zip-install.yml']
+    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','shared-host/installer/test-litespeed-install.py','.github/workflows/shared-host-zip-install.yml']
 permissions:
   contents: read
 jobs:
@@ -145,8 +145,44 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP/old-runtime:/fixture:ro" php:8.3-cli sh -ec '
             php -n -r '\''if(extension_loaded("sodium"))exit(2); ob_start(); require "/fixture/setup.php"; $b=ob_get_clean(); if(http_response_code()!==400||strpos($b,"sodium_missing")===false||strpos($b,"نیاز به بررسی")===false)exit(1); echo "Native Sodium absent PASS\n";'\''
           '
+  native-litespeed:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-setup-zip-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/zip-input
+      - name: Native LiteSpeed Enterprise and LSAPI PHP 8.3, actual extracted package
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ls-vhost/html" "$RUNNER_TEMP/ls-vhost/logs" "$RUNNER_TEMP/ls-vhost/certs" "$RUNNER_TEMP/ls-evidence"
+          unzip -q "$RUNNER_TEMP/zip-input/setup-v3.zip" -d "$RUNNER_TEMP/ls-vhost/html"
+          sudo chown -R 1000:1000 "$RUNNER_TEMP/ls-vhost"
+          sudo chmod 755 "$RUNNER_TEMP/ls-vhost"
+          docker network create sokna-ls-qa
+          trap 'docker logs --tail 80 sokna-ls-web || true; docker rm -f sokna-ls-web sokna-ls-db || true; docker network rm sokna-ls-qa || true; sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/ls-evidence"' EXIT
+          docker run -d --name sokna-ls-db --network sokna-ls-qa -e MYSQL_ROOT_PASSWORD=disposable-root-only -e MYSQL_ROOT_HOST=% mariadb:10.6
+          docker run -d --name sokna-ls-web --network sokna-ls-qa -p 127.0.0.1::443 -v "$RUNNER_TEMP/ls-vhost:/var/www/vhosts/localhost" litespeedtech/litespeed:6.3.2-lsphp83
+          export SOKNA_LS_PORT="$(docker port sokna-ls-web 443/tcp | cut -d: -f2)"
+          python3 -m venv "$RUNNER_TEMP/ls-venv"
+          "$RUNNER_TEMP/ls-venv/bin/pip" install --disable-pip-version-check playwright
+          "$RUNNER_TEMP/ls-venv/bin/python" -m playwright install --with-deps chromium
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" SOKNA_LS_PORT="$SOKNA_LS_PORT" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/ls-venv/bin/python" shared-host/installer/test-litespeed-install.py "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/inventory-v3.json" "$RUNNER_TEMP/ls-vhost" "$RUNNER_TEMP/ls-evidence/receipt.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: zip-receipt-litespeed-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ls-evidence/
+          if-no-files-found: warn
   exact-decision:
-    needs: [package,engines,php84-browser,incompatible-environment]
+    needs: [package,engines,php84-browser,incompatible-environment,native-litespeed]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -162,11 +198,12 @@ jobs:
           assert all(v['zip_sha256']==h and v['source_commit']==os.environ['GITHUB_SHA'] and v['transport_source_commit']==os.environ['GITHUB_SHA'] and v['passed']>=83 and v['production_authorized'] is False for v in r.values())
           vh=hashlib.sha256((root/f'exact-setup-zip-{a}'/'setup-v3.zip').read_bytes()).hexdigest()
           assert all(v['standalone_v3']['package_sha256']==vh and v['standalone_v3']['source_commit']==os.environ['GITHUB_SHA'] and set(v['standalone_v3']['destinations'])=={'sz_v3_root','sz_v3_sub','sz_v3_nested','sz_v3_rewrite'} and v['standalone_v3']['restored'] is True and v['standalone_v3']['production_authorized'] is False for v in r.values())
+          ls=json.loads((root/f'zip-receipt-litespeed-{a}'/'receipt.json').read_text());assert ls['classification']=='NATIVE_LITESPEED_INSTALL_PASS' and ls['package_sha256']==vh and ls['source_commit']==os.environ['GITHUB_SHA'] and ls['identity']['sapi']=='litespeed' and ls['production_authorized'] is False
           assert set(r['php84']['standalone_v3']['browser_destinations'])=={'sz_v3_browser_direct','sz_v3_browser_rewrite'}
           assert r['mariadb-10.6']['php_backend']=='native-fpm' and r['mysql-8.0']['php_backend']=='loopback-cli-server'
           assert r['php84']['php_version'].startswith('8.4.') and len(r['php84']['visual']['outputs'])>=41
           for x in r['php84']['visual']['outputs']:assert hashlib.sha256((files['php84'].parent/'visual'/x['name']).read_bytes()).hexdigest()==x['sha256']
-          (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'standalone_v3_zip_sha256':vh,'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'checks':{k:v['passed'] for k,v in r.items()},'production_authorized':False},indent=2))
+          (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'standalone_v3_zip_sha256':vh,'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'checks':{k:v['passed'] for k,v in r.items()},'native_litespeed':ls['identity'],'production_authorized':False},indent=2))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
