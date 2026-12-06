@@ -92,7 +92,7 @@ window.SoknaSeats=(()=>{
  const doc=document,fa=n=>n.toLocaleString('fa-IR',{useGrouping:false}),digits=s=>String(s).replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c)%10));
  const counts={capacity:[1,100000],quantity:[1,100000],qty:[1,100000],'customer-quantity':[1,10],'tariff-quota':[1,100000],'group-min':[0,100000],'gift-paid':[0,100000],'gift-free':[0,100000],'code-limit':[1,100000],'venue-section-cap':[1,100000],'venue-row-count':[1,40],'venue-seat-count':[1,100]};
  for(const [id,range] of Object.entries(counts)){
-  const input=doc.getElementById(id);if(!input)continue;const label=doc.querySelector(`label[for="${id}"]`)?.textContent||'تعداد';const box=doc.createElement('div'),minus=doc.createElement('button'),plus=doc.createElement('button');box.className='quantity-control';
+  const input=doc.getElementById(id);if(!(input instanceof HTMLInputElement)||input.type==='hidden')continue;const label=doc.querySelector(`label[for="${id}"]`)?.textContent||'تعداد';const box=doc.createElement('div'),minus=doc.createElement('button'),plus=doc.createElement('button');box.className='quantity-control';
   for(const [b,mark,word] of [[minus,'−','کاهش'],[plus,'+','افزایش']]){b.type='button';b.className='btn';b.textContent=mark;b.setAttribute('aria-label',word+' '+label);}
   input.before(box);box.append(minus,input,plus);
   function sync(){box.hidden=input.hidden;for(const b of [minus,plus])b.disabled=input.disabled||input.readOnly||input.hidden;}

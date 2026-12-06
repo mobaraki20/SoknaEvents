@@ -94,6 +94,7 @@ def eux_browser(page,ctx,url,db,check,evidence):
     import uuid
     def asset(name,**query):return url+'asset.php?'+urllib.parse.urlencode({'name':name,**query})
     def shot(name):
+        page.evaluate("async()=>{if(document.activeElement instanceof HTMLElement)document.activeElement.blur();window.scrollTo(0,0);await document.fonts.ready;}")
         g=page.evaluate('({width:innerWidth,scroll:document.documentElement.scrollWidth,dir:document.documentElement.dir})')
         check(db+' '+name+' RTL without page overflow',g['dir']=='rtl' and g['scroll']<=g['width']+1)
         if evidence is not None:page.screenshot(path=str(evidence/(db+'-eux-'+name+'.png')),full_page=True,animations='disabled')
@@ -114,12 +115,12 @@ def eux_browser(page,ctx,url,db,check,evidence):
         if name in ('registration','reports'):
             page.locator('#event').select_option(eid);expect(page.locator('#event')).to_have_value(eid)
             if name=='reports':
-                expect(page.locator('#report')).to_be_visible();expect(page.locator('#event-title')).to_have_text('رویداد آزمایشی ساده · برنامه‌ریزی‌شده')
+                expect(page.locator('#report')).to_be_visible();expect(page.locator('#event-title')).to_have_text('رویداد آزمایشی ساده · برنامه‌ریزی‌شده');expect(page.locator('.quantity-control')).to_have_count(0)
             else:
                 expect(page.locator('#hold')).to_be_visible();expect(page.locator('#reservations')).to_be_visible()
                 page.locator('#first').fill('رزرو');page.locator('#last').fill('میان‌بر');page.locator('#quantity').fill('1');page.locator('#source').select_option('in_person');page.locator('#submit-hold').click();expect(page.locator('#recent-reservation-action')).to_have_text('ادامه برای تأیید همین رزرو');page.locator('#recent-reservation-action').click();expect(page.locator('#confirm')).to_be_visible();expect(page.locator('#confirm-person')).to_contain_text('رزرو میان‌بر');expect(page.locator('#received')).to_have_value('');expect(page.locator('#submit-confirm')).to_be_disabled();page.locator('#received').fill('650000');page.locator('#method').select_option('cash');page.locator('#ack').check();page.locator('#submit-confirm').click();expect(page.locator('#recent-reservation-action')).to_have_text('نمایش بلیت همین رزرو');page.locator('#recent-reservation-action').click();expect(page.locator('#ticket-card')).to_be_visible();check(db+' actual hold confirm and exact ticket shortcut, explicit amount and acknowledgment',True);shot('registration-ticket');page.locator('#ticket-close').click()
                 expect(page.locator('#sale-options')).not_to_have_attribute('open','')
-                page.locator('#jump-search').click();expect(page.locator('#search-query')).to_be_focused()
+                page.locator('#first').fill('پیش‌نویس محفوظ');page.locator('#jump-search').click();expect(page.locator('#search-query')).to_be_focused();expect(page.locator('#hold')).to_be_hidden();page.locator('#jump-sale').click();expect(page.locator('#hold')).to_be_visible();expect(page.locator('#first')).to_have_value('پیش‌نویس محفوظ');page.locator('#first').fill('');page.locator('#jump-search').click();expect(page.locator('#hold')).to_be_hidden();check(db+' task switch preserves draft and hides sale when searching',True)
                 page.locator('#search-query').fill('نمونه آزمایشی');page.locator('#reservation-search').get_by_role('button',name='جست‌وجو',exact=True).click();expect(page.locator('#rows .reservation-row')).to_have_count(1);expect(page.locator('#rows')).to_contain_text('نمونه آزمایشی')
                 page.locator('#search-query').fill('نام ناموجود');page.locator('#reservation-search').get_by_role('button',name='جست‌وجو',exact=True).click();expect(page.locator('#rows')).to_contain_text('رزروی با این جست‌وجو پیدا نشد.')
                 page.locator('#clear-search').click();expect(page.locator('#rows .reservation-row')).to_have_count(2);check(db+' complete event search and no-result recovery',True)
