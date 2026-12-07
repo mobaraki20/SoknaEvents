@@ -305,5 +305,5 @@ def independent_browser(ctx,url,db,check,evidence):
         p.locator('[name=mode]').select_option('control');p.locator('[name=recovery_key]').fill(key);p.locator('[name=backup_password]').fill('Synthetic independent recovery 1405!');p.locator('form button').click();expect(p.locator('#error')).to_be_visible();expect(p.locator('[name=mode]')).to_have_value('control');expect(p.locator('[name=recovery_key]')).to_have_value('');expect(p.locator('[name=backup_password]')).to_have_value('');shot('unavailable')
         p.locator('[name=mode]').select_option('pinned');p.locator('[name=recovery_key]').fill(key);p.locator('[name=backup_password]').fill('Synthetic independent recovery 1405!')
         with p.expect_download(timeout=60000) as dl:p.locator('form button').click()
-        raw=Path(dl.value.path()).read_bytes();check(db+' actual independent pinned encrypted download through browser',raw.startswith(b'SOKNA-SKB1\\n') and dl.value.suggested_filename.endswith('.skb'))
+        raw=Path(dl.value.path()).read_bytes();check(db+' actual independent pinned encrypted download through browser',raw.startswith(b'SOKNA-SKB1\n') and dl.value.suggested_filename.endswith('.skb'))
     finally:p.close()
