@@ -105,6 +105,7 @@ final class Dispatch {
   $p=$root.'/routine-confirmation.json';if(!file_exists($p)&&!is_link($p))return null;
   if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>4096)throw new RuntimeException('routine receipt');
   $r=json_decode(file_get_contents($p),true,8,JSON_THROW_ON_ERROR);$keys=is_array($r)?array_keys($r):[];sort($keys);
+  if(isset($r['rollback_pending'])){if($r['rollback_pending']!==true)throw new RuntimeException('routine receipt');$keys=array_values(array_diff($keys,['rollback_pending']));}
   if($keys!==['archive_sha256','from','id','manifest_sha256','release','sequence','started_at']||!preg_match('/^[a-f0-9]{32}$/D',$r['id']??'')||!is_int($r['sequence'])||$r['sequence']<1||!is_int($r['started_at'])||$r['started_at']<1)throw new RuntimeException('routine receipt');
   foreach(['from','release'] as $k)if(!is_string($r[$k])||!preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D',$r[$k]))throw new RuntimeException('routine receipt');
   foreach(['archive_sha256','manifest_sha256'] as $k)if(!is_string($r[$k])||!preg_match('/^[a-f0-9]{64}$/D',$r[$k]))throw new RuntimeException('routine receipt');return $r;
@@ -121,6 +122,8 @@ final class Dispatch {
    $before=$s['current']===$r['from']&&$s['candidate']===$r['release']&&$s['high_water']===$r['sequence']&&in_array($s['phase'],['staged','probing'],true);
    $published=$j!==null&&$j['phase']==='schema_complete'&&$s['phase']==='ready'&&$s['current']===$r['release']&&$s['sequence']===$r['sequence']&&$s['high_water']===$r['sequence'];
    if(!$before&&!$published)return null;
+   if(($r['rollback_pending']??false)===true)return null;
+   if($before)$slots->verifySlot($s['current'],$s['schema']);
    $m=$slots->candidateManifest($r['release']);if($m['sequence']!==$r['sequence']||$m['from']!==$r['from']||hash_file('sha256',$root.'/releases/'.$r['release'].'/manifest.json')!==$r['manifest_sha256'])return null;
    $mode=$m['mode'];$plan=$mode==='migration'?json_decode($m['plan'],true,16,JSON_THROW_ON_ERROR):null;$total=$plan===null?0:count($plan['steps']);
    if($j===null){
@@ -141,13 +144,12 @@ final class Dispatch {
   $s=$slots->state();$r=self::routineJob($root);$status=$gate->status();$j=(new MigrationJournal($root))->state();$cfg=self::routineConfig($root,$s,($_SERVER['REQUEST_METHOD']??'')==='POST');$result='ready';
   $progress=self::routineProgress($root,$slots,$s,$r,$j,$cfg);
   if($j!==null)$result=$progress['state']??'recovery_required';
-  elseif($s['phase']==='recovery_required')$result='recovery_required';
-  elseif($s['phase']!=='ready')$result=$progress['state']??'external_pending';
-  elseif(!$status['current_files_verified'])$result='recovery_required';
+  elseif($s['phase']==='recovery_required'||!$status['current_files_verified'])$result='recovery_required';
+  elseif($s['phase']!=='ready')$result=$progress['state']??(($r!==null&&$s['candidate']===$r['release']&&$s['high_water']===$r['sequence'])?'recovery_required':'external_pending');
   elseif($r!==null&&$s['current']===$r['release']&&$s['sequence']===$r['sequence'])$result='complete';
   elseif($r!==null&&$s['current']===$r['from'])$result='not_applied';
   // A verified directory is not an active application while the migration/probe fence is closed.
-  $available=$j===null&&in_array($s['phase'],['ready','staged'],true)&&$status['current_files_verified'];
+  $available=$result!=='recovery_required'&&$j===null&&in_array($s['phase'],['ready','staged'],true)&&$status['current_files_verified'];
   $target=$status['candidate_identity'];if($target===null&&$progress!==null&&$progress['state']==='migration_publish')$target=$slots->displayIdentity($r['release'],$j['to']);
   return ['csrf'=>$csrf,'state'=>$result,'phase'=>$progress['phase']??$result,'current'=>$status['current_identity'],'current_release'=>$s['current'],'candidate'=>$target,'application_available'=>$available,'mode'=>$progress['mode']??null,'migration_done'=>$progress['migration_done']??0,'migration_total'=>$progress['migration_total']??0,'can_cancel'=>$progress['can_cancel']??false,'job'=>$r===null?null:['id'=>$r['id'],'from'=>$r['from'],'release'=>$r['release'],'started_at'=>$r['started_at']],'recovery_recorded'=>$status['recovery_recorded'],'can_select'=>in_array($result,['ready','complete','not_applied'],true)];
  }
@@ -185,7 +187,7 @@ final class Dispatch {
    if(!in_array($action,['routine-next','routine-cancel'],true))throw new RuntimeException('invalid action');
    $r=self::routineJob($root);$cfg=self::routineConfig($root,$s,true);$progress=self::routineProgress($root,$slots,$s,$r,$j,$cfg);
    if($progress===null||($_POST['job']??null)!==$r['id']||($_POST['phase']??null)!==$progress['phase'])throw new RuntimeException('routine changed');
-   if($action==='routine-cancel'){if(!$progress['can_cancel'])throw new RuntimeException('database recovery required');$slots->rollback();return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
+   if($action==='routine-cancel'){if(!$progress['can_cancel'])throw new RuntimeException('database recovery required');$r['rollback_pending']=true;self::routineSave($root,$r);try{$slots->rollback();}catch(\Throwable){return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['operation_error'=>'rollback_failed']];}return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
    try{
     $step=match($progress['state']){'staged'=>'prepare','probing','migration_publish'=>'probe','migrating'=>'migrate',default=>throw new RuntimeException('routine changed')};
     $id=$step==='prepare'?$s['current']:$r['release'];$schema=$step==='prepare'?$s['schema']:$slots->candidateManifest($id)['schema'];
@@ -199,7 +201,7 @@ final class Dispatch {
     $now=$slots->state();$after=(new MigrationJournal($root))->state();
     if($after!==null)return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['operation_error'=>'step_failed']];
     $next=self::routineProgress($root,$slots,$now,$r,null,$cfg);
-    if($next!==null){try{$slots->rollback();}catch(\Throwable){throw new RuntimeException('database recovery required');}}
+    if($next!==null){$r['rollback_pending']=true;self::routineSave($root,$r);try{$slots->rollback();}catch(\Throwable){return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['operation_error'=>'rollback_failed']];}}
     elseif($now['phase']!=='ready'||$now['current']!==$r['release'])throw new RuntimeException('database recovery required');
     return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['operation_error'=>'step_failed']];
    }
