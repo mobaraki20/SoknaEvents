@@ -119,6 +119,9 @@ with sync_playwright() as p:
  cmp.locator("[name=compare_reference]").fill("UNRELATED-QA-ROW");cmp.locator("[name=compare_amount]").fill("125000")
  cmp.locator("[name=compare_receipt]").fill("54321");cmp.locator("button").click()
  expect(page.locator("#recovery-compare-result")).to_contain_text("رکورد در نسخه بازیابی‌شده نیست")
+ # The receipt appears before the automatic read finishes; wait for its real completion.
+ expect(cmp.locator("button")).to_be_enabled(timeout=15000)
+ expect(page.locator("#recovery-findings")).to_contain_text("مغایرت ثبت‌شده باز: 1")
  expect(page.locator("#recovery-confirm button")).to_be_disabled()
  check("installed missing external comparison persists and blocks confirmation",len(api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)["open_findings"])==1)
  page.locator("#recovery-dismiss-panel summary").click()
@@ -135,6 +138,8 @@ with sync_playwright() as p:
  for n in ["source_stopped","all_accounts","confirmed"]:form.locator("[name="+n+"]").check()
  form.locator("[name=review_username]").fill(b["admin_user"]);form.locator("[name=review_password]").fill(b["admin_password"]);form.locator("button").click()
  expect(page.locator("#recovery-result")).to_contain_text("اظهار تطبیق ثبت شد",timeout=15000)
+ expect(page.locator("#recovery-summary")).to_contain_text("اظهار تطبیق ثبت شده",timeout=15000)
+ expect(page.locator("#recovery-refresh")).to_be_enabled(timeout=15000)
  done=api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)
  check("installed manager records hashed synthetic statements without activation",done["completed"] and done["receipt"]["dismissed_findings"]==1 and ctx.request.get(origin+target+"/api/customer/session").status==404)
  archive.unlink();browser.close()

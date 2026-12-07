@@ -25,7 +25,7 @@ def capture(page,name):
   # Resize triggers the mobile drawer's CSS transition. Wait for the actual stable layout.
   page.wait_for_function("!document.body.classList.contains('product-menu-open')")
   page.evaluate("Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{})))")
-  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","buyer-payment-recovered":"#customer-result","buyer-uncertain-hold":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
+  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","buyer-payment-recovered":"#customer-result","buyer-payment-chooser":"#customer-return-choices","buyer-uncertain-hold":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
   if selector: page.locator(selector).scroll_into_view_if_needed()
   fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
  page.set_viewport_size({"width":1440,"height":1000})
@@ -165,10 +165,13 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      page.set_viewport_size({"width":w,"height":1000 if w==1440 else 844});page.locator("#customer-result-title").scroll_into_view_if_needed();geometry=page.evaluate("()=>{const r=document.getElementById('customer-result-title').getBoundingClientRect();return {w:innerWidth,doc:document.documentElement.scrollWidth,top:r.top,bottom:r.bottom}}")
      check("active payment workspace visible and no document overflow "+str(w),geometry["doc"]<=w+1 and geometry["top"]>=0 and geometry["bottom"]<= (1000 if w==1440 else 844))
     expect(page.locator("[data-checkout-action]")).to_have_text("پیگیری رزرو قبلی");expect(page.locator("#customer-new-hint")).to_contain_text("برای همین رویداد ابتدا رزرو فعال را تعیین تکلیف کنید")
+    contrast=page.locator("[data-checkout-action]").evaluate(r"""el=>{const s=getComputedStyle(el);const lum=v=>{const c=v.match(/\d+(?:\.\d+)?/g).slice(0,3).map(Number).map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2]};const a=lum(s.color),b=lum(s.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)}""")
+    check("secondary public follow-up action readable in actual browser",contrast>=4.5)
     capture(page,"buyer-payment-recovered")
     page.locator("#customer-pay").click();expect(page.locator("#customer-return-choices")).to_be_visible(timeout=30000)
     expect(page.locator("#customer-return-title")).to_be_focused();assert not (fixture/"payment-verify.json").exists()
     choices=page.locator("#customer-return-rows button");expect(choices).to_have_count(1);expect(choices.first).to_contain_text(committed[0][-8:]);assert booking_key not in page.locator("#customer-return-choices").inner_text()
+    capture(page,"buyer-payment-chooser")
     choices.first.click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
     check("browser callback is only a hint; stored gateway authority verified",len(external)==1 and (fixture/"payment-verify.json").is_file() and "Authority" not in page.url and booking_key not in external[0])
     found=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"]);res=found["reservation_id"]
