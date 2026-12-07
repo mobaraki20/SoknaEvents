@@ -71,7 +71,8 @@ function sz_diagnostic(){
   if(substr($k,-6)==='_match'){if(is_bool($v))$checks[$k]=$v;}
   elseif(is_int($v)&&($v===0||($v>=100&&$v<=599)))$checks[$k]=$v;
  }
- $data=array('format'=>'sokna-install-diagnostic-v3','entry_revision'=>SZ_ENTRY_REVISION,'php'=>PHP_VERSION,'sapi'=>PHP_SAPI,'stage'=>$stage,'code'=>in_array($code,$codes,true)?$code:'none','host_file'=>$file,'host_line'=>$line,'checks'=>(object)$checks,'browser_evidence'=>count($checks)>0?'reported_not_authorization':'unavailable');
+ $data=array('format'=>SZ_STANDALONE?'sokna-install-diagnostic-v3':'sokna-install-diagnostic-v2','php'=>PHP_VERSION,'sapi'=>PHP_SAPI,'stage'=>$stage,'code'=>in_array($code,$codes,true)?$code:'none','host_file'=>$file,'host_line'=>$line,'checks'=>(object)$checks,'browser_evidence'=>count($checks)>0?'reported_not_authorization':'unavailable');
+ if(SZ_STANDALONE)$data['entry_revision']=SZ_ENTRY_REVISION;
  header('Content-Type: application/json; charset=utf-8');header('Content-Disposition: attachment; filename="SOKNA-INSTALL-DIAGNOSTIC.json"');
  echo json_encode($data,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT);exit;
 }
