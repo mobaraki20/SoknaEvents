@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if subprocess.run(cli+['-e','SELECT 1'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
    time.sleep(.15)
   else:raise RuntimeError('DB startup')
-  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+([v3_restore[3]] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
+  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+([v3_restore[3],'sz_migration_plan'] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
   httpsport=port();httpport=port();vhosts={'root.qa.invalid':independent,'events.qa.invalid':sub,'main.qa.invalid':main,'unsafe.qa.invalid':unavailable,'sodium.qa.invalid':nosodium,'limits.qa.invalid':lowlimits,'routing.qa.invalid':norewrite}|v3_hosts
   router=w/'router.php';router.write_text(r'''<?php
   $doc=realpath(getenv('QA_DOC'));$path=explode('?',$_SERVER['REQUEST_URI'],2)[0];$file=realpath('/'.ltrim($path,'/'));
@@ -338,6 +338,17 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if v3_browser:
     visual_dir=report.parent/'v3-visual';browser_exercise(httpsport,fields,v3_browser,check,evidence=visual_dir,routine_package=v3_package);v3_receipt['browser_destinations']=[m[2] for m in v3_browser]
     v3_receipt['routine_visual']=[{'name':p.name,'sha256':digest(p.read_bytes())} for p in sorted(visual_dir.glob('*-routine-*.png'))];check('actual routine browser evidence for both destinations',len(v3_receipt['routine_visual'])==42)
+   # Additive migration is a new requirement. Exercise only the actual MySQL engine
+   # and one installed Chromium destination; keep existing receipts and gates.
+   from test_routine_migration import run_migration
+   if external and os.environ.get('DB_ENGINE')=='mysql-8.0':
+    host,prefix,web,db,_=next(m for m in v3_modes if m[3]=='sz_v3_nested')
+    v3_receipt['routine_migration']=run_migration(root(web),fields(db),'sz_migration_plan',php,env,source,check,http=(request,host,prefix))
+    check('actual MySQL routine migration qualified',v3_receipt['routine_migration']['engine']=='mysql')
+   elif v3_browser:
+    host,prefix,db,_,_=next(m for m in v3_browser if m[2]=='sz_v3_browser_direct')
+    v3_receipt['routine_migration']=run_migration(root(v3_hosts[host]),fields(db)|{'admin_password':'abcdefgh'},'sz_migration_plan',php,env,source,check,browser=(httpsport,host,prefix,report.parent/'migration-visual'))
+    v3_receipt['routine_migration']['visual']=[{'name':p.name,'sha256':digest(p.read_bytes())} for p in sorted((report.parent/'migration-visual').glob('*.png'))];check('actual browser migration visual evidence',len(v3_receipt['routine_migration']['visual'])==8)
   check('exact ZIP digest unchanged throughout',digest(package.read_bytes())==original)
  except Exception:
   if (w/'apache.log').exists():print((w/'apache.log').read_text()[-1800:])
