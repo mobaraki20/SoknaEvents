@@ -70,8 +70,9 @@ $c->eventAction($actor,'1',$event,3,'publish');
 $sel=['event'=>$event,'type'=>$type,'quantity'=>1,'code'=>null];$quote=$c->quotePublic($sel);
 $bookingKey=bin2hex(random_bytes(16));$phone=$identity->purchasePhone($session);
 $public=$c->holdPublic($phone,$sel+['first'=>'QA','last'=>'Owner','key'=>$bookingKey,'event_version'=>$quote['event_version'],'expected_amount_irr'=>$quote['amount_irr']]);$res=$public['reservation_id'];
-try{$pay->refresh($phone,$res,$bookingKey);throw new RuntimeException('refresh unexpectedly created intent');}catch(RuntimeException $e){if($e->getMessage()!=='payment unavailable')throw $e;}
-check('refresh of unpaid reservation creates no payment intent',count($calls)===0&&(int)$p->query('SELECT COUNT(*) FROM payment_intents')->fetchColumn()===0);
+check('refresh of unpaid reservation creates no payment intent',$pay->refresh($phone,$res,$bookingKey)===['reservation'=>$res,'state'=>'not_started','review'=>false,'redirect'=>null]&&count($calls)===0&&(int)$p->query('SELECT COUNT(*) FROM payment_intents')->fetchColumn()===0);
+try{$pay->refresh('+989120000001',$res,$bookingKey);throw new RuntimeException('wrong owner refresh');}catch(RuntimeException $e){if($e->getMessage()!=='payment unavailable')throw $e;}
+check('wrong mobile cannot read unpaid intent status or initiate provider request',count($calls)===0&&(int)$p->query('SELECT COUNT(*) FROM payment_intents')->fetchColumn()===0);
 try{$pay->start('+989120000001',$res,$bookingKey);throw new RuntimeException('wrong owner');}catch(RuntimeException $e){if($e->getMessage()!=='payment unavailable')throw $e;}
 check('wrong mobile cannot initiate provider request',count($calls)===0);
 $started=$pay->start($phone,$res,$bookingKey);

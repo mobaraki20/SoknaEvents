@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      page.locator("#customer-mobile").fill(mobile);page.locator("#customer-login button").click()
      expect(page.locator("#customer-verify")).to_be_visible(timeout=15000)
      otp=json.loads((fixture/"otp.json").read_text());assert otp["mobile"]==mobile
-     page.locator("#customer-code").fill(otp["code"]);page.locator("#customer-verify button").click()
+     page.locator("#customer-code").fill(otp["code"]);page.locator("#customer-verify button[type=submit]").click()
      expect(page.locator("#customer-private")).to_be_visible(timeout=15000)
     def api(context,path,b=None,csrf=None):
      r=context.request.get(base+"/api/"+path) if b is None else context.request.post(base+"/api/"+path,data=b,headers={"Origin":origin,"X-CSRF-Token":csrf or "","Content-Type":"application/json"})
