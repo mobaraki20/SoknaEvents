@@ -25,7 +25,7 @@ def capture(page,name):
   # Resize triggers the mobile drawer's CSS transition. Wait for the actual stable layout.
   page.wait_for_function("!document.body.classList.contains('product-menu-open')")
   page.evaluate("Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{})))")
-  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
+  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","buyer-payment-recovered":"#customer-result","buyer-uncertain-hold":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
   if selector: page.locator(selector).scroll_into_view_if_needed()
   fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
  page.set_viewport_size({"width":1440,"height":1000})
@@ -158,7 +158,12 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     assert len(started)==1 and (fixture/"payment-start.json").is_file() and not (fixture/"payment-verify.json").exists() and not external
     page.reload();expect(page.locator("#customer-private")).to_be_visible();page.locator("#customer-lookup-key").fill(booking_key);page.locator("#customer-lookup button[type=submit]").click();expect(page.locator("#customer-pay")).to_have_text("ادامه پرداخت همین رزرو")
     local=api(ctx,"customer/payment-status",{"reservation":committed[0],"key":booking_key},cs["csrf"]);assert local["intent"]==started[0]["intent"] and local["state"]=="pending" and local["redirect"] is None and not (fixture/"payment-verify.json").exists()
-    check("actual dispatch response lost; reload with private proof reads same intent without gateway verification or redispatch",True);capture(page,"buyer-payment-recovered")
+    check("actual dispatch response lost; reload with private proof reads same intent without gateway verification or redispatch",True)
+    expect(page.locator("#customer-quote")).to_be_hidden();expect(page.locator("#customer-result-title")).to_be_focused();expect(page.locator("#customer-new-booking")).to_be_hidden()
+    for w in (1440,390,320,430):
+     page.set_viewport_size({"width":w,"height":1000 if w==1440 else 844});page.locator("#customer-result-title").scroll_into_view_if_needed();geometry=page.evaluate("()=>{const r=document.getElementById('customer-result-title').getBoundingClientRect();return {w:innerWidth,doc:document.documentElement.scrollWidth,top:r.top,bottom:r.bottom}}")
+     check("active payment workspace visible and no document overflow "+str(w),geometry["doc"]<=w+1 and geometry["top"]>=0 and geometry["bottom"]<= (1000 if w==1440 else 844))
+    capture(page,"buyer-payment-recovered")
     page.locator("#customer-pay").click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
     check("browser callback is only a hint; stored gateway authority verified",len(external)==1 and (fixture/"payment-verify.json").is_file() and "Authority" not in page.url and booking_key not in external[0])
     found=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"]);res=found["reservation_id"]
