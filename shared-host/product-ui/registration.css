@@ -40,3 +40,6 @@
 
 /* Focus the active reservation operation without discarding unrelated drafts. */
 #work.registration-operation-active #sale-panel,#work.registration-operation-active #reservations,#work.registration-operation-active #jump-sale,#work.registration-operation-active #jump-search,#work.registration-operation-pending #sale-panel,#work.registration-operation-pending #jump-sale{display:none!important}
+
+/* Group bounded operation history by reservation; preserve each returned receipt. */
+.recent-reservation{gap:6px;padding:10px 12px}.recent-reservation details{font-size:var(--sc-text-sm);min-width:0}.recent-reservation ul{margin-block:6px;padding-inline-start:20px;overflow-wrap:anywhere}.recent-reservation li+li{margin-block-start:5px}.recent-reservation>.btn{justify-self:start;min-height:44px}
