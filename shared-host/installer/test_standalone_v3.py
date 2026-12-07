@@ -298,6 +298,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     page.locator('#new-name').fill(username);page.locator('#new-pass').fill('Synthetic staff password 1405!')
     page.locator('#role').select_option(roles['stage-admission']);page.locator('#scopes input').first.check()
     expect(page.locator('#scope-count')).to_have_text('۱ رویداد انتخاب شده')
+    page.locator('#scope-search').fill('رویداد ناموجود آزمایشی');expect(page.locator('#scopes label').first).to_be_hidden();expect(page.locator('#scope-count')).to_have_text('۱ رویداد انتخاب شده');expect(page.locator('#scope-search-result')).to_contain_text('انتخاب‌های خارج از جست‌وجو حفظ می‌شوند');page.locator('#scope-search').fill('');expect(page.locator('#scopes input').first).to_be_checked();check(db+' scope search preserves hidden selected event without expanding authorization',True)
     def manager_confirmation():
         page.locator('#manager-name').fill(cfg['admin_user']);page.locator('#manager-pass').fill(cfg['admin_password'])
     manager_confirmation();page.locator('#submit').click()
