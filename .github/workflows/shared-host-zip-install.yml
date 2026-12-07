@@ -229,6 +229,7 @@ jobs:
            expected={f'{db}-routine-{state}-{width}.png' for db in dbs for state in ('ready','invalid','confirmed-package','paused','reauth','complete','rollback') for width in (390,768,1440)}
            assert len(manifest)==len(expected) and {x['name'] for x in manifest}==expected
            assert all(hashlib.sha256((folder/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in manifest)
+          import re
           for k,engine in [('mysql-8.0','mysql'),('php84','mariadb')]:
            m=r[k]['standalone_v3']['routine_migration']
            assert m['source_commit']==os.environ['GITHUB_SHA'] and m['engine']==engine and m['steps']==2 and m['production_authorized'] is False

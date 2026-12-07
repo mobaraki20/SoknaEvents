@@ -60,6 +60,7 @@ def restore_exercise(target,request,fields,tablecount,root,check,backup,password
     params={k:data[k] for k in ('db_host','db_port','db_name','db_user','db_password')};params['backup_password']=password
     st,raw,_=request(host,prefix+'/restore.php',params,extra=auth,files={'archive':('fixture.skb',backup)})
     check('open setup signed encrypted backup restores 31 tables without install credential',st==200 and b'id="restored"' in raw and tablecount(db)==31 and not (root(web)/'install-token.json').exists())
+    check('successful restore presents required setup finalization as primary action',b'class="rescue-button" href="setup.php"' in raw and b'name="db_password"' not in raw)
     st,raw,headers=request(host,prefix+'/setup.php');check('open setup restored destination finalizes and closes installation',st==303 and headers.get('Location')=='asset.php?name=events.html' and request(host,prefix+'/install.php')[0]==409 and request(host,prefix+'/api.php?route=session')[0]==200)
     return True
 
@@ -89,6 +90,7 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
                 if routine_package is not None:
                     from test_routine_browser import routine_browser
                     routine_browser(page,ctx,url,db,check,evidence,cfg,routine_package)
+                    independent_browser(ctx,url,db,check,evidence)
                 ctx.close()
         finally:browser.close()
 
@@ -282,3 +284,26 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     expect(page.locator('#brand-note')).to_contain_text('تصویر قابل نمایش نیست.');expect(page.locator('#brand-logo')).to_have_value('')
     check(db+' invalid brand image resets the local preview without mutation',True)
     if evidence is not None:page.screenshot(path=str(evidence/(db+'-brand-invalid.png')),full_page=True,animations='disabled')
+
+
+def independent_browser(ctx,url,db,check,evidence):
+    import os
+    from playwright.sync_api import expect
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    assert db in ('sz_v3_browser_direct','sz_v3_browser_rewrite','sz_ls_browser')
+    key=hashlib.sha256(('sokna-events-disposable-ci-v1:recovery:'+os.environ['GITHUB_SHA']).encode()).hexdigest()
+    p=ctx.new_page()
+    def shot(name):
+        for width in (390,1440):
+            p.set_viewport_size({'width':width,'height':900})
+            check(db+' independent '+name+' RTL no page overflow '+str(width),p.evaluate("document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+1"))
+            if evidence is not None:p.screenshot(path=str(evidence/(db+'-independent-'+name+'-'+str(width)+'.png')),full_page=True,animations='disabled')
+    try:
+        p.goto(url+'update.php');expect(p.locator('#advanced-actions')).not_to_have_attribute('open','');expect(p.locator('[name=action]')).to_have_value('status');shot('initial')
+        p.locator('[name=recovery_key]').fill(key);p.locator('form button').click();expect(p.locator('#result')).to_be_visible();expect(p.locator('[name=recovery_key]')).to_have_value('');shot('status')
+        p.get_by_role('link',name='دریافت پشتیبان برای بازیابی',exact=True).click();expect(p.locator('[name=mode]')).to_have_value('pinned');shot('export')
+        p.locator('[name=mode]').select_option('control');p.locator('[name=recovery_key]').fill(key);p.locator('[name=backup_password]').fill('Synthetic independent recovery 1405!');p.locator('form button').click();expect(p.locator('#error')).to_be_visible();expect(p.locator('[name=mode]')).to_have_value('control');expect(p.locator('[name=recovery_key]')).to_have_value('');expect(p.locator('[name=backup_password]')).to_have_value('');shot('unavailable')
+        p.locator('[name=mode]').select_option('pinned');p.locator('[name=recovery_key]').fill(key);p.locator('[name=backup_password]').fill('Synthetic independent recovery 1405!')
+        with p.expect_download(timeout=60000) as dl:p.locator('form button').click()
+        raw=Path(dl.value.path()).read_bytes();check(db+' actual independent pinned encrypted download through browser',raw.startswith(b'SOKNA-SKB1\\n') and dl.value.suggested_filename.endswith('.skb'))
+    finally:p.close()
