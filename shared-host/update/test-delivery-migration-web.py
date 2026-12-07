@@ -45,8 +45,18 @@ with sync_playwright() as p:
  if not form.is_visible():page.locator("#provider-panel > summary").click()
  expect(form).to_be_visible();expect(form.locator("[name=kind]")).to_have_value("sms");expect(form.locator("[name=action]")).to_have_value("configure")
  form.locator("[name=api_key]").fill("Q"*32);form.locator("[name=otp_template]").fill("qa-template");form.locator("[name=sender]").fill("12345")
+ expect(form.locator("button")).to_be_enabled()
+ initial=api(clean,"providers/status",{},ccsrf)["version"]
+ page.route("**/api/providers/status",lambda route:route.abort())
  form.locator("[name=provider_username]").fill(d["admin_user"]);form.locator("[name=provider_password]").fill(d["admin_password"]);form.locator("button").click()
- expect(page.locator("#provider-result")).to_contain_text("ثبت",timeout=15000)
+ expect(page.locator("#provider-result")).to_contain_text("تنظیمات ثبت شد",timeout=15000)
+ expect(page.locator("#provider-read-note")).to_contain_text("بازخوانی ناموفق")
+ expect(form.locator("button")).to_be_disabled()
+ assert api(clean,"providers/status",{},ccsrf)["version"]==initial+1
+ page.unroute("**/api/providers/status");page.locator("#provider-refresh").click()
+ expect(page.locator("#provider-read-note")).to_contain_text("وضعیت بازخوانی شد")
+ expect(page.locator("#provider-result")).to_contain_text("تنظیمات ثبت شد")
+ check("provider exact committed revision survives read failure and read-only retry",api(clean,"providers/status",{},ccsrf)["version"]==initial+1)
  expect(page.locator("#provider-enable")).to_be_disabled()
  check("actual manager provider form stages synthetic settings without opening the customer gate",ctx.request.get(origin+clean+"/api/customer/session").status==404)
  s=api(src,"session");csrf=api(src,"login",{"username":b["admin_user"],"password":b["admin_password"]},s["csrf"])["csrf"]
@@ -115,6 +125,7 @@ with sync_playwright() as p:
  dis=page.locator("#recovery-dismiss");dis.locator("[name=dismiss_reason]").fill("Synthetic unrelated row not belonging to this installation")
  dis.locator("[name=dismiss_confirmed]").check();dis.locator("[name=dismiss_username]").fill(b["admin_user"]);dis.locator("[name=dismiss_password]").fill(b["admin_password"]);dis.locator("button").click()
  expect(page.locator("#recovery-result")).to_contain_text("اصلاح ورودی ثبت شد")
+ expect(page.locator("#recovery-confirm button")).to_be_enabled()
  form=page.locator("#recovery-confirm")
  form.locator("[name=payment_report]").set_input_files({"name":"qa-payment.json","mimeType":"application/json","buffer":b'{"synthetic":true,"external_payments":[],"refunds":[]}'})
  form.locator("[name=sms_report]").set_input_files({"name":"qa-sms.json","mimeType":"application/json","buffer":b'{"synthetic":true,"sms":[]}'})
