@@ -333,7 +333,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    visual=exercise(httpsport,fields,report.parent/'visual',check)
   if v3_package:
    from test_standalone_v3 import exercise,browser_exercise,restore_exercise
-   v3_receipt=exercise(v3_package,v3_inventory,v3_modes,request,fields,tablecount,root,check)
+   v3_receipt=exercise(v3_package,v3_inventory,v3_modes,request,fields,tablecount,root,check,port=httpsport)
    v3_receipt['restored']=restore_exercise(v3_restore,request,fields,tablecount,root,check,archive,bp)
    if v3_browser:
     visual_dir=report.parent/'v3-visual';browser_exercise(httpsport,fields,v3_browser,check,evidence=visual_dir,routine_package=v3_package);v3_receipt['browser_destinations']=[m[2] for m in v3_browser]

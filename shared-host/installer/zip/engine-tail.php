@@ -1,3 +1,5 @@
+const SZ_ENGINE_REVISION='@SETUP_REVISION@';
+if(defined('SZ_STANDALONE')&&SZ_STANDALONE&&(!defined('SZ_ENTRY_REVISION')||!hash_equals(SZ_ENGINE_REVISION,SZ_ENTRY_REVISION)))su_fail('setup_mismatch');
 // Wizard adapter: all writes remain in su_deploy and the accepted Installer::run.
 // The accepted OTP store needs a private file created with umask 0077 and flock.
 // Detect an incompatible filesystem/default ACL before staging product or changing DB.
@@ -70,7 +72,7 @@ function sz_db_test(array $b,string $root):array{
 }
 function sz_fields(string $mode):array{
  if(defined('SZ_STANDALONE')&&SZ_STANDALONE){
-  $fields=['mode'];if(in_array($mode,['test','install'],true))$fields=array_merge($fields,['db_host','db_port','db_name','db_user','db_password']);
+  $fields=['mode'];if(in_array($mode,['test','install','restart_preparation'],true))$fields=array_merge($fields,['db_host','db_port','db_name','db_user','db_password']);
   if($mode==='install')$fields=array_merge($fields,['admin_user','admin_password','brand']);
   if(count($_POST)!==count($fields)||array_diff($fields,array_keys($_POST)))su_fail('invalid_request');
   foreach($_POST as $v)if(!is_string($v))su_fail('invalid_request');return $_POST;
@@ -79,28 +81,62 @@ function sz_fields(string $mode):array{
  if(array_diff(array_keys($_POST),$fields)||array_diff($required,array_keys($_POST)))su_fail('invalid_request');
  foreach($_POST as $v)if(!is_string($v))su_fail('invalid_request');return $_POST;
 }
+// Only an identifiable old staging journal, before any database boundary, may
+// be preserved and replaced. A configured installation or unknown files are never moved.
+function sz_previous_preparation(array $c,string $root):bool{
+ $p=$root.'/.universal-deploy.json';
+ if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>4096)return false;
+ try{$j=json_decode(file_get_contents($p),true,8,JSON_THROW_ON_ERROR);}catch(Throwable){return false;}
+ if(!is_array($j)||!is_string($j['archive']??null)||!preg_match('/^[a-f0-9]{64}$/D',$j['archive'])||hash_equals(SU_ARCHIVE_SHA,$j['archive'])||($j['web']??null)!==$c['web']||($j['origin']??null)!==$c['origin']||($j['prefix']??null)!==$c['prefix']||!in_array($j['phase']??null,['deploying','ready'],true))return false;
+ foreach(['config.json','install-state.json','.setup-ddl-start','restore-state.json'] as $name)if(su_exists($root.'/'.$name))return false;
+ foreach(['private-location.php','bootstrap.php','api.php','asset.php','install.php','restore.php','update.php','emergency.php','.sokna-events-restore-ready'] as $name)if(su_exists($c['web'].'/'.$name))return false;
+ $lock=$root.'/.universal.lock';return is_file($lock)&&!is_link($lock)&&realpath($lock)===$lock&&(fileperms($lock)&0077)===0;
+}
+function sz_preserve_preparation(array $c,string $root):void{
+ $lockpath=$root.'/.universal.lock';if(!sz_previous_preparation($c,$root))su_fail('private_conflict');
+ $h=@fopen($lockpath,'r+b');if(!$h||!flock($h,LOCK_EX|LOCK_NB))su_fail('busy');
+ try{
+  clearstatcache();if(!sz_previous_preparation($c,$root))su_fail('private_conflict');
+  $hold=$root.'-preserved-'.bin2hex(random_bytes(12));if(su_exists($hold))su_fail('file_conflict');
+  // Recheck the public namespace against only the new signed package, not the old journal.
+  sz_dest($c,$hold,null);if(!@rename($root,$hold))su_fail('private_write');
+ }finally{flock($h,LOCK_UN);fclose($h);}
+}
 function sz_handle(array $s):array{
  try{
   $s['requirements']=su_requirements();if(!(defined('SZ_STANDALONE')&&SZ_STANDALONE)&&in_array(false,$s['requirements'],true))su_fail('requirements');
-  $c=su_context();$s['origin']=$c['origin'];$s['prefix']=$c['prefix'];$root=su_private($c);$s['private_ready']=true;$st=su_state($root,$c);
-  $standalone=defined('SZ_STANDALONE')&&SZ_STANDALONE;$plan=sz_host_plan($root);
+  $c=su_context();$s['origin']=$c['origin'];$s['prefix']=$c['prefix'];$standalone=defined('SZ_STANDALONE')&&SZ_STANDALONE;
+  if($standalone){$s['routing']='direct';$s['entry_url']='asset.php?name=events.html';}
+  try{$root=su_private($c);}catch(RuntimeException $e){if($standalone&&$e->getMessage()==='private_conflict')sz_block('مسیر خصوصی','نوع، مالکیت، مجوز یا پیوند مسیر قبلی با حفاظت لازم سازگار نیست.','private_conflict');throw $e;}$s['private_ready']=true;
+  $previous=$standalone&&sz_previous_preparation($c,$root);$s['previous_preparation']=$previous;
+  try{$st=$previous?null:su_state($root,$c);}catch(RuntimeException $e){
+   if($standalone&&$e->getMessage()==='private_conflict'){if(su_exists($root.'/config.json')&&su_matches($c['web'].'/private-location.php',sz_private_pointer($root),0644))su_fail('existing_installation');sz_block('دفتر نصب قبلی','نسخه یا مقصد دفتر نصب قبلی با بسته حاضر مطابقت ندارد یا نشانه آغاز دیتابیس وجود دارد.','private_conflict');}throw $e;
+  }
+  if($standalone&&$st===null&&!$previous&&is_dir($root))foreach(new FilesystemIterator($root,FilesystemIterator::SKIP_DOTS) as $f)if($f->getFilename()!=='.universal.lock')sz_block('فضای خصوصی','محتوای قبلی بدون دفتر نصب قابل تشخیص است؛ هیچ فایلی جابه‌جا نشد.','private_conflict');
+  $plan=$previous?null:sz_host_plan($root);
   $s['routing']=$standalone?'direct':($plan['routing']??'');$s['entry_url']=$s['routing']==='direct'?'asset.php?name=events.html':'events.html';
   if(in_array(false,$s['requirements'],true))su_fail('requirements');
 
   if(su_exists($root.'/config.json')){if(!sz_host_plan($root))su_fail('already_installed');if(($_SERVER['REQUEST_METHOD']??'')!=='GET')su_fail('already_installed');$s['cleanup_pending']=sz_complete($c,$root);if(!$s['cleanup_pending']){header('Location: '.$s['entry_url'],true,303);exit;}$s['done']=true;return $s;}if(SZ_MISSING_PAYLOAD)su_fail('invalid_package');
-  $s['resource_warnings']=sz_limits($c,$root);$s['host_files']=sz_dest($c,$root,$st,true);$s['retained_archives']=array_map('basename',sz_archive_paths());if(!empty($GLOBALS['sz_deferred_host']))$s['resource_warnings'][]='اثر بعضی تنظیمات میزبان در آزمون واقعی بررسی می‌شود؛ پیش از تأیید، فایل و دیتابیس تغییر نمی‌کنند.';$s['resume']=$st!==null;
+  $s['resource_warnings']=sz_limits($c,$root);$s['host_files']=sz_dest($c,$root,$st,true,$previous);$s['retained_archives']=array_map('basename',sz_archive_paths());if(!empty($GLOBALS['sz_deferred_host']))$s['resource_warnings'][]='اثر بعضی تنظیمات میزبان در آزمون واقعی بررسی می‌شود؛ پیش از تأیید، فایل و دیتابیس تغییر نمی‌کنند.';$s['resume']=$st!==null;
   $s['ready']=true;
   $method=$_SERVER['REQUEST_METHOD']??'';if($method==='GET'){if($standalone)sz_setup_session($c,true);return $s;}
   if($method!=='POST'||($_SERVER['HTTP_ORIGIN']??'')!==$c['origin']||!str_starts_with($_SERVER['CONTENT_TYPE']??'','application/x-www-form-urlencoded')||(int)($_SERVER['CONTENT_LENGTH']??0)>8192)su_fail('invalid_request');
   $mode=$_POST['mode']??null;
   if($standalone){
    // One standard PHP endpoint; no synthetic URL, Apache module mask or client route selector.
-   if(defined('SZ_ROUTE_ENTRY')||parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH)!==$c['prefix'].'/setup.php'||($_SERVER['SCRIPT_NAME']??'')!==$c['prefix'].'/setup.php'||!sz_ajax()||!is_string($mode)||!in_array($mode,['test','prepare','install','restore'],true))su_fail('invalid_request');
+   if(defined('SZ_ROUTE_ENTRY')||parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH)!==$c['prefix'].'/setup.php'||($_SERVER['SCRIPT_NAME']??'')!==$c['prefix'].'/setup.php'||!sz_ajax()||!is_string($mode)||!in_array($mode,['test','prepare','install','restore','restart_preparation'],true))su_fail('invalid_request');
    $GLOBALS['sz_route_mode']='direct';sz_setup_session($c,false);$token='';$b=sz_fields($mode);unset($b['mode']);
    if($mode==='test'){
     $db=sz_db_test($b,$root);sz_json(200,['ok'=>true,'message'=>'اتصال '.$db['engine'].' موفق بود. '.($db['resume']?'نصب نیمه‌تمام از نقطه امن بررسی می‌شود.':'دیتابیس خالی است.')]);
    }
-   if($mode==='prepare'){
+   if($previous&&!in_array($mode,['test','restart_preparation'],true))su_fail('previous_preparation');
+   if($mode==='restart_preparation'){
+    // Explicit choice plus valid credentials to an empty independent DB. No DDL here.
+    $db=sz_db_test($b,$root);if($db['resume'])su_fail('private_conflict');
+    if($previous)sz_preserve_preparation($c,$root);elseif($st!==null)su_fail('private_conflict');
+   }
+   if(in_array($mode,['prepare','restart_preparation'],true)){
     su_deploy($c,$root,$token);sz_setup_session($c,false,'prepared');
     // Only actual existing host configuration files require a protection check.
     $protected=array_values(array_intersect(['.htaccess','.user.ini','php.ini'], $s['host_files']));
@@ -147,11 +183,11 @@ function sz_handle(array $s):array{
   if($standalone)sz_finish_session($c);
   if(!sz_ajax()){header('Location: '.$c['prefix'].'/'.$s['entry_url'],true,303);exit;}
  }catch(Throwable $e){
-  $safe=['https_required','invalid_destination','requirements','private_unavailable','private_permissions','private_conflict','destination_not_empty','host_settings_conflict','host_settings_unverified','resource_limit','routing_unverified','session_unavailable','invalid_token','invalid_package','invalid_request','busy','file_conflict','write_failed','already_installed','verification_failed','database_fields','database_connection','database_permission','database_not_empty','unsupported_database','admin_fields','ambiguous_install','schema_changed','different_installation','private_file','private_write','installation_failed'];
+  $safe=['previous_preparation','existing_installation','setup_mismatch','https_required','invalid_destination','requirements','private_unavailable','private_permissions','private_conflict','destination_not_empty','host_settings_conflict','host_settings_unverified','resource_limit','routing_unverified','session_unavailable','invalid_token','invalid_package','invalid_request','busy','file_conflict','write_failed','already_installed','verification_failed','database_fields','database_connection','database_permission','database_not_empty','unsupported_database','admin_fields','ambiguous_install','schema_changed','different_installation','private_file','private_write','installation_failed'];
   $s['error']=in_array($e->getMessage(),$safe,true)?$e->getMessage():($e instanceof PDOException?(in_array((int)($e->errorInfo[1]??0),[1044,1142,1143,1227],true)?'database_permission':'database_connection'):'installation_failed');
   $s['blocker']=$GLOBALS['sz_blocker']??null;
   if($s['error']==='installation_failed')error_log('SOKNA_SETUP_FAILURE '.get_class($e).' '.basename($e->getFile()).':'.$e->getLine());
-  if(in_array($s['error'],['session_unavailable','already_installed','verification_failed','invalid_package','destination_not_empty','host_settings_conflict','host_settings_unverified','resource_limit','private_permissions','private_conflict','ambiguous_install','schema_changed','different_installation'],true))$s['ready']=false;
+  if(in_array($s['error'],['session_unavailable','already_installed','existing_installation','setup_mismatch','verification_failed','invalid_package','destination_not_empty','host_settings_conflict','host_settings_unverified','resource_limit','private_permissions','private_conflict','ambiguous_install','schema_changed','different_installation'],true))$s['ready']=false;
  }
  return $s;
 }

@@ -8,7 +8,7 @@ from pathlib import Path
 wrapper,keys,source,out,inventory=map(Path,sys.argv[1:]);ins=source/'shared-host/installer';assets=source/'shared-host/product-ui';zdir=ins/'zip'
 sha=lambda b:hashlib.sha256(b).hexdigest();b64=lambda b:base64.b64encode(b).decode()
 standalone=os.environ.get('SOKNA_INSTALLER_FORMAT')=='standalone-v3'
-INSTALLER_VERSION='3.2.0' if standalone else '2.1.0'
+INSTALLER_VERSION='3.3.0' if standalone else '2.1.0'
 format_name='sokna-setup-zip-v3' if standalone else 'sokna-setup-zip-v2'
 if standalone:
  template=(ins/'universal.php').read_text();raw=template;inner=wrapper.read_bytes()
@@ -128,9 +128,16 @@ if standalone:
  # Guide source uses a generated flag, not a request switch.
  files['guide.php']=files['guide.php'].replace(b'@STANDALONE@',b'1')
 else:files['guide.php']=files['guide.php'].replace(b'@STANDALONE@',b'0')
+# Unique compile-time identity for the standalone entry and engine (no self-referential hash).
+if standalone:
+ revision=sha(b'\0'.join([INSTALLER_VERSION.encode(),sha(inner).encode()]+[files[n] for n in ('setup.php','setup-engine.php','setup-assets/setup.js','setup-assets/setup.css','setup-assets/tokens.css')]))
+ for n in ('setup.php','setup-engine.php','setup-assets/setup.js'):
+  files[n]=files[n].replace(b'@SETUP_REVISION@',revision.encode())
+else:revision=None
 transport_commit=os.environ.get('SOKNA_TRANSPORT_SOURCE_COMMIT',m['source_commit']);assert re.fullmatch(r'[0-9a-f]{40}',transport_commit)
 if os.environ.get('GITHUB_ACTIONS')=='true':assert transport_commit==os.environ.get('GITHUB_SHA')
 manifest={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'format':format_name,'minimum_php_id':80300,'product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':None if standalone else sha(raw.encode()),'web_files':{n[4:]:v for n,v in m['files'].items() if n.startswith('web/')},'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
+if standalone:manifest['setup_revision']=revision
 mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached($v['format']."\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
 sig=subprocess.run(['php','-r',sign],input=json.dumps({'sk':b64(secret),'manifest':b64(mraw),'format':format_name}).encode(),capture_output=True,check=True).stdout;del secret,inner
 if standalone:files.update({'setup-package/manifest.php':guard+mraw,'setup-package/manifest-sig.php':guard+sig})

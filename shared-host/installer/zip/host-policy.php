@@ -222,8 +222,8 @@ function sz_merged_ht(?string $original,string $product,string $prefix):string{
  $product.="\n<FilesMatch \"^(?:php\\.ini|user\\.ini|sokna-install\\.php)$\">\n Require all denied\n</FilesMatch>\n";
  return ($original===null?'':$original.(str_ends_with($original,"\n")?'':"\n"))."\n# BEGIN SOKNA EVENTS MANAGED ROUTING\n".$product."# END SOKNA EVENTS MANAGED ROUTING\n";
 }
-function sz_dest(array $c,string $root,?array $st,bool $inspection=false):array{
- $web=$c['web'];$plan=sz_host_plan($root);if($plan!==null&&$st===null)su_fail('private_conflict');$host=[];sz_archive_paths();
+function sz_dest(array $c,string $root,?array $st,bool $inspection=false,bool $priorPreparation=false):array{
+ $web=$c['web'];$plan=$priorPreparation?null:sz_host_plan($root);if($plan!==null&&$st===null)su_fail('private_conflict');$host=[];sz_archive_paths();
  foreach(new FilesystemIterator($web,FilesystemIterator::SKIP_DOTS) as $f){$n=$f->getFilename();$p=$f->getPathname();
   if($f->isLink())sz_block($n,'پیوند نمادین در مقصد نصب مجاز نیست.','destination_not_empty');
   if(in_array($n,['setup-assets','setup-package','setup-check'],true)&&$f->isDir())continue;

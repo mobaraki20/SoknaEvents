@@ -4,3 +4,5 @@
 
 /* Local license selection: no browser-language-dependent native file label. */
 .license-picker{margin:12px 0 16px;min-width:0}.license-picker button{max-width:100%;white-space:normal;text-align:center}.license-picker #key-status{margin:8px 0;color:var(--sc-text);overflow-wrap:anywhere}.license-picker .note{overflow-wrap:anywhere}
+
+.setup-details{margin:0 0 18px;font-size:13px;color:var(--sc-muted-strong,#365650)}.setup-details summary{cursor:pointer;color:var(--sc-brand,#0f6b66)}#restart-preparation{display:inline-block;width:18px;height:18px;min-height:0;margin:0 0 0 8px;vertical-align:middle;accent-color:var(--sc-brand,#0f6b66)}

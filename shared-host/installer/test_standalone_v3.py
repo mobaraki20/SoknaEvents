@@ -1,16 +1,17 @@
 """Additional v3 assertions for the existing installer acceptance harness.
 No external providers, production credentials, or replacement factory.
 """
-import hashlib,json,re,urllib.parse,zipfile,io
+import hashlib,json,re,urllib.parse,zipfile,io,os
 from pathlib import Path
 
-def exercise(package,inventory,modes,request,fields,tablecount,root,check):
+def exercise(package,inventory,modes,request,fields,tablecount,root,check,port=None):
     p=Path(package);inv=json.loads(Path(inventory).read_text());h=lambda b:hashlib.sha256(b).hexdigest()
     assert h(p.read_bytes())==inv['package_sha256']
     with zipfile.ZipFile(p) as z:
         files={n:z.read(n) for n in z.namelist()};assert z.testzip() is None
     guard=b'<?php http_response_code(404); exit; __halt_compiler();\n'
     manifest=json.loads(files['setup-package/manifest.php'][len(guard):]);assert manifest['format']=='sokna-setup-zip-v3'
+    check('standalone signed manifest binds distinct setup revision',re.fullmatch(r'[a-f0-9]{64}',manifest['setup_revision']) is not None and all(manifest['setup_revision'].encode() in files[n] for n in ('setup.php','setup-engine.php','setup-assets/setup.js')))
     check('standalone signed manifest contains no claim or installation credential', 'claim_sha256' not in manifest and b'SU_CLAIM_HASH' not in files['setup-engine.php'] and b'#claim=' not in files['setup-assets/setup.js'])
     with zipfile.ZipFile(io.BytesIO(files['setup-package/payload.php'][len(guard):])) as z:
         check('v3 code-only payload has no distributed install authority or routing marker',not {'private/install-token.json','private/first-use-claim.json','private/routing-mode.json'}.intersection(z.namelist()))
@@ -21,7 +22,8 @@ def exercise(package,inventory,modes,request,fields,tablecount,root,check):
         asset=lambda name:prefix+'/asset.php?name='+name
         ajax={'Accept':'application/json'}
         st,raw,headers=request(host,prefix+'/');check(db+' normal destination opens wizard',st==303 and headers.get('Location')=='setup.php' or st==200 and b'url=setup.php' in raw)
-        st,raw,headers=request(host,endpoint);check(db+' ordinary address opens five-step wizard before writes',st==200 and b'data-ready="1"' in raw and b'id="wizard"' in raw and all(x not in raw for x in (b'name="token"',b'name="routing_proof"',b'name="root_proof"',b'id="install-key-file"')) and not root(web).exists() and tablecount(db)==0)
+        st,raw,headers=request(host,endpoint);check(db+' ordinary address opens three-step wizard before writes',st==200 and b'data-ready="1"' in raw and b'id="wizard"' in raw and all(x not in raw for x in (b'name="token"',b'name="routing_proof"',b'name="root_proof"',b'id="install-key-file"')) and not root(web).exists() and tablecount(db)==0)
+        check(db+' verified assets use exact hash and SRI',all(('?v='+manifest['files'][n]['sha256']).encode() in raw for n in ('setup-assets/setup.js','setup-assets/setup.css','setup-assets/tokens.css')) and raw.count(b'integrity="sha256-')==3 and b'id="setup-client-required"' in raw)
         cookieHeader=headers['Set-Cookie'];cookie=cookieHeader.split(';')[0];auth=ajax|{'Cookie':cookie};check(db+' standard browser session cookie protected',all(x in cookieHeader.lower() for x in ('secure','httponly','samesite=strict')) and 'path='+prefix+'/' in cookieHeader.lower())
         data=fields(db);data.pop('token',None);data['mode']='install'
         dbfields={k:v for k,v in data.items() if k not in ('brand','admin_user','admin_password')}|{'mode':'test'}
@@ -30,7 +32,28 @@ def exercise(package,inventory,modes,request,fields,tablecount,root,check):
         st,raw,_=request(host,endpoint,data,extra=auth);check(db+' install before internal prepare rejected',st==400 and not root(web).exists() and tablecount(db)==0)
         st,raw,_=request(host,endpoint,dbfields|{'db_password':'wrong-disposable-password'},extra=auth);check(db+' wrong database password isolated without routing error',st==400 and json.loads(raw)['code']=='database_connection' and not root(web).exists() and tablecount(db)==0)
         st,raw,_=request(host,endpoint,dbfields,extra=auth);check(db+' ordinary PHP database test without routing proof or private writes',st==200 and json.loads(raw)['ok'] and not root(web).exists() and tablecount(db)==0)
-        st,raw,_=request(host,endpoint,{'mode':'prepare'},extra=auth);assert st==200,(db,st,raw);check(db+' staged signed code outside web root, no DDL',json.loads(raw)['ok'] and tablecount(db)==0 and root(web).exists())
+        if db=='sz_v3_root':
+            # Exact extracted bytes temporarily replaced in the disposable fixture, then restored.
+            js=web/'setup-assets/setup.js';original=js.read_bytes();js.write_bytes(original+b'\n/* stale fixture */')
+            try:
+                ms,mb,_=request(host,endpoint);check('mixed installer files fail closed before credentials or staging',ms==400 and b'setup_mismatch' in mb and b'id="wizard"' not in mb and b'<script src=' not in mb and not root(web).exists() and tablecount(db)==0)
+            finally:js.write_bytes(original)
+        if db=='sz_v3_root' and port is not None:
+            private=root(web);private.mkdir(mode=0o700);owner=web.stat();os.chown(private,owner.st_uid,owner.st_gid)
+            # A recognizable older pre-DDL preparation. Preserve its bytes, not just its name.
+            journal={'archive':'a'*64,'web':str(web),'origin':f'https://{host}:{port}','prefix':prefix,'phase':'deploying','open_setup':True}
+            marker=json.dumps(journal).encode();(private/'.universal-deploy.json').write_bytes(marker);(private/'.universal.lock').write_bytes(b'')
+            for f in private.iterdir():f.chmod(0o600);os.chown(f,owner.st_uid,owner.st_gid)
+            st,raw,_=request(host,endpoint,extra={'Cookie':cookie});check('previous pre-DDL preparation offered without mutation',st==200 and b'data-previous-preparation="1"' in raw and (private/'.universal-deploy.json').read_bytes()==marker and tablecount(db)==0)
+            st,raw,_=request(host,endpoint,{'mode':'prepare'},extra=auth);check('previous preparation cannot be replaced implicitly',st==400 and json.loads(raw)['code']=='previous_preparation' and (private/'.universal-deploy.json').read_bytes()==marker)
+            ddl=private/'.setup-ddl-start';ddl.write_bytes(b'install\n');ddl.chmod(0o600);os.chown(ddl,owner.st_uid,owner.st_gid)
+            st,raw,_=request(host,endpoint,dbfields|{'mode':'restart_preparation'},extra=auth);check('previous DDL boundary blocks fresh replacement',st==400 and json.loads(raw)['code']=='private_conflict' and ddl.read_bytes()==b'install\n' and tablecount(db)==0);ddl.unlink()
+            st,raw,_=request(host,endpoint,dbfields|{'mode':'restart_preparation','db_password':'wrong-disposable-password'},extra=auth);check('wrong database authority cannot move previous preparation',st==400 and json.loads(raw)['code']=='database_connection' and (private/'.universal-deploy.json').read_bytes()==marker)
+            st,raw,_=request(host,endpoint,dbfields|{'mode':'restart_preparation'},extra=auth);assert st==200,(db,st,raw)
+            preserved=list(private.parent.glob(private.name+'-preserved-*'));check('explicit fresh preparation preserves exact old journal and creates no tables',len(preserved)==1 and (preserved[0]/'.universal-deploy.json').read_bytes()==marker and tablecount(db)==0)
+        else:
+            st,raw,_=request(host,endpoint,{'mode':'prepare'},extra=auth);assert st==200,(db,st,raw)
+        check(db+' staged signed code outside web root, no DDL',json.loads(raw)['ok'] and tablecount(db)==0 and root(web).exists())
         st,raw,other=request(host,endpoint);otherCookie=other['Set-Cookie'].split(';')[0];assert otherCookie!=cookie
         st,raw,_=request(host,endpoint,data,extra=ajax|{'Cookie':otherCookie});check(db+' unrelated session cannot finish prepared installation',st==400 and json.loads(raw)['code']=='invalid_request' and tablecount(db)==0)
         check(db+' direct legacy install and restore cannot enter DDL early',request(host,prefix+'/install.php',data,extra=auth)[0]==403 and request(host,prefix+'/restore.php',data,extra=auth)[0]==403 and tablecount(db)==0)
@@ -74,8 +97,14 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
         try:
             for host,prefix,db,mode,width in modes:
                 ctx=browser.new_context(ignore_https_errors=True,viewport={'width':width,'height':900});page=ctx.new_page();page.set_default_timeout(25000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
-                url=f'https://{host}:{port}{prefix}/';page.goto(url,wait_until='domcontentloaded');expect(page.locator('body')).to_have_attribute('data-ready','1');assert not urllib.parse.urlsplit(page.url).fragment and not urllib.parse.urlsplit(page.url).query
-                page.locator('#next').click();page.locator('#next').click();expect(page.locator('[data-step="2"]')).to_be_visible()
+                url=f'https://{host}:{port}{prefix}/'
+                # Simulate a proxy/browser serving old script bytes under the current URL.
+                if db in ('sz_v3_browser_direct','sz_ls_browser'):
+                    stale='**/setup-assets/setup.js?*';page.route(stale,lambda route:route.fulfill(status=200,content_type='application/javascript',body='document.body.dataset.staleScriptExecuted="yes";'))
+                    page.goto(url,wait_until='load');expect(page.locator('#wizard')).to_be_hidden();expect(page.locator('#setup-client-required')).to_be_visible();expect(page.locator('body')).not_to_have_attribute('data-stale-script-executed','yes');check(db+' cached mismatched JS rejected by browser integrity before credentials',True);page.unroute(stale)
+                page.goto(url,wait_until='domcontentloaded');expect(page.locator('body')).to_have_attribute('data-ready','1');assert not urllib.parse.urlsplit(page.url).fragment and not urllib.parse.urlsplit(page.url).query
+                expect(page.locator('[data-step="2"]')).to_be_visible();expect(page.locator('#step-progress')).to_have_attribute('max','3');expect(page.locator('#setup-client-required')).to_have_count(0)
+                check(db+' browser starts at database with three visible stages',page.locator('#step-counter').inner_text()=='مرحله ۱ از ۳' and page.locator('#steps li').count()==3)
                 check(db+' browser automatic routing and no extra file/key input',page.locator('[name=token],#install-key-file,[name=routing_proof],[name=root_proof]').count()==0)
                 cfg=fields(db)|{'admin_password':'abcdefgh'}
                 if evidence is not None:evidence.mkdir(parents=True,exist_ok=True);page.screenshot(path=str(evidence/(db+'-database.png')))
