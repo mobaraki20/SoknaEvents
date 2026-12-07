@@ -43,3 +43,6 @@
 
 /* Group bounded operation history by reservation; preserve each returned receipt. */
 .recent-reservation{gap:6px;padding:10px 12px}.recent-reservation details{font-size:var(--sc-text-sm);min-width:0}.recent-reservation ul{margin-block:6px;padding-inline-start:20px;overflow-wrap:anywhere}.recent-reservation li+li{margin-block-start:5px}.recent-reservation>.btn{justify-self:start;min-height:44px}
+
+/* A direct lookup and recovery both focus the result, below the sticky shell. */
+.registration #search-result{scroll-margin-block-start:96px}.registration #search-result:focus-visible{outline:2px solid var(--sc-focus);outline-offset:3px;border-radius:4px}

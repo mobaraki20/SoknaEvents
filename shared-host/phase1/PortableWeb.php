@@ -200,6 +200,7 @@ GATEWAY;
     '/api/media/remove'=>$this->checked($b,['event','version','asset',...(array_key_exists('receipt_key',$b)?['receipt_key']:[])],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],'remove',$b['asset'],null,$this->mediaDir,$b['receipt_key']??null)),
     '/api/brand/read'=>$this->emptyCall($b,fn()=>$c->readBrand($a,$e)),
     '/api/brand/save'=>$c->saveBrand($a,$e,$b,$this->mediaDir),
+    '/api/iam/lifecycle/receipt'=>$c->iamReceipt($a,$e,$b),
     '/api/iam/list','/api/iam/lifecycle/list'=>$this->emptyCall($b,fn()=>$c->staffDirectory($a,$e)),
     '/api/iam/create','/api/iam/disable','/api/iam/lifecycle/disable','/api/iam/lifecycle/password','/api/iam/lifecycle/role','/api/iam/lifecycle/reenable'=>$this->iam($a,$e,$path,$b),
     default=>null};
@@ -235,12 +236,12 @@ GATEWAY;
   self::fields($b,[...$keys,...$extra]);return $this->core->adjustReservation($a,$e,$b+['first'=>null,'last'=>null,'amount_irr'=>null,'method'=>null]);
  }
  private function iam(string $a,string $e,string $path,array $b):array{
-  $op=basename($path);$keys=['manager_username','manager_password'];$c=$this->core;
-  if($op==='create')return $this->checked($b,[...$keys,'username','password','role','events'],fn()=>$c->createStaff($a,$e,$b['manager_username'],$b['manager_password'],$b['username'],$b['password'],$b['role'],$b['events']));
+  $op=basename($path);$keys=['manager_username','manager_password'];$c=$this->core;$key=null;if(array_key_exists('key',$b)){if(!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key']))throw new RuntimeException('invalid fields');$key=$b['key'];unset($b['key']);}
+  if($op==='create')return $this->checked($b,[...$keys,'username','password','role','events'],fn()=>$c->createStaff($a,$e,$b['manager_username'],$b['manager_password'],$b['username'],$b['password'],$b['role'],$b['events'],$key));
   if($path==='/api/iam/disable'){
    self::fields($b,[...$keys,'target']);$d=$c->staffDirectory($a,$e);$target=null;foreach($d['users'] as $u)if($u['id']===$b['target']&&$u['manageable'])$target=$u;
    if(!$target)throw new RuntimeException('forbidden');$b['expected']=$target['epoch'];
   }else self::fields($b,[...$keys,'target','expected',...($op==='role'?['role','events']:($op==='disable'?[]:['password']))]);
-  return $c->changeStaff($a,$e,$b['manager_username'],$b['manager_password'],$b['target'],$b['expected'],$op,$b['password']??null,$b['role']??null,$b['events']??null);
+  return $c->changeStaff($a,$e,$b['manager_username'],$b['manager_password'],$b['target'],$b['expected'],$op,$b['password']??null,$b['role']??null,$b['events']??null,$key);
  }
 }

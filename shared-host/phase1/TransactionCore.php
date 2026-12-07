@@ -1258,39 +1258,60 @@ final class TransactionCore {
   if(!$this->delegable($a['id'],$role)||array_diff($events,$this->accountScopes($a['id'])))throw new RuntimeException('forbidden');
   sort($events,SORT_STRING);return $events;
  }
- public function createStaff(string $actor,string $epoch,string $managerName,string $managerPassword,string $username,string $password,string $role,array $events):array{
+ /** Receipt-only IAM key. The IAM mutex serializes all writers. A consumed key
+  * is never accepted for another mutation, and neither password nor any digest
+  * of a password is retained. Historical clients may omit the key. */
+ private function startIamReceipt(string $actor,?string $key):void{
+  if($key===null)return;$this->managementKey($key);
+  if($this->row("SELECT 1 FROM idempotency_records WHERE scope='iam-lifecycle' AND actor_key=? AND idem_key=? FOR UPDATE",[$actor,$key]))throw new RuntimeException('idempotency mismatch');
+  $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at) VALUES('iam-lifecycle',?,?,?,'in_progress',?)",[$actor,$key,hash('sha256','iam-receipt-only:'.$actor.':'.$key),$this->moment()]);
+ }
+ private function finishIamReceipt(string $actor,?string $key,string $op,array $response):array{
+  if($key!==null)$this->finish('iam-lifecycle',$actor,$key,['operation'=>$op,'id'=>$response['id'],'enabled'=>$response['enabled'],'epoch'=>$response['epoch']??'1','changed'=>$response['changed']??true]);return $response;
+ }
+ public function iamReceipt(string $actor,string $epoch,array $b):array{
+  self::fields($b,['key']);$key=$this->managementKey($b['key']);if($key===null)throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$key){
+   $this->lockIamOrg($actor);$a=$this->iamActor($actor,$epoch);$row=$this->row("SELECT response_safe_json FROM idempotency_records WHERE scope='iam-lifecycle' AND actor_key=? AND idem_key=? AND status='completed'",[$actor,$key]);
+   if(!$row)return ['recorded'=>false];$r=json_decode($row['response_safe_json'],true,16,JSON_THROW_ON_ERROR);$target=$this->row('SELECT * FROM users WHERE id=? FOR UPDATE',[self::id($r['id']??null)]);
+   if(!$target||!$this->manageable($a,$target))throw new RuntimeException('forbidden');
+   if(!in_array($r['operation']??null,['create','disable','password','role','reenable'],true)||!is_bool($r['enabled']??null)||!is_bool($r['changed']??null)||!is_string($r['epoch']??null)||!preg_match('/^[1-9][0-9]{0,18}$/D',$r['epoch']))throw new RuntimeException('invalid receipt');
+   return ['recorded'=>true]+$r;
+  });
+ }
+ public function createStaff(string $actor,string $epoch,string $managerName,string $managerPassword,string $username,string $password,string $role,array $events,?string $key=null):array{
   if(!preg_match('/^[a-z][a-z0-9._-]{2,63}$/D',$username))throw new RuntimeException('invalid staff fields');
-  $verified=$this->managerReauth($actor,$epoch,$managerName,$managerPassword,null);$hash=self::staffPassword($password);
-  return $this->atomic(function()use($actor,$epoch,$verified,$username,$hash,$role,$events){
-   $a=$this->verifiedManager($actor,$epoch,$verified);$events=$this->staffAssignment($a,$role,$events);
+  $this->managementKey($key);$verified=$this->managerReauth($actor,$epoch,$managerName,$managerPassword,null);$hash=self::staffPassword($password);
+  return $this->atomic(function()use($actor,$epoch,$verified,$username,$hash,$role,$events,$key){
+   $a=$this->verifiedManager($actor,$epoch,$verified);$events=$this->staffAssignment($a,$role,$events);$this->startIamReceipt($actor,$key);
    if((int)$this->q('SELECT COUNT(*) FROM users WHERE org_id=?',[$a['org_id']])->fetchColumn()>=500)throw new RuntimeException('directory limit');
    if($this->row('SELECT id FROM users WHERE username=?',[$username]))throw new RuntimeException('username already exists');
    $id=self::uuid();$moment=$this->moment();
    $this->q('INSERT INTO users(id,org_id,username,password_hash,enabled,auth_epoch,created_at) VALUES(?,?,?,?,1,1,?)',[$id,$a['org_id'],$username,$hash,$moment]);
    $this->q('INSERT INTO user_roles VALUES(?,?)',[$id,$role]);foreach($events as $e)$this->q('INSERT INTO event_access VALUES(?,?)',[$id,$e]);
    $this->audit(['org_id'=>$a['org_id']],$actor,'iam.staff_created','user',$id,self::uuid(),$moment,['role'=>$role,'events'=>$events,'enabled'=>true,'epoch'=>'1']);
-   return ['id'=>$id,'enabled'=>true];
+   return $this->finishIamReceipt($actor,$key,'create',['id'=>$id,'enabled'=>true]);
   });
  }
- public function changeStaff(string $actor,string $epoch,string $managerName,string $managerPassword,string $target,string $expected,string $op,?string $password=null,?string $role=null,?array $events=null):array{
-  self::id($target);
+ public function changeStaff(string $actor,string $epoch,string $managerName,string $managerPassword,string $target,string $expected,string $op,?string $password=null,?string $role=null,?array $events=null,?string $key=null):array{
+  $this->managementKey($key);self::id($target);
   if($target===self::PUBLIC_AUDIT_ACTOR)throw new RuntimeException('forbidden');
   if($actor===$target)throw new RuntimeException('self change forbidden');
   if(!preg_match('/^[1-9][0-9]{0,18}$/D',$expected)||(strlen($expected)===19&&strcmp($expected,'9223372036854775807')>=0)||!in_array($op,['password','role','disable','reenable'],true))throw new RuntimeException('invalid change');
   if($op==='role' ? ($password!==null||$role===null||$events===null) : ($role!==null||$events!==null||($op==='disable'?$password!==null:$password===null)))throw new RuntimeException('invalid change');
   $verified=$this->managerReauth($actor,$epoch,$managerName,$managerPassword,$target);
   $hash=$password===null?null:self::staffPassword($password);
-  return $this->atomic(function()use($actor,$epoch,$verified,$target,$expected,$op,$hash,$password,$role,$events){
+  return $this->atomic(function()use($actor,$epoch,$verified,$target,$expected,$op,$hash,$password,$role,$events,$key){
    $a=$this->verifiedManager($actor,$epoch,$verified);$t=$this->row('SELECT * FROM users WHERE id=? FOR UPDATE',[$target]);
    if(!$t||!$this->manageable($a,$t))throw new RuntimeException('forbidden');
-   if((string)$t['auth_epoch']!==$expected)throw new RuntimeException('stale account');
+   $this->startIamReceipt($actor,$key);if((string)$t['auth_epoch']!==$expected)throw new RuntimeException('stale account');
    $enabled=(int)$t['enabled']===1;
    if(($op==='reenable'&&$enabled)||($op!=='reenable'&&!$enabled))throw new RuntimeException('invalid change');
    $oldRole=$this->accountRoles($target)[0]['id'];$oldEvents=$this->accountScopes($target);
    $newRole=$oldRole;$newEvents=$oldEvents;$newEnabled=$op!=='disable';
    if($op==='role'){
     $newRole=$role;$newEvents=$this->staffAssignment($a,$role,$events);
-    if($oldRole===$newRole&&$oldEvents===$newEvents)return ['id'=>$target,'enabled'=>true,'epoch'=>$expected,'changed'=>false];
+    if($oldRole===$newRole&&$oldEvents===$newEvents)return $this->finishIamReceipt($actor,$key,$op,['id'=>$target,'enabled'=>true,'epoch'=>$expected,'changed'=>false]);
     $this->q('DELETE FROM user_roles WHERE user_id=?',[$target]);$this->q('INSERT INTO user_roles VALUES(?,?)',[$target,$newRole]);
     $this->q('DELETE FROM event_access WHERE user_id=?',[$target]);foreach($newEvents as $e)$this->q('INSERT INTO event_access VALUES(?,?)',[$target,$e]);
    }
@@ -1298,7 +1319,7 @@ final class TransactionCore {
    $this->q('UPDATE users SET enabled=?,password_hash=?,auth_epoch=auth_epoch+1 WHERE id=?',[$newEnabled?1:0,$hash??$t['password_hash'],$target]);
    $next=(string)((int)$expected+1);$moment=$this->moment();
    $this->auditAdjustment(['org_id'=>$a['org_id']],$actor,'iam.staff_'.$op,'user',$target,self::uuid(),$moment,'staff lifecycle',['enabled'=>$enabled,'role'=>$oldRole,'events'=>$oldEvents,'epoch'=>$expected],['enabled'=>$newEnabled,'role'=>$newRole,'events'=>$newEvents,'epoch'=>$next]);
-   return ['id'=>$target,'enabled'=>$newEnabled,'epoch'=>$next,'changed'=>true];
+   return $this->finishIamReceipt($actor,$key,$op,['id'=>$target,'enabled'=>$newEnabled,'epoch'=>$next,'changed'=>true]);
   });
  }
  /** Session creation uses the same hash+epoch lookup, then checks current epoch.
