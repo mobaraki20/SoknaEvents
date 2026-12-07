@@ -45,6 +45,16 @@ trait ReadBoundary {
    return ['rows'=>$rows,'next'=>$next];
   });
  }
+ /** A bounded read of the current account's committed hold/confirm receipts, not proof of non-commit. */
+ public function recentStaffRegistration(string $actor,string $epoch,string $event):array{
+  return $this->atomic(function()use($actor,$epoch,$event){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
+   $canConfirm=$this->hasPermission($actor,$event,'reservations.confirm');
+   $sql="SELECT r.id,r.first_name_snapshot AS first,r.last_name_snapshot AS last,r.quantity,r.status,r.expires_at,a.action,a.created_at FROM audit_events a JOIN reservations r ON r.id=a.entity_id AND r.event_id=? JOIN idempotency_records i ON i.actor_key=a.actor_id AND i.idem_key=a.request_id AND i.status='completed' AND i.scope=CASE WHEN a.action='reservation.held' THEN 'hold' ELSE 'manual-confirm' END WHERE a.actor_id=? AND a.org_id=? AND a.entity_type='reservation' AND a.created_at>=UTC_TIMESTAMP(6)-INTERVAL 7 DAY AND a.action IN(".($canConfirm?"'reservation.held','reservation.confirmed'":"'reservation.held'").") ORDER BY a.created_at DESC,a.id DESC LIMIT 10";
+   $rows=$this->q($sql,[$event,$actor,$ev['org_id']])->fetchAll(PDO::FETCH_ASSOC);$now=$this->moment();
+   return ['event'=>$event,'rows'=>array_map(static fn(array $r)=>['id'=>$r['id'],'first'=>$r['first'],'last'=>$r['last'],'quantity'=>(int)$r['quantity'],'status'=>$r['status']==='held'&&$r['expires_at']!==null&&$r['expires_at']<=$now?'expired':$r['status'],'operation'=>$r['action']==='reservation.held'?'hold':'confirm','recorded_at'=>self::iso($r['created_at'])],$rows)];
+  });
+ }
  public function admissionOutcome(string $actor,string $epoch,string $event,string $key):array{
   if(!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid key');
   return $this->atomic(function()use($actor,$epoch,$event,$key){

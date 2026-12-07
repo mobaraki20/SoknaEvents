@@ -166,6 +166,7 @@ GATEWAY;
     '/api/report/events'=>$this->emptyCall($b,fn()=>$c->scopedEvents($a,$e,'report')),
     '/api/registration/catalog'=>$this->checked($b,['event'],fn()=>$c->registrationCatalog($a,$e,$b['event'])),
     '/api/registration/receipt'=>$c->staffOperationReceipt($a,$e,$b),
+    '/api/registration/recent'=>$this->checked($b,['event'],fn()=>$c->recentStaffRegistration($a,$e,$b['event'])),
     '/api/registration/page'=>$this->checked($b,array_key_exists('query',$b)?['event','after','limit','query']:['event','after','limit'],fn()=>$c->registrationPage($a,$e,$b['event'],$b['after'],$b['limit'],$b['query']??null)),
     '/api/sms/report'=>$this->smsReportEnabled?$c->smsReport($a,$e,$b):null,
     '/api/payment/detail'=>$this->managerReissueEnabled?$c->paymentDetail($a,$e,$b):null,
@@ -182,7 +183,7 @@ GATEWAY;
     '/api/ticket/reissue-authorized'=>$this->managerReissueEnabled?$c->reissueAuthorized($a,$e,$b,$this->ring->activeCrypto()):null,
     '/api/ticket/retrieve'=>$this->checked($b,['event','reservation'],fn()=>$c->retrieveTicket($a,$e,$b['event'],$b['reservation'],$this->ring,null,$this->mediaDir)),
     '/api/qr/preview'=>$this->checked($b,['event','token'],fn()=>$c->previewQr($a,$e,$b['event'],$b['token'])),
-    '/api/qr/admit'=>$this->checked($b,['event','token','quantity','key'],fn()=>$c->admitQr($a,$e,$b['event'],$b['token'],$b['quantity'],$b['key'])),
+    '/api/qr/admit'=>$this->checked($b,array_key_exists('expected_admitted',$b)?['event','token','quantity','key','expected_admitted']:['event','token','quantity','key'],function()use($c,$a,$e,$b){if(array_key_exists('expected_admitted',$b)&&!is_int($b['expected_admitted']))throw new RuntimeException('invalid fields');return $c->admitQr($a,$e,$b['event'],$b['token'],$b['quantity'],$b['key'],$b['expected_admitted']??null);}),
     '/api/qr/outcome'=>$this->checked($b,['event','key'],fn()=>$c->admissionOutcome($a,$e,$b['event'],$b['key'])),
     '/api/adjustment/detail'=>$this->checked($b,['event','reservation'],fn()=>$c->reservationAdjustment($a,$e,$b['event'],$b['reservation'])),
     '/api/adjustment/change'=>$this->adjust($a,$e,$b),
@@ -197,7 +198,7 @@ GATEWAY;
    if($r===null)$this->json(404,['error'=>'not_found']);$this->json(200,$r);
   }catch(PDOException $x){$this->json(503,['error'=>'unavailable']);}
   catch(\TypeError|\ValueError){$this->json(400,['error'=>'operation_rejected']);}
-  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','place unavailable','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable'],true)=>409,default=>400};$safe=str_starts_with($path,'/api/iam/')?match($m){'username already exists'=>'username_taken','invalid staff fields'=>'staff_fields','invalid password'=>'staff_password','invalid events','duplicate event'=>'staff_events','invalid reauthentication'=>'manager_confirmation','invalid change'=>'staff_change','stale account'=>'stale_account',default=>'operation_rejected'}:'operation_rejected';$this->json($code,['error'=>$safe]);}
+  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','place unavailable','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable'],true)=>409,default=>400};$safe=str_starts_with($path,'/api/iam/')?match($m){'username already exists'=>'username_taken','invalid staff fields'=>'staff_fields','invalid password'=>'staff_password','invalid events','duplicate event'=>'staff_events','invalid reauthentication'=>'manager_confirmation','invalid change'=>'staff_change','stale account'=>'stale_account',default=>'operation_rejected'}:($path==='/api/qr/admit'&&$m==='stale admission preview'?'stale_admission':'operation_rejected');$this->json($code,['error'=>$safe]);}
   catch(Throwable){$this->json(503,['error'=>'unavailable']);}
  }
  private function checked(array $b,array $keys,callable $fn):array{self::fields($b,$keys);return $fn();}

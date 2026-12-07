@@ -270,9 +270,11 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      fin.unroute("**/api/report/summary")
      check("committed external refund receipt is not presented as failed after read outage; exact ledger remains",True)
      capture(fin,"finance-refund-read-outage")
-     fin.locator("#finance-read-retry").click();expect(fin.locator("#report")).to_be_visible(timeout=15000);expect(fin.locator("#finance-read-error")).to_be_hidden();expect(fin.locator("#finance-receipt-success")).to_be_visible();assert changes==[1]
+     fin.locator("#finance-read-retry").click();expect(fin.locator("#report")).to_be_visible(timeout=15000);expect(fin.locator("#finance-read-error")).to_be_hidden();expect(fin.locator("#finance-receipt-success")).to_be_visible();expect(fin.locator("#finance-receipt-dismiss")).to_be_focused();assert changes==[1]
      row=fin.locator("#payment-rows .report-metric").filter(has_text=res);expect(row).to_contain_text("برگشت: ۱٬۲۳۴٫۱ تومان")
      check("fresh finance worklist shows exact committed external refund",True);capture(fin,"finance-refund-reconciled")
+     # Leave the receipt displayed for the separate failed-logout protection test.
+     expect(fin.locator("#finance-receipt-dismiss")).to_be_visible()
      fin.route("**/api/logout",lambda route:route.abort("failed"));fin.locator("#logout").click();expect(fin.locator("#finance-receipt")).to_be_hidden();expect(fin.locator("#work")).to_be_hidden();assert changes==[1];check("failed logout hides previous financial receipt and never repeats refund",True);fin.close()
     pkg=Path(os.environ["CHECKOUT_TOKEN_FILE"]).parent/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
     (evidence/"buyer-receipt.json").write_text(json.dumps({"source_commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"zip_sha256":hashlib.sha256(pkg.read_bytes()).hexdigest(),"synthetic_data":True,"provider_calls":"in-process synthetic only","jpeg":"PASS","php_version":php_version,"seat_profile":seat_mode,"checks":checks,"outputs":{n:hashlib.sha256((evidence/n).read_bytes()).hexdigest() for n in outputs},"production_authorized":False},indent=2))

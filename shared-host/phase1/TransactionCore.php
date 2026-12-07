@@ -751,15 +751,20 @@ final class TransactionCore {
    $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');$r=$this->findTicket($event,$hash);
    if(!$r||$r['status']!=='confirmed'||$r['ticket_status']!=='active')return ['status'=>'invalid'];
    $a=(int)$r['admitted_count'];$q=(int)$r['quantity'];$state=!self::admissionOpen($ev,$this->moment())?'closed':($a>=$q?'used':($a>0?'partial':'valid'));
-   $seats=$this->allocationLabels($event,$r['id']);return ['status'=>$state,'first'=>$r['first_name_snapshot'],'last'=>$r['last_name_snapshot'],'quantity'=>$q,'admitted'=>$a,'remaining'=>$q-$a]+($seats?['seats'=>$seats]:[]);
+   $history=$this->q('SELECT delta,recorded_at,actor_id FROM admissions WHERE event_id=? AND reservation_id=? AND ticket_id=? ORDER BY recorded_at DESC,id DESC LIMIT 5',[$event,$r['id'],$r['ticket_id']])->fetchAll(PDO::FETCH_ASSOC);
+   $recent=array_map(static fn(array $x)=>['quantity'=>(int)$x['delta'],'recorded_at'=>self::iso($x['recorded_at']),'by_current_account'=>$x['actor_id']===$actor],$history);
+   $seats=$this->allocationLabels($event,$r['id']);return ['status'=>$state,'first'=>$r['first_name_snapshot'],'last'=>$r['last_name_snapshot'],'quantity'=>$q,'admitted'=>$a,'remaining'=>$q-$a,'recent_admissions'=>$recent]+($seats?['seats'=>$seats]:[]);
   });
  }
- public function admitQr(string $actor,string $epoch,string $event,string $token,int $qty,string $key):array{
-  $hash=self::tokenHash($token);self::field($key,128);if($qty<1||$qty>100000)throw new RuntimeException('invalid quantity');
-  return $this->atomic(function()use($actor,$epoch,$event,$hash,$qty,$key){
+ public function admitQr(string $actor,string $epoch,string $event,string $token,int $qty,string $key,?int $expectedAdmitted=null):array{
+  $hash=self::tokenHash($token);self::field($key,128);if($qty<1||$qty>100000||($expectedAdmitted!==null&&($expectedAdmitted<0||$expectedAdmitted>100000)))throw new RuntimeException('invalid quantity');
+  return $this->atomic(function()use($actor,$epoch,$event,$hash,$qty,$key,$expectedAdmitted){
    $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');$r=$this->findTicket($event,$hash);
    if(!$r||$r['status']!=='confirmed'||$r['ticket_status']!=='active')throw new RuntimeException('invalid ticket');
-   $moment=$this->moment();$old=$this->idem('admit',$actor,$key,['qr-v1',$event,$r['id'],$r['ticket_id'],$qty],$moment);if($old!==null)return $old;
+   // Preserve the historical request fingerprint for old clients; new clients bind the read count.
+   $args=['qr-v1',$event,$r['id'],$r['ticket_id'],$qty];if($expectedAdmitted!==null)$args[]=$expectedAdmitted;
+   $moment=$this->moment();$old=$this->idem('admit',$actor,$key,$args,$moment);if($old!==null)return $old;
+   if($expectedAdmitted!==null&&(int)$r['admitted_count']!==$expectedAdmitted)throw new RuntimeException('stale admission preview');
    if(!self::admissionOpen($ev,$moment))throw new RuntimeException('admission closed');
    $admitted=(int)$r['admitted_count']+$qty;if($admitted>(int)$r['quantity'])throw new RuntimeException('admission exceeds remaining');
    $this->q("INSERT INTO admissions(id,event_id,reservation_id,ticket_id,delta,actor_id,method,occurred_at,recorded_at,idempotency_key) VALUES(?,?,?,?,?,?,'qr',?,?,?)",[self::uuid(),$event,$r['id'],$r['ticket_id'],$qty,$actor,$moment,$moment,$key]);

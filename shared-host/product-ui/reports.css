@@ -45,3 +45,6 @@ html[data-theme="dark"] .report-brand-snapshot:not(:empty){background:#fff;color
 
 /* Restricted readers get an explanatory line, not an empty financial card. */
 @media screen{#finance-panel.restricted-finance{background:transparent;border:0;box-shadow:none;padding-block:0}#finance-panel.restricted-finance #finance-note{margin:0}}
+
+/* Receipt stays authoritative but does not dominate the reloaded report. */
+#finance-receipt.receipt-read-complete{gap:8px;padding:12px 14px}#finance-receipt.receipt-read-complete h2{font-size:var(--sc-text-md)}#finance-receipt-dismiss{justify-self:start}
