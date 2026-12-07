@@ -212,16 +212,17 @@ final class Slots {
   $z=new ZipArchive();if($z->open($zip,ZipArchive::RDONLY)!==true)self::fail('archive');return $z;
  }
  /** Caller holds the runtime lock. Inspection is deliberately read-only; stage rechecks everything. */
- public function inspect(string $zip):array{
+ public function inspect(string $zip,?callable $migrationCheck=null):array{
   $this->migrationGuard();$s=$this->state();if($s['phase']!=='ready')self::fail('pending update');
   $this->activeCore();$z=$this->archiveOpen($zip);
   try{
-   [$m,$raw]=$this->archiveContract($z,$s);$identity=null;$routine=false;
-   foreach($m['files'] as $n=>$r){$data=self::archiveMember($z,'core/'.$n,$r);if($n==='Installer.php')$identity=self::sourceIdentity($data);}
-   foreach($m['components']??[] as $kind=>$catalog)foreach($catalog as $n=>$r){$data=self::archiveMember($z,$kind.'/'.$n,$r);if($kind==='engine'&&$n==='Control.php')$routine=preg_match('/^ public const ROUTINE_ABI=1;$/m',$data)===1;}
+   [$m,$raw]=$this->archiveContract($z,$s);$identity=null;$routine=false;$migrationAbi=false;$targetSchema=null;$migration=null;
+   foreach($m['files'] as $n=>$r){$data=self::archiveMember($z,'core/'.$n,$r);if($n==='Installer.php')$identity=self::sourceIdentity($data);if($n==='schema.sql')$targetSchema=$data;}
+   foreach($m['components']??[] as $kind=>$catalog)foreach($catalog as $n=>$r){$data=self::archiveMember($z,$kind.'/'.$n,$r);if($kind==='engine'&&$n==='Control.php'){$routine=preg_match('/^ public const ROUTINE_ABI=1;$/m',$data)===1;$migrationAbi=preg_match('/^ public const ROUTINE_MIGRATION_ABI=1;$/m',$data)===1;}}
    if(isset($m['product_version'])&&$identity!==['product_version'=>$m['product_version'],'build_id'=>$m['build_id']])self::fail('product identity');
+   if($m['mode']==='migration'&&$migrationCheck!==null){if(!$migrationAbi||!is_string($targetSchema))self::fail('routine incompatible');$migration=$migrationCheck($m,$targetSchema);}
    $digest=hash_file('sha256',$zip);if(!is_string($digest))self::fail('archive');
-   return ['from'=>$m['from'],'release'=>$m['release'],'sequence'=>$m['sequence'],'mode'=>$m['mode'],'schema'=>$m['schema'],'identity'=>$identity,'archive_sha256'=>$digest,'components'=>isset($m['components']),'routine_abi'=>$routine,'manifest_sha256'=>hash('sha256',$raw)];
+   return ['from'=>$m['from'],'release'=>$m['release'],'sequence'=>$m['sequence'],'mode'=>$m['mode'],'schema'=>$m['schema'],'identity'=>$identity,'archive_sha256'=>$digest,'components'=>isset($m['components']),'routine_abi'=>$routine,'migration_abi'=>$migrationAbi,'migration'=>$migration,'manifest_sha256'=>hash('sha256',$raw)];
   }finally{$z->close();}
  }
  /** Caller holds the same exclusive runtime.lock used by every writer. */

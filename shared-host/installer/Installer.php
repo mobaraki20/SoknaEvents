@@ -114,6 +114,11 @@ final class Installer {
   if(self::candidateEngine($source)!=='dual'||self::candidateEngine($target)!=='dual'||count($a[1])!==28||!in_array('ticket_sms_attempts',$a[1],true)||$b[1]!==[...$a[1],'venue_layouts','event_seating','seat_allocations']||count($steps)!==3||self::statements($target,$engine)!==[...self::statements($source,$engine),...array_column($steps,'sql')])throw new RuntimeException('allocation schema contract');
  }
  public static function schemaHasPayment(string $schema):bool{return self::candidateEngine($schema)!==null;}
+ /** A routine generic additive plan must describe the exact target schema, not merely a signed hash. */
+ public static function assertAdditiveMigration(string $source,string $target,PDO $p,array $steps):void{
+  $engine=self::databaseEngine($p);
+  if(self::candidateEngine($source)!==self::candidateEngine($target)||self::statements($target,$engine)!==[...self::statements($source,$engine),...array_column($steps,'sql')])throw new RuntimeException('additive schema contract');
+ }
  /** A verified release may connect during a journaled migration, before all target tables exist. */
  public static function connectSchema(array $b,string $schema,string $expected):PDO{
   if(!preg_match('/^[a-f0-9]{64}$/D',$expected)||!hash_equals($expected,hash('sha256',$schema)))throw new RuntimeException('schema mismatch');

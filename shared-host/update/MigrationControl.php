@@ -18,31 +18,43 @@ final class MigrationControl {
   $p=\SoknaEvents\Install\Installer::connectSchema($cfg['db'],file_get_contents($dir.'/schema.sql'),$m['schema']);if($p->query('SELECT DATABASE()')->fetchColumn()!==$cfg['db']['db_name'])throw new RuntimeException('database identity');
   return [$p,$dir];
  }
- public function prepare(array $cfg,array $m):void{
-  $s=$this->slots->state();if($s['phase']!=='staged'||$s['candidate']!==$m['release']||$cfg['schema']!==$s['schema']||$m['source_schema']!==$s['schema'])throw new RuntimeException('migration contract');
-  $dir=$this->slots->activeCore();require_once $dir.'/TransactionCore.php';require_once $dir.'/Installer.php';require_once $dir.'/BackupWorker.php';
+ /** The same source, fingerprint and exact DDL checks serve inspect and prepare.
+  * Preview performs no writes; prepare alone creates the recovery point and journal. */
+ private function validateSource(array $cfg,array $m,string $targetSchema,bool $routine):array{
+  $s=$this->slots->state();if($cfg['schema']!==$s['schema']||$m['source_schema']!==$s['schema']||$m['from']!==$s['current']||hash('sha256',$targetSchema)!==$m['schema'])throw new RuntimeException('migration contract');
+  $dir=$this->slots->activeCore();require_once $dir.'/TransactionCore.php';require_once $dir.'/Installer.php';
   [$p]=\SoknaEvents\Install\Installer::installedConnection($cfg,$dir.'/schema.sql');
   $plan=$this->journal->validatePlan($m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema']);
   if(MigrationJournal::fingerprint($p)!==$plan['steps'][0]['before'])throw new RuntimeException('schema drift');
+  $sourceSchema=file_get_contents($dir.'/schema.sql');
   if($plan['format']===MigrationJournal::PAYMENT_FORMAT){
-   $target=$this->slots->verifySlot($m['release'],$m['schema'])['path'];
-   \SoknaEvents\Install\Installer::assertPaymentMigration(file_get_contents($dir.'/schema.sql'),file_get_contents($target.'/schema.sql'),$p,$plan['steps']);
+   \SoknaEvents\Install\Installer::assertPaymentMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
    if(array_column($plan['steps'],'sql')!==MigrationJournal::paymentStatements($p))throw new RuntimeException('payment schema contract');
+  }elseif($plan['format']===MigrationJournal::DELIVERY_FORMAT){
+   \SoknaEvents\Install\Installer::assertDeliveryMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
+  }elseif($plan['format']===MigrationJournal::VENUE_FORMAT){
+   \SoknaEvents\Install\Installer::assertVenueMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
+  }elseif($plan['format']===MigrationJournal::ALLOCATION_FORMAT){
+   \SoknaEvents\Install\Installer::assertAllocationMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
+  }elseif($routine){
+   \SoknaEvents\Install\Installer::assertAdditiveMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
+  }
+  return [$p,$plan,$dir];
+ }
+ public function inspect(array $cfg,array $m,string $targetSchema):array{
+  if($this->slots->state()['phase']!=='ready'||$this->journal->state()!==null)throw new RuntimeException('pending update');
+  [, $plan]=$this->validateSource($cfg,$m,$targetSchema,true);
+  return ['steps'=>count($plan['steps'])];
+ }
+ public function prepare(array $cfg,array $m):void{
+  $s=$this->slots->state();if($s['phase']!=='staged'||$s['candidate']!==$m['release'])throw new RuntimeException('migration contract');
+  $target=$this->slots->verifySlot($m['release'],$m['schema'])['path'];
+  [$p,$plan,$dir]=$this->validateSource($cfg,$m,file_get_contents($target.'/schema.sql'),false);
+  if($plan['format']===MigrationJournal::PAYMENT_FORMAT){
    // Fail before DDL if a conflicting reserved actor already exists.
    $p->beginTransaction();try{\SoknaEvents\Install\Installer::ensureAuditPrincipal($p);}finally{$p->rollBack();}
   }
-  if($plan['format']===MigrationJournal::DELIVERY_FORMAT){
-   $target=$this->slots->verifySlot($m['release'],$m['schema'])['path'];
-   \SoknaEvents\Install\Installer::assertDeliveryMigration(file_get_contents($dir.'/schema.sql'),file_get_contents($target.'/schema.sql'),$p,$plan['steps']);
-  }
-  if($plan['format']===MigrationJournal::VENUE_FORMAT){
-   $target=$this->slots->verifySlot($m['release'],$m['schema'])['path'];
-   \SoknaEvents\Install\Installer::assertVenueMigration(file_get_contents($dir.'/schema.sql'),file_get_contents($target.'/schema.sql'),$p,$plan['steps']);
-  }
-  if($plan['format']===MigrationJournal::ALLOCATION_FORMAT){
-   $target=$this->slots->verifySlot($m['release'],$m['schema'])['path'];
-   \SoknaEvents\Install\Installer::assertAllocationMigration(file_get_contents($dir.'/schema.sql'),file_get_contents($target.'/schema.sql'),$p,$plan['steps']);
-  }
+  require_once $dir.'/BackupWorker.php';
   $r=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($p,$this->root,$cfg);
   $this->journal->start($p,$m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema'],$r['receipt'],$this->context($cfg,$m));
  }

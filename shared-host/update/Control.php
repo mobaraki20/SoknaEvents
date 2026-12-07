@@ -7,6 +7,7 @@ require_once __DIR__.'/MigrationControl.php';
 /** Independent control; no application classes loaded for status or rollback. */
 final class Control {
  public const ROUTINE_ABI=1;
+ public const ROUTINE_MIGRATION_ABI=1;
  private Slots $slots;
  public function __construct(private string $root){$this->slots=new Slots($root);}
  private function privateJson(string $name,int $limit=65536):array{

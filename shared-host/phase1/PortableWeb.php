@@ -191,12 +191,12 @@ GATEWAY;
     '/api/brand/read'=>$this->emptyCall($b,fn()=>$c->readBrand($a,$e)),
     '/api/brand/save'=>$c->saveBrand($a,$e,$b,$this->mediaDir),
     '/api/iam/list','/api/iam/lifecycle/list'=>$this->emptyCall($b,fn()=>$c->staffDirectory($a,$e)),
-    '/api/iam/create','/api/iam/disable','/api/iam/lifecycle/password','/api/iam/lifecycle/role','/api/iam/lifecycle/reenable'=>$this->iam($a,$e,$path,$b),
+    '/api/iam/create','/api/iam/disable','/api/iam/lifecycle/disable','/api/iam/lifecycle/password','/api/iam/lifecycle/role','/api/iam/lifecycle/reenable'=>$this->iam($a,$e,$path,$b),
     default=>null};
    if($r===null)$this->json(404,['error'=>'not_found']);$this->json(200,$r);
   }catch(PDOException $x){$this->json(503,['error'=>'unavailable']);}
   catch(\TypeError|\ValueError){$this->json(400,['error'=>'operation_rejected']);}
-  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','place unavailable','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable'],true)=>409,default=>400};$this->json($code,['error'=>'operation_rejected']);}
+  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','place unavailable','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable'],true)=>409,default=>400};$safe=str_starts_with($path,'/api/iam/')?match($m){'username already exists'=>'username_taken','invalid staff fields'=>'staff_fields','invalid password'=>'staff_password','invalid events','duplicate event'=>'staff_events','invalid reauthentication'=>'manager_confirmation','invalid change'=>'staff_change','stale account'=>'stale_account',default=>'operation_rejected'}:'operation_rejected';$this->json($code,['error'=>$safe]);}
   catch(Throwable){$this->json(503,['error'=>'unavailable']);}
  }
  private function checked(array $b,array $keys,callable $fn):array{self::fields($b,$keys);return $fn();}
@@ -227,10 +227,10 @@ GATEWAY;
  private function iam(string $a,string $e,string $path,array $b):array{
   $op=basename($path);$keys=['manager_username','manager_password'];$c=$this->core;
   if($op==='create')return $this->checked($b,[...$keys,'username','password','role','events'],fn()=>$c->createStaff($a,$e,$b['manager_username'],$b['manager_password'],$b['username'],$b['password'],$b['role'],$b['events']));
-  if($op==='disable'){
+  if($path==='/api/iam/disable'){
    self::fields($b,[...$keys,'target']);$d=$c->staffDirectory($a,$e);$target=null;foreach($d['users'] as $u)if($u['id']===$b['target']&&$u['manageable'])$target=$u;
    if(!$target)throw new RuntimeException('forbidden');$b['expected']=$target['epoch'];
-  }else self::fields($b,[...$keys,'target','expected',...($op==='role'?['role','events']:['password'])]);
+  }else self::fields($b,[...$keys,'target','expected',...($op==='role'?['role','events']:($op==='disable'?[]:['password']))]);
   return $c->changeStaff($a,$e,$b['manager_username'],$b['manager_password'],$b['target'],$b['expected'],$op,$b['password']??null,$b['role']??null,$b['events']??null);
  }
 }
