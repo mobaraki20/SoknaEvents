@@ -141,6 +141,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.route("**/api/customer/hold",lose_hold)
     page.locator("#customer-confirm").click();expect(page.locator("#customer-check-hold")).to_be_visible()
     expect(page.locator("#customer-check-hold")).to_be_enabled();expect(page.locator("#customer-key")).to_have_value(booking_key);expect(page.locator("#customer-check-hold")).to_be_focused();check("customer read-only recovery is before retry in keyboard and visual order",page.locator("#customer-check-hold").evaluate("e=>!!(e.compareDocumentPosition(document.getElementById(\'customer-confirm\')) & Node.DOCUMENT_POSITION_FOLLOWING)"))
+    cta=page.locator("[data-checkout-action]");expect(cta).to_have_text("بررسی رزرو نامطمئن");expect(cta).not_to_have_class(re.compile(r"\bprimary\b"));cta.click();expect(page.locator("#customer-check-hold")).to_be_focused();check("public action leads to pending reservation instead of starting another",len(committed)==1)
     capture(page,"buyer-uncertain-hold")
     page.unroute("**/api/customer/hold");page.locator("#customer-check-hold").click();expect(page.locator("#customer-pay")).to_be_visible()
     check("actual customer hold committed but response lost; read-only lookup recovers same booking",len(committed)==1 and api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"])["reservation_id"]==committed[0])
@@ -163,6 +164,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     for w in (1440,390,320,430):
      page.set_viewport_size({"width":w,"height":1000 if w==1440 else 844});page.locator("#customer-result-title").scroll_into_view_if_needed();geometry=page.evaluate("()=>{const r=document.getElementById('customer-result-title').getBoundingClientRect();return {w:innerWidth,doc:document.documentElement.scrollWidth,top:r.top,bottom:r.bottom}}")
      check("active payment workspace visible and no document overflow "+str(w),geometry["doc"]<=w+1 and geometry["top"]>=0 and geometry["bottom"]<= (1000 if w==1440 else 844))
+    expect(page.locator("[data-checkout-action]")).to_have_text("پیگیری رزرو قبلی");expect(page.locator("#customer-new-hint")).to_contain_text("برای همین رویداد ابتدا رزرو فعال را تعیین تکلیف کنید")
     capture(page,"buyer-payment-recovered")
     page.locator("#customer-pay").click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
     check("browser callback is only a hint; stored gateway authority verified",len(external)==1 and (fixture/"payment-verify.json").is_file() and "Authority" not in page.url and booking_key not in external[0])
@@ -260,6 +262,15 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     time.sleep(31)
     page.locator("#customer-sms-refresh").click();expect(page.locator("#customer-sms-note")).to_contain_text("تحویل پیامک تأیید شده است")
     check("browser status refresh reconciles synthetic delivery",api(mgr,"sms/report",f,csrf)["counts"]["delivered"]==1 and (fixture/"status.json").is_file())
+    page.evaluate("location.hash='qa-checkout-browser'");expect(page.locator("[data-checkout-action]")).to_have_text("پیگیری رزرو قبلی");expect(page.locator("#customer-new-booking")).to_be_visible()
+    page.once('dialog',lambda d:d.dismiss());page.locator("#customer-new-booking").click();expect(page.locator("#customer-result")).to_be_visible();expect(page.locator("#customer-lookup-key")).to_have_value(booking_key)
+    page.once('dialog',lambda d:d.accept());page.locator("#customer-new-booking").click();expect(page.locator("#customer-quote")).to_be_visible();expect(page.locator("#customer-lookup-key")).to_have_value("");expect(page.locator("[data-checkout-action]")).to_have_text("انتخاب بلیت و ثبت‌نام")
+    page.locator("#customer-first").fill("خرید");page.locator("#customer-last").fill("مستقل")
+    if seat_mode:page.locator(f'#customer-seat-selection [data-place="{manager["places"][4]}"]').click()
+    page.locator("#customer-quote button[type=submit]").click();expect(page.locator("#customer-consent")).to_be_visible();second_key=page.locator("#customer-key").input_value();assert second_key!=booking_key
+    page.locator("#customer-confirm").click();expect(page.locator("#customer-result")).to_be_visible();second=api(ctx,"customer/lookup",{"key":second_key},cs["csrf"]);assert second['reservation_id']!=res and second['status']=='held' and api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"])['status']=='confirmed' and len(external)==1
+    check("explicit independent second booking preserves earlier confirmed ticket and does not dispatch a new payment",True);capture(page,"buyer-independent-booking")
+    page.locator("#customer-lookup-key").fill(booking_key);page.locator("#customer-lookup button[type=submit]").click();expect(page.locator("#customer-ticket")).to_be_visible();check("previous purchase recoverable by private proof after second booking",True)
     page.locator("#customer-logout").click();expect(page.locator("#customer-login")).to_be_visible()
     check("logout drops payment pointer and ticket proof",not api(ctx,"customer/session")["payment_return"] and page.locator("#customer-lookup-key").input_value()=="")
     if seat_mode:

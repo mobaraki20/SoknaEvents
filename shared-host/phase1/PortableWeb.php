@@ -150,6 +150,7 @@ GATEWAY;
    }
    if($path==='/api/payment/reconcile'&&$this->paymentPoll!==null)$this->json(200,($this->paymentPoll)($a,$e,$b));
    // All actor/epoch values derive exclusively from server session.
+   $c->managementWire($path,$raw);
    $r=match($path){
     '/api/manage/list'=>$this->emptyCall($b,fn()=>$c->manageEvents($a,$e)),
     '/api/manage/pending'=>$this->emptyCall($b,fn()=>$c->managementPending($a,$e)),
@@ -157,6 +158,7 @@ GATEWAY;
     '/api/manage/receipt'=>$c->managementReceipt($a,$e,$b),
     '/api/manage/ack'=>$c->acknowledgeManagement($a,$e,$b),
     '/api/manage/fence'=>$c->fenceManagement($a,$e,$b),
+    '/api/manage/release-restricted'=>$this->emptyCall($b,fn()=>$c->releaseRestrictedManagement($a,$e)),
     '/api/venues/list'=>$this->emptyCall($b,fn()=>$c->venues($a,$e)),
     '/api/venues/detail'=>$c->venueDetail($a,$e,$b),
     '/api/venues/save'=>$c->venueSave($a,$e,$b),

@@ -339,17 +339,20 @@ final class TransactionCore {
  /** Optional management receipts use the existing transactional idempotency ledger.
   * A missing receipt is UNKNOWN, never evidence that a write did not happen. */
  private function managementKey(?string $key):?string{if($key!==null&&!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');return $key;}
+ private ?string $managementWireDigest=null;
+ /** Trusted HTTP adapter; never a digest supplied by the executing client. */
+ public function managementWire(string $path,string $raw):void{$this->managementWireDigest=hash('sha256',$path."\n".$raw);}
  private function managementGuard(string $scope,string $actor,?string $key,string $id,int $version,bool $requireRegistration=false):void{
-  $m=$this->pendingManagement($actor);if($m!==null&&($key===null||$m!==['key'=>$key,'scope'=>$scope,'id'=>$id,'version'=>$version]))throw new RuntimeException('pending management');
+  $m=$this->pendingManagement($actor);if($m!==null){$identity=$m;unset($identity['digest']);if($key===null||$identity!==['key'=>$key,'scope'=>$scope,'id'=>$id,'version'=>$version])throw new RuntimeException('pending management');if(isset($m['digest'])&&($this->managementWireDigest===null||!hash_equals($m['digest'],$this->managementWireDigest)))throw new RuntimeException('idempotency mismatch');}
   if($requireRegistration&&$key!==null&&$m===null&&!$this->row('SELECT 1 FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=?',[$scope,$actor,$key]))throw new RuntimeException('pending management');
  }
  private function managementStart(string $scope,string $actor,?string $key,string $id,int $version,array $args):?array{$this->managementGuard($scope,$actor,$key,$id,$version,true);return $key===null?null:$this->idem($scope,$actor,$key,$args,$this->moment());}
  private function managementFinish(string $scope,string $actor,?string $key,array $response):array{return $key===null?$response:$this->finish($scope,$actor,$key,$response);}
  private const MANAGEMENT_SCOPES=['manage-save','manage-action','manage-tariff','manage-offers','manage-code','manage-media','venue-save','event-seating','event-seating-detach','venue-copy-pricing','event-cancellation'];
  private function managementMarker(array $b):array{
-  self::fields($b,['key','scope','id','version']);$key=$this->managementKey($b['key']);$scope=$b['scope'];$id=self::id($b['id']);$v=$b['version'];
+  self::fields($b,array_key_exists('digest',$b)?['key','scope','id','version','digest']:['key','scope','id','version']);if(array_key_exists('digest',$b)&&(!is_string($b['digest'])||!preg_match('/^[a-f0-9]{64}$/D',$b['digest'])))throw new RuntimeException('invalid fields');$key=$this->managementKey($b['key']);$scope=$b['scope'];$id=self::id($b['id']);$v=$b['version'];
   if($key===null||!in_array($scope,self::MANAGEMENT_SCOPES,true)||!is_int($v)||$v<0||$v>=2147483647||($v===0&&!in_array($scope,['manage-save','venue-save'],true)))throw new RuntimeException('invalid fields');
-  return ['key'=>$key,'scope'=>$scope,'id'=>$id,'version'=>$v];
+  return ['key'=>$key,'scope'=>$scope,'id'=>$id,'version'=>$v]+(isset($b['digest'])?['digest'=>$b['digest']]:[]);
  }
  private function managementTarget(string $actor,string $epoch,array $u,array $m):void{
   $scope=$m['scope'];$id=$m['id'];$v=$m['version'];
@@ -411,6 +414,20 @@ final class TransactionCore {
    if($prior){$r=$this->managementOutcome($actor,$epoch,$u,$prior);return $this->matchesManagement($r,$m)?$r:['recorded'=>false];}
    $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES(?,?,?,?,'review',?,?)",[$scope,$actor,$key,hash('sha256','management-fence:'.$scope.':'.$key),$this->moment(),json_encode($fence,JSON_THROW_ON_ERROR)]);
    return $fence;
+  });
+ }
+ /** Release only the current actor's inaccessible marker. No target or receipt
+  * details are exposed. A committed result is retained; an uncommitted key is
+  * fenced before release. Actor lock serializes with the original writer. */
+ public function releaseRestrictedManagement(string $actor,string $epoch):array{
+  return $this->atomic(function()use($actor,$epoch){
+   $u=$this->globalActor($actor,$epoch,'events.manage');$m=$this->pendingManagement($actor);if($m===null)return ['released'=>false];
+   try{$this->managementTarget($actor,$epoch,$u,$m);throw new RuntimeException('pending management');}catch(RuntimeException $e){if($e->getMessage()!=='forbidden')throw $e;}
+   $scope=$m['scope'];$key=$m['key'];$prior=$this->row('SELECT status FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? FOR UPDATE',[$scope,$actor,$key]);
+   if(!$prior){$fence=['recorded'=>false,'fenced'=>true,'id'=>$m['id'],'scope'=>$scope,'version'=>$m['version']];$this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES(?,?,?,?,'review',?,?)",[$scope,$actor,$key,hash('sha256','management-fence:'.$scope.':'.$key),$this->moment(),json_encode($fence,JSON_THROW_ON_ERROR)]);}
+   elseif(!in_array($prior['status'],['completed','review'],true))throw new RuntimeException('pending management');
+   if($this->q("DELETE FROM idempotency_records WHERE scope='management-pending' AND actor_key=? AND idem_key=? AND status='in_progress'",[$actor,$key])->rowCount()!==1)throw new RuntimeException('pending management');
+   return ['released'=>true];
   });
  }
  /** Only an exact committed receipt or an exact durable fence may release the

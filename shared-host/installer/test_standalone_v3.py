@@ -159,6 +159,10 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     delayed=[]
     def miss_action(route):delayed.append(route.request.post_data_json);route.abort('failed')
     page.route(action_url,miss_action);card.locator('details > summary').first.click();card.get_by_text('تنظیم جداگانه انتشار و ثبت‌نام',exact=True).click();page.once('dialog',lambda dialog:dialog.accept());card.get_by_role('button',name='بستن ثبت‌نام',exact=True).click();expect(page.locator('#event-pending')).to_be_visible();page.unroute(action_url)
+    marker=api('manage/pending',{})['pending'];assert len(marker['digest'])==64
+    altered=dict(delayed[0],action='open')
+    mismatch=page.evaluate('''async body=>{const s=await fetch('api/session').then(r=>r.json());return (await fetch('api/manage/action',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)})).status;}''',altered);assert mismatch==409 and api('manage/pending',{})['pending']==marker
+    check(db+' exact pre-registered management request rejects changed content with same key and version',True)
     page.locator('#event-pending-check').click();expect(page.locator('#note')).to_contain_text('هنوز رسید قطعی');expect(page.locator('#new')).to_be_disabled();expect(card).to_contain_text('ثبت‌نام باز');shot('event-unresolved-no-receipt')
     page.locator('#event-pending details > summary').click();page.once('dialog',lambda dialog:dialog.accept());page.locator('#event-pending-fence').click();expect(page.locator('#event-pending')).to_be_hidden();expect(page.locator('#new')).to_be_enabled();assert len(delayed)==1
     late=page.evaluate('''async body=>{const s=await fetch('api/session').then(r=>r.json());return (await fetch('api/manage/action',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)})).status;}''',delayed[0]);assert late==409
@@ -363,6 +367,22 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     expect(page.locator('#brand-note')).to_contain_text('تصویر قابل نمایش نیست.');expect(page.locator('#brand-logo')).to_have_value('')
     check(db+' invalid brand image resets the local preview without mutation',True)
     if evidence is not None:page.screenshot(path=str(evidence/(db+'-brand-invalid.png')),full_page=True,animations='disabled')
+    expect(page.locator('#brand-save')).to_be_disabled();page.locator('#brand-logo-action').select_option('keep');expect(page.locator('#brand-save')).to_be_disabled()
+    saved=api('brand/read',{});page.locator('#brand-name').fill(original+' آزمایش');expect(page.locator('#brand-save')).to_be_enabled();brand_writes=[]
+    def lose_brand(route):
+        import http.client,ssl
+        target=urllib.parse.urlsplit(route.request.url);assert target.scheme=='https' and (target.hostname=='localhost' or target.hostname.endswith('.qa.invalid'))
+        headers={k:v for k,v in route.request.all_headers().items() if k.lower() not in ('host','content-length','connection','accept-encoding')};headers['Host']=target.netloc
+        conn=http.client.HTTPSConnection('127.0.0.1',target.port,context=ssl._create_unverified_context(),timeout=20)
+        try:
+            conn.request('POST',target.path+'?'+target.query,body=route.request.post_data_buffer,headers=headers);response=conn.getresponse();raw=response.read();assert response.status==200;brand_writes.append(json.loads(raw))
+        finally:conn.close()
+        route.abort('failed')
+    def brand_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['brand/save']
+    page.route(brand_url,lose_brand);page.locator('#brand-save').click();expect(page.locator('#brand-note')).to_contain_text('نتیجه ذخیره قطعی نیست');expect(page.locator('#brand-save')).to_be_disabled();page.unroute(brand_url)
+    page.locator('#brand-reload').click();expect(page.locator('#brand-note')).to_contain_text('رسید قطعی درخواست قبلی نیست');expect(page.locator('#brand-name')).to_have_value(original+' آزمایش');expect(page.locator('#brand-save')).to_be_disabled();actual=api('brand/read',{});assert len(brand_writes)==1 and actual==brand_writes[0] and actual['revision']==saved['revision']+1
+    check(db+' lost actual brand save response is not inferred as receipt from read; no duplicate revision',True);shot('brand-reconciled')
+    page.locator('#brand-name').fill(original);page.locator('#brand-save').click();expect(page.locator('#brand-note')).to_have_text('تنظیمات هویت ذخیره شد.');expect(page.locator('#brand-save')).to_be_disabled();assert api('brand/read',{})['display_name']==original
 
 
 def independent_browser(ctx,url,db,check,evidence):

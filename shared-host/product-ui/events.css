@@ -22,3 +22,6 @@
 
 /* Customer workflow: keep the current result readable and keyboard reachable. */
 #customer-result-title,#customer-consent-title{scroll-margin-block:20px}#customer-result-title{margin:0}#customer-booking{font-weight:600}#customer-result .actions{align-items:stretch}#customer-result .actions>.btn{flex:1 1 11rem}#customer-result .actions>.btn[hidden]{display:none}
+
+/* Group identity settings and distinguish catalog navigation from active checkout. */
+#brand-form .brand-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}#brand-form .brand-section-head h2,#brand-form .brand-section-head p{margin:0}#brand-form .brand-settings-section{border-block-start:1px solid var(--sc-border);padding-block-start:12px}#brand-form .brand-settings-section legend{padding-inline-end:8px}#customer-new-hint{margin-block:4px}#customer-new-booking{justify-self:start}#customer-new-booking:focus-visible{outline-offset:3px}
