@@ -8,6 +8,7 @@ require_once __DIR__.'/OtpLab.php';
  * and actual ID rotation; no browser-supplied state is accepted. */
 final class CustomerIdentity {
  public const TTL=1800;
+ public const PAYMENT_RETURN_LIMIT=10;
  public function __construct(private OtpLab $otp,private \Closure $rotate,private ?\Closure $clock=null){}
  private function now():int{$n=$this->clock?($this->clock)():time();if(!is_int($n)||$n<1)throw new RuntimeException('identity clock');return $n;}
  private static function token(mixed $v):bool{return is_string($v)&&preg_match('/^[a-f0-9]{64}$/D',$v)===1;}
@@ -15,7 +16,7 @@ final class CustomerIdentity {
  private function validate(array $s):void{
   if((count($s)!==5&&(count($s)!==6||!array_key_exists('payment_return',$s)))||($s['kind']??null)!=='customer-v1'||!self::token($s['csrf']??null)||!self::token($s['nonce']??null)||!array_key_exists('pending',$s)||!array_key_exists('identity',$s)||($s['pending']!==null&&$s['identity']!==null))throw new RuntimeException('invalid customer session');
   $r=$s['payment_return']??null;
-  if($r!==null&&($s['identity']===null||!is_array($r)||count($r)!==2||!is_string($r['reservation']??null)||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$r['reservation'])||!is_string($r['key']??null)||!preg_match('/^[a-f0-9]{32}$/D',$r['key'])))throw new RuntimeException('invalid customer session');
+  if($r!==null){if($s['identity']===null||!is_array($r))throw new RuntimeException('invalid customer session');$list=array_is_list($r)?$r:[$r];if(!$list||count($list)>self::PAYMENT_RETURN_LIMIT)throw new RuntimeException('invalid customer session');$seen=[];foreach($list as $p){if(!is_array($p)||count($p)!==2||!is_string($p['reservation']??null)||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$p['reservation'])||!is_string($p['key']??null)||!preg_match('/^[a-f0-9]{32}$/D',$p['key'])||isset($seen[$p['reservation']]))throw new RuntimeException('invalid customer session');$seen[$p['reservation']]=true;}}
   if($s['pending']!==null){$p=$s['pending'];if(!is_array($p)||count($p)!==3||!is_string($p['id']??null)||!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D',$p['id'])||!is_string($p['mobile']??null)||OtpLab::phone($p['mobile'])!==$p['mobile']||!is_int($p['until']??null))throw new RuntimeException('invalid customer session');}
   if($s['identity']!==null){$p=$s['identity'];if(!is_array($p)||count($p)!==3||!is_string($p['mobile']??null)||OtpLab::phone($p['mobile'])!==$p['mobile']||!is_int($p['issued']??null)||!is_int($p['until']??null)||$p['until']-$p['issued']!==self::TTL)throw new RuntimeException('invalid customer session');}
  }
@@ -41,9 +42,12 @@ final class CustomerIdentity {
  public function rememberPayment(array &$s,string $res,string $key):void{
   $this->purchasePhone($s);
   if(!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$res)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
-  $s['payment_return']=['reservation'=>$res,'key'=>$key];
+  $list=array_values(array_filter($this->paymentReturns($s),fn($p)=>$p['reservation']!==$res));array_unshift($list,['reservation'=>$res,'key'=>$key]);$s['payment_return']=array_slice($list,0,self::PAYMENT_RETURN_LIMIT);
  }
- public function paymentReturn(array $s):?array{$this->purchasePhone($s);return $s['payment_return']??null;}
+ /** Server-side session only; never send this array of private proofs to a browser. */
+ public function paymentReturns(array $s):array{$this->purchasePhone($s);$r=$s['payment_return']??null;return $r===null?[]:(array_is_list($r)?$r:[$r]);}
+ /** Legacy empty request is unambiguous only for a single pointer. */
+ public function paymentReturn(array $s,?string $reservation=null):?array{$list=$this->paymentReturns($s);if($reservation===null)return count($list)===1?$list[0]:null;foreach($list as $p)if($p['reservation']===$reservation)return $p;return null;}
  public function purchasePhone(array $s):string{$m=$this->current($s);if($m===null)throw new RuntimeException('verified mobile required');return $m;}
  public function logout(array &$s,string $csrf):void{$this->csrf($s,$csrf);$s=$this->fresh();if(($this->rotate)()!==true)throw new RuntimeException('session rotation failed');}
 }

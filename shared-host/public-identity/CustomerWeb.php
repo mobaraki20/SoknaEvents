@@ -15,7 +15,7 @@ final class CustomerWeb {
  }
  private function sessionView(CustomerIdentity $id):array{
   $s=$id->status($_SESSION);$v=$s;
-  if($this->payStart!==null){$v['payment_ready']=true;$v['payment_return']=$s['authenticated']&&$id->paymentReturn($_SESSION)!==null;}
+  if($this->payStart!==null){$v['payment_ready']=true;$v['payment_return_count']=$s['authenticated']?count($id->paymentReturns($_SESSION)):0;$v['payment_return']=$v['payment_return_count']>0;}
   if($this->smsSend!==null)$v['sms_ready']=true;return $v;
  }
  private function afterPayment(array $r,string $phone,string $res,string $key):void{
@@ -31,7 +31,7 @@ final class CustomerWeb {
    if(($_SERVER['HTTPS']??'')!=='on'||($_SERVER['HTTP_HOST']??'')!==substr($this->origin,8))$this->json(404,['error'=>'not_found']);
    $path=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);$method=$_SERVER['REQUEST_METHOD']??'';$base=$this->prefix.'/api/customer/';
    if(!is_string($path)||!str_starts_with($path,$base))$this->json(404,['error'=>'not_found']);$op=substr($path,strlen($base));
-   if(!in_array($op,['session','request','verify','logout','quote','hold','status','ticket','lookup','payment-start','payment-refresh','payment-status','payment-return','sms-send','sms-refresh'],true))$this->json(404,['error'=>'not_found']);
+   if(!in_array($op,['session','request','verify','logout','quote','hold','status','ticket','lookup','payment-start','payment-refresh','payment-status','payment-returns','payment-return','sms-send','sms-refresh'],true))$this->json(404,['error'=>'not_found']);
    if($op==='session'?$method!=='GET':$method!=='POST')$this->json(405,['error'=>'method']);
    if($method==='POST'&&($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->json(403,['error'=>'origin']);
    if(session_status()!==PHP_SESSION_NONE)throw new RuntimeException('customer session unavailable');
@@ -70,9 +70,17 @@ final class CustomerWeb {
     if($this->recover===null)$this->json(404,['error'=>'not_found']);
     $r=($this->recover)($phone,$b['key']);$this->json($r===null?404:200,$r??['error'=>'not_found']);
    }
+   if($op==='payment-returns'){
+    self::fields($b,[]);$phone=$id->purchasePhone($_SESSION);if($this->payRefresh===null)$this->json(404,['error'=>'not_found']);$rows=[];$pointers=$id->paymentReturns($_SESSION);foreach($pointers as $p){$r=($this->status)($phone,$p['reservation'],$p['key']);if($r!==null&&$r['reservation_id']===$p['reservation'])$rows[]=['reservation_id'=>$r['reservation_id'],'event_id'=>$r['event_id'],'status'=>$r['status'],'amount_irr'=>$r['amount_irr']];}$this->json(200,['rows'=>$rows,'remembered'=>count($pointers)]);
+   }
    if($op==='payment-return'){
-    self::fields($b,[]);$phone=$id->purchasePhone($_SESSION);
-    if($this->payRefresh===null||($ptr=$id->paymentReturn($_SESSION))===null)$this->json(404,['error'=>'not_found']);
+    self::fields($b,$b===[]?[]:['reservation']);$phone=$id->purchasePhone($_SESSION);$selected=$b['reservation']??null;
+    if($b!==[]&&(!is_string($selected)||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$selected)))throw new RuntimeException('invalid fields');
+    if($this->payRefresh===null)$this->json(404,['error'=>'not_found']);
+    if($selected===null&&count($id->paymentReturns($_SESSION))>1)$this->json(409,['error'=>'payment selection required']);
+    if(($ptr=$id->paymentReturn($_SESSION,$selected))===null)$this->json(404,['error'=>'not_found']);
+    // Re-check the bound private proof and current verified phone before any provider call.
+    if(($this->status)($phone,$ptr['reservation'],$ptr['key'])===null)$this->json(404,['error'=>'not_found']);
     $r=($this->payRefresh)($phone,$ptr['reservation'],$ptr['key']);
     $this->afterPayment($r,$phone,$ptr['reservation'],$ptr['key']);
     $booking=($this->status)($phone,$ptr['reservation'],$ptr['key']);

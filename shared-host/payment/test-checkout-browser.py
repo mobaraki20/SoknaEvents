@@ -166,7 +166,10 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      check("active payment workspace visible and no document overflow "+str(w),geometry["doc"]<=w+1 and geometry["top"]>=0 and geometry["bottom"]<= (1000 if w==1440 else 844))
     expect(page.locator("[data-checkout-action]")).to_have_text("پیگیری رزرو قبلی");expect(page.locator("#customer-new-hint")).to_contain_text("برای همین رویداد ابتدا رزرو فعال را تعیین تکلیف کنید")
     capture(page,"buyer-payment-recovered")
-    page.locator("#customer-pay").click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
+    page.locator("#customer-pay").click();expect(page.locator("#customer-return-choices")).to_be_visible(timeout=30000)
+    expect(page.locator("#customer-return-title")).to_be_focused();assert not (fixture/"payment-verify.json").exists()
+    choices=page.locator("#customer-return-rows button");expect(choices).to_have_count(1);expect(choices.first).to_contain_text(committed[0][-8:]);assert booking_key not in page.locator("#customer-return-choices").inner_text()
+    choices.first.click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
     check("browser callback is only a hint; stored gateway authority verified",len(external)==1 and (fixture/"payment-verify.json").is_file() and "Authority" not in page.url and booking_key not in external[0])
     found=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"]);res=found["reservation_id"]
     if seat_mode:check("verified buyer has two allocated seats",len(found["seats"])==2)

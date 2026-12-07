@@ -943,6 +943,24 @@ final class TransactionCore {
    return $this->adjustmentInfo($actor,$ev,$r,$this->moment());
   });
  }
+ /** Read the exact committed adjustment of this actor in the authorized event.
+  * No matching record is UNKNOWN in this database, not proof of no mutation. */
+ public function adjustmentReceipt(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','key']);$event=self::id($b['event']);$key=$b['key'];
+  if(!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$event,$key){
+   $this->lockScope($actor,$epoch,$event,'reservations.write');
+   $row=$this->row("SELECT response_safe_json FROM idempotency_records WHERE scope='reservation-adjustment' AND actor_key=? AND idem_key=? AND status='completed'",[$actor,$key]);
+   if(!$row)return ['recorded'=>false];
+   $r=json_decode($row['response_safe_json'],true,16,JSON_THROW_ON_ERROR);$id=self::id($r['id']??null);$op=$r['operation']??null;$version=$r['version']??null;$status=$r['status']??null;
+   if(!in_array($op,['correct','cancel','refund'],true)||!is_int($version)||$version<2||!in_array($status,['held','confirmed','expired','cancelled'],true))throw new RuntimeException('invalid receipt');
+   if(!$this->row('SELECT 1 FROM reservations WHERE id=? AND event_id=?',[$id,$event]))return ['recorded'=>false];
+   if($op==='cancel')$this->requirePermission($actor,$event,'reservations.cancel');
+   if($op==='refund')$this->requirePermission($actor,$event,'payments.refund');
+   $amount=$r['recorded_irr']??null;if($amount!==null&&($op!=='refund'||!is_string($amount)||!preg_match('/^[1-9][0-9]{0,17}$/D',$amount)))throw new RuntimeException('invalid receipt');
+   return ['recorded'=>true,'id'=>$id,'operation'=>$op,'version'=>$version,'status'=>$status,'recorded_irr'=>$amount];
+  });
+ }
  public function adjustReservation(string $actor,string $epoch,array $b):array{
   self::fields($b,['event','reservation','version','operation','first','last','amount_irr','method','reason','key']);
   $event=self::id($b['event']);$res=self::id($b['reservation']);$version=$b['version'];$op=$b['operation'];
@@ -979,7 +997,7 @@ final class TransactionCore {
     $this->q("INSERT INTO refunds(id,receipt_entry_id,amount_irr,status,idempotency_key,refund_entry_id,reason) VALUES(?,?,?,'verified',?,?,?)",[self::uuid(),$receipt['id'],$amount,$source,$entry,$reason]);
     $this->q('UPDATE reservations SET version=version+1 WHERE id=?',[$res]);
    }
-   $response=['id'=>$res,'version'=>$version+1,'operation'=>$op,'status'=>$op==='cancel'?'cancelled':$r['status']];
+   $response=['id'=>$res,'version'=>$version+1,'operation'=>$op,'status'=>$op==='cancel'?'cancelled':$r['status']];if($op==='refund')$response['recorded_irr']=$amount;
    $this->auditAdjustment($ev,$actor,'reservation.'.$op,'reservation',$res,$key,$moment,$reason,['version'=>$version,'status'=>$r['status']],$response);
    return $this->finish('reservation-adjustment',$actor,$key,$response);
   });

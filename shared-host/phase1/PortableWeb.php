@@ -193,6 +193,7 @@ GATEWAY;
     '/api/qr/admit'=>$this->checked($b,array_key_exists('expected_admitted',$b)?['event','token','quantity','key','expected_admitted']:['event','token','quantity','key'],function()use($c,$a,$e,$b){if(array_key_exists('expected_admitted',$b)&&!is_int($b['expected_admitted']))throw new RuntimeException('invalid fields');return $c->admitQr($a,$e,$b['event'],$b['token'],$b['quantity'],$b['key'],$b['expected_admitted']??null);}),
     '/api/qr/outcome'=>$this->checked($b,['event','key'],fn()=>$c->admissionOutcome($a,$e,$b['event'],$b['key'])),
     '/api/adjustment/detail'=>$this->checked($b,['event','reservation'],fn()=>$c->reservationAdjustment($a,$e,$b['event'],$b['reservation'])),
+    '/api/adjustment/receipt'=>$c->adjustmentReceipt($a,$e,$b),
     '/api/adjustment/change'=>$this->adjust($a,$e,$b),
     '/api/media/list'=>$this->checked($b,['event'],fn()=>$c->manageMedia($a,$e,$b['event'])),
     '/api/media/upload'=>$this->checked($b,['event','version','role','image',...(array_key_exists('receipt_key',$b)?['receipt_key']:[])],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],$b['role'],null,$b['image'],$this->mediaDir,$b['receipt_key']??null)),

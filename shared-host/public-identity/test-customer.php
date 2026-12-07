@@ -23,6 +23,17 @@ try{
  check('consumed challenge cannot authenticate old copied pending state',!$id->verify($pending,$old,$code));
  $id->rememberPayment($s,'00000000-0000-4000-8000-000000000001',str_repeat('a',32));
  check('payment return pointer is server session only',$id->paymentReturn($s)===['reservation'=>'00000000-0000-4000-8000-000000000001','key'=>str_repeat('a',32)]&&!str_contains(json_encode($id->status($s)),str_repeat('a',32)));
+ // Only current authenticated session can select its own remembered reservation.
+ $first='00000000-0000-4000-8000-000000000001';$second='00000000-0000-4000-8000-000000000002';
+ $legacy=$s;$legacy['payment_return']=['reservation'=>$first,'key'=>str_repeat('a',32)];check('historic single pointer remains usable',$id->paymentReturn($legacy)===$legacy['payment_return']);
+ $id->rememberPayment($s,$second,str_repeat('b',32));check('multiple pointers cannot choose latest implicitly',$id->paymentReturn($s)===null&&count($id->paymentReturns($s))===2);
+ check('older and newer pointers selected independently',$id->paymentReturn($s,$first)['key']===str_repeat('a',32)&&$id->paymentReturn($s,$second)['key']===str_repeat('b',32));
+ check('foreign reservation selector cannot enumerate',$id->paymentReturn($s,'00000000-0000-4000-8000-000000000099')===null);
+ $id->rememberPayment($s,$first,str_repeat('a',32));check('continuing same payment does not duplicate pointer',count($id->paymentReturns($s))===2&&$id->paymentReturns($s)[0]['reservation']===$first);
+ for($n=3;$n<=12;$n++)$id->rememberPayment($s,sprintf('00000000-0000-4000-8000-%012d',$n),str_repeat('c',32));
+ check('session return list bounded without changing proof ownership',count($id->paymentReturns($s))===CustomerIdentity::PAYMENT_RETURN_LIMIT&&$id->paymentReturn($s,$first)===null);
+ check('public session view contains neither keys nor reservation identifiers',!str_contains(json_encode($id->status($s)),str_repeat('c',32))&&!str_contains(json_encode($id->status($s)),substr($second,0,20)));
+ reject(fn()=>$id->paymentReturns($other),'different unauthenticated session denied');
  $now+=CustomerIdentity::TTL;reject(fn()=>$id->paymentReturn($s),'expired customer cannot recover payment pointer');reject(fn()=>$id->purchasePhone($s),'expired identity denied at exact boundary');
  $id->logout($s,$s['csrf']);check('logout rotates and drops identity',$rotations===2&&!$id->status($s)['authenticated']&&$s['payment_return']===null);
  $now+=901;$id->request($s,$s['csrf'],$phone,$ip,$sink);$rotationOk=false;
