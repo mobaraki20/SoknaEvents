@@ -42,6 +42,8 @@ with sync_playwright() as p:
  cs=api(clean,"session");ccsrf=api(clean,"login",{"username":d["admin_user"],"password":d["admin_password"]},cs["csrf"])["csrf"]
  page.goto(origin+clean+"/maintenance.html");expect(page.locator("#provider-panel")).to_be_visible(timeout=15000)
  form=page.locator("#provider-form")
+ if not form.is_visible():page.locator("#provider-panel > summary").click()
+ expect(form).to_be_visible();expect(form.locator("[name=kind]")).to_have_value("sms");expect(form.locator("[name=action]")).to_have_value("configure")
  form.locator("[name=api_key]").fill("Q"*32);form.locator("[name=otp_template]").fill("qa-template");form.locator("[name=sender]").fill("12345")
  form.locator("[name=provider_username]").fill(d["admin_user"]);form.locator("[name=provider_password]").fill(d["admin_password"]);form.locator("button").click()
  expect(page.locator("#provider-result")).to_contain_text("ثبت",timeout=15000)
@@ -95,6 +97,8 @@ with sync_playwright() as p:
  # Actual installed maintenance UI: no external effects in this manual-only fixture.
  page.goto(origin+target+"/maintenance.html")
  expect(page.locator("#recovery-panel")).to_be_visible(timeout=15000)
+ if not page.locator("#recovery-list").is_visible():page.locator("#recovery-panel > summary").click()
+ expect(page.locator("#recovery-list")).to_be_visible()
  expect(page.locator("#recovery-summary")).to_contain_text("فعال‌سازی خدمات خارجی هنوز مسدود")
  page.locator("#recovery-list").click();expect(page.locator("#recovery-inventory")).to_have_text("[]")
  review=api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)
