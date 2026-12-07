@@ -97,7 +97,32 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     expect(page.locator("#public-events")).to_contain_text("تعرفه‌های بلیت")
     expect(page.locator("#public-events")).to_contain_text("ورکشاپ آزمایشی عطرسازی")
     capture(page,"buyer-detail")
-    login_customer(page,"09120000000")
+    # Lose the actual OTP request response, then the actual verify response.
+    # Only authoritative session reads may recover either operation.
+    otp_calls=[];verify_calls=[]
+    def lose_otp(r):
+     assert not otp_calls
+     result=r.fetch(timeout=20000,max_redirects=0);assert result.ok;otp_calls.append(1);r.abort("failed")
+    page.route("**/api/customer/request",lose_otp)
+    page.locator("#customer-mobile").fill("09120000000");page.locator("#customer-login button[type=submit]").click()
+    expect(page.locator("#customer-verify")).to_be_visible(timeout=15000)
+    expect(page.locator("#customer-code")).to_be_focused();assert otp_calls==[1]
+    page.unroute("**/api/customer/request")
+    check("lost OTP request response recovered by session read without duplicate provider send",True)
+    # A rejected code is a determinate result, not a second OTP request.
+    otp=json.loads((fixture/"otp.json").read_text());assert otp["mobile"]=="09120000000"
+    wrong="000000" if otp["code"]!="000000" else "111111"
+    page.locator("#customer-code").fill(wrong);page.locator("#customer-verify button[type=submit]").click()
+    expect(page.locator("#customer-note")).to_contain_text("کد نادرست است");expect(page.locator("#customer-code")).to_have_value("");expect(page.locator("#customer-code")).to_be_focused()
+    def lose_verify(r):
+     assert not verify_calls
+     result=r.fetch(timeout=20000,max_redirects=0);assert result.ok;verify_calls.append(1);r.fulfill(response=result,body="invalid-json") # deliver rotated cookie, lose the usable body
+    page.route("**/api/customer/verify",lose_verify)
+    page.locator("#customer-code").fill(otp["code"]);page.locator("#customer-verify button[type=submit]").click()
+    expect(page.locator("#customer-private")).to_be_visible(timeout=15000);assert verify_calls==[1]
+    expect(page.locator("#customer-code")).to_have_value("");expect(page.locator("#customer-otp-check")).to_be_hidden()
+    page.unroute("**/api/customer/verify")
+    check("lost OTP verification JSON with rotated cookie recovered by authoritative authenticated session",True)
     cs=api(ctx,"customer/session");check("exact package UI authenticates customer through fake provider",cs["authenticated"] and cs["payment_ready"] and cs["sms_ready"])
     expect(page.locator("#customer-quote")).to_be_visible()
     page.locator("#customer-first").fill("مریم");page.locator("#customer-last").fill("آزمایشی")

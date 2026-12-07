@@ -184,9 +184,30 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     expect(page.locator('#qty')).to_have_attribute('aria-invalid','true');expect(page.locator('#qty')).to_be_focused();check(db+' excessive group input rejected without admission request',not admissions)
     page.locator('#admit-all').click();expect(page.locator('#qty')).to_have_value('۲');expect(page.locator('#qty')).not_to_have_attribute('aria-invalid','true')
     check(db+' fill remaining group size is not an admission',not admissions);shot('staff-group-preview')
-    page.locator('#admit button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('ورود ثبت شد');expect(page.locator('#guest')).to_contain_text('رزرو میان‌بر');expect(page.locator('#remaining')).to_have_text('۰');expect(page.locator('#admit')).to_be_hidden();expect(page.locator('#result-heading')).to_be_focused()
-    check(db+' exact group admission creates one real mutation and preserves guest identity',len(admissions)==1);shot('staff-group-admitted')
-    page.locator('#next-manual').click();expect(page.locator('#token')).to_be_focused();page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('استفاده شده');expect(page.locator('#admit')).to_be_hidden()
+    if db=='sz_v3_browser_direct':
+        # The installed application commits once. Simulate loss of the response only.
+        committed=[]
+        def admit_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['qr/admit']
+        def lose_admit(route):
+            assert not committed
+            req=route.request;u=urllib.parse.urlsplit(req.url)
+            assert u.scheme=='https' and u.hostname.endswith('.qa.invalid') and u.port
+            headers=req.all_headers();headers['host']=u.netloc
+            dst=urllib.parse.urlunsplit(('https','127.0.0.1:'+str(u.port),u.path,u.query,''))
+            response=route.fetch(url=dst,headers=headers,max_redirects=0,timeout=20000)
+            assert response.ok and response.json()['remaining']==0;committed.append(True);route.abort('failed')
+        page.route(admit_url,lose_admit);page.locator('#admit button[type=submit]').click()
+        expect(page.locator('#admission-pending')).to_be_visible();expect(page.locator('#reconcile')).to_be_focused();expect(page.locator('#admit')).to_be_hidden()
+        check(db+' actual lost admission response exposes persistent review before another mutation',committed==[True] and len(admissions)==1);shot('staff-admission-uncertain')
+        page.unroute(admit_url);page.reload();expect(page.locator('#admission-pending')).to_be_visible()
+        page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('استفاده شده');expect(page.locator('#admit')).to_be_hidden();expect(page.locator('#admission-pending')).to_be_visible()
+        page.locator('#reconcile').click();expect(page.locator('#admission-pending')).to_be_hidden();expect(page.locator('#token')).to_be_focused()
+        check(db+' actual admission receipt reconciles after reload without another mutation',len(admissions)==1)
+        page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('استفاده شده');expect(page.locator('#admit')).to_be_hidden()
+    else:
+        page.locator('#admit button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('ورود ثبت شد');expect(page.locator('#guest')).to_contain_text('رزرو میان‌بر');expect(page.locator('#remaining')).to_have_text('۰');expect(page.locator('#admit')).to_be_hidden();expect(page.locator('#result-heading')).to_be_focused()
+        check(db+' exact group admission creates one real mutation and preserves guest identity',len(admissions)==1);shot('staff-group-admitted')
+        page.locator('#next-manual').click();expect(page.locator('#token')).to_be_focused();page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('استفاده شده');expect(page.locator('#admit')).to_be_hidden()
     check(db+' already admitted group is not admitted again',len(admissions)==1);shot('staff-group-used')
     # Public catalog with fresh session (no manager cookie).
     public=ctx.browser.new_context(ignore_https_errors=True,viewport=page.viewport_size);p=public.new_page();p.goto(url);expect(p.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');expect(p.locator('#manage-entry')).to_be_visible();public.close();page.goto(url);expect(page.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');shot('public');page.goto(asset('events-public.html')+'#'+e['slug']);expect(page.get_by_role('button',name='انتخاب بلیت و ثبت‌نام')).to_be_visible();shot('public-detail');page.get_by_role('button',name='انتخاب بلیت و ثبت‌نام').click();check(db+' public detail has direct checkout action',True)
@@ -201,6 +222,8 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     page.locator('#jump-search').click()
     row=page.locator('#rows .reservation-row').filter(has_text='نمونه آزمایشی')
     row.locator('.adjust-open').click();expect(page.locator('#adjustment')).to_be_visible()
+    expect(page.locator('#adjust-operation')).to_have_value('');expect(page.locator('#adjust-operation')).to_be_focused();expect(page.locator('#adjust-details')).to_be_hidden();expect(page.locator('#adjust-ack')).to_be_disabled();expect(page.locator('#adjust-submit')).to_be_disabled()
+    check(db+' cancellation requires explicit operation, not a preselected destructive action',True);shot('adjustment-choice')
     page.locator('#adjust-operation').select_option('cancel');page.locator('#adjust-reason').fill('آزمایش لغو')
     expect(page.locator('#adjust-submit')).to_be_disabled();page.locator('#adjust-ack').check()
     page.locator('#adjust-submit').click();expect(row).to_contain_text('لغوشده')
@@ -209,6 +232,14 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     page.locator('#adjust-operation').select_option('refund');expect(page.locator('#adjust-refund')).to_be_visible()
     page.locator('#adjust-full').click();expect(page.locator('#adjust-amount')).to_have_value('1300000');expect(page.locator('#adjust-ack')).not_to_be_checked();page.locator('#adjust-amount').fill('۱۲۳۴۵۰٫۱');page.locator('#adjust-method').select_option('cash')
     page.locator('#adjust-reason').fill('آزمایش ثبت برگشت وجه');expect(page.locator('#adjust-submit')).to_be_disabled()
+    changes=[]
+    def adjustment_request(r):
+        if r.method=='POST' and urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get('route')==['adjustment/change']:changes.append(1)
+    page.on('request',adjustment_request)
+    page.locator('#adjust-amount').fill('0');page.locator('#adjust-ack').check();page.locator('#adjust-submit').click()
+    expect(page.locator('#adjust-feedback')).to_contain_text('مبلغ یا روش برگشت وجه معتبر نیست');expect(page.locator('#adjust-amount')).to_be_focused();expect(page.locator('#adjust-amount')).to_have_attribute('aria-invalid','true');expect(page.locator('#adjust-reason')).to_have_value('آزمایش ثبت برگشت وجه')
+    check(db+' invalid refund preserves form and focuses correction without sending mutation',not changes);shot('refund-invalid')
+    page.locator('#adjust-amount').fill('۱۲۳۴۵۰٫۱');expect(page.locator('#adjust-feedback')).to_be_empty();expect(page.locator('#adjust-ack')).not_to_be_checked()
     shot('refund')
     page.locator('#adjust-ack').check();page.locator('#adjust-submit').click()
     expect(page.locator('#adjustment')).to_be_hidden();expect(page.locator('#note')).to_contain_text('ثبت برگشت وجه انجام شد')
