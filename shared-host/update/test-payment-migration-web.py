@@ -20,7 +20,13 @@ with sync_playwright() as p:
   r=ctx.request.post(origin+src+"/update.php",multipart=fields,headers={"Origin":origin})
   assert r.status==status,(action,r.status,r.text()[:300])
  def act(action,file=None):
-  page.goto(origin+src+"/update.php");page.locator("[name='recovery_key']").fill(key);page.locator("[name='action']").select_option(action)
+  page.goto(origin+src+"/update.php");page.locator("[name='recovery_key']").fill(key)
+  selector=page.locator("[name='action']")
+  if action=="status" and file is None:
+   expect(selector).to_have_value("status")
+  else:
+   if not selector.is_visible():page.locator("#advanced-actions > summary").click()
+   expect(selector).to_be_visible();selector.select_option(action)
   if file:page.locator("[name='archive']").set_input_files(file)
   page.locator("form button").click();page.wait_for_load_state("domcontentloaded")
   if page.locator("#error").count():raise AssertionError("control: "+page.locator("#error").inner_text())
