@@ -39,9 +39,10 @@ final class CustomerPayment {
   return $this->core->resolveCreditedReview($actor,$epoch,$b['event'],$d['intent'],$p,$b['reason'],$b['key'],$stamp);
  }
  public function refresh(string $phone,string $res,string $key):array{
-  $this->booking($phone,$res,$key);
+  $r=$this->booking($phone,$res,$key);
   $s=$this->core->ownedPayment($phone,$res,$key,$this->provider);
-  if($s===null)throw new RuntimeException('payment unavailable');
+  // A verified, still-held booking with no persisted intent may enter the existing idempotent start path.
+  if($s===null){if($r['status']!=='held')throw new RuntimeException('payment unavailable');return ['reservation'=>$res,'state'=>'not_started','review'=>false,'redirect'=>null];}
   if(in_array($s['state'],['pending','unknown'],true)&&!$s['review'])$s=$this->coordinator->refresh($s['intent']);
   return $s+['redirect'=>null];
  }

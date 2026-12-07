@@ -83,7 +83,14 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     def api(context,path,b=None,csrf=None):
      r=context.request.get(base+"/api/"+path) if b is None else context.request.post(base+"/api/"+path,data=b,headers={"Origin":origin,"X-CSRF-Token":csrf or "","Content-Type":"application/json"})
      assert r.ok,(path,r.status,r.text()[:150]);return r.json()
+    # Transient outage is recoverable without a silently empty checkout.
+    page.route("**/api/customer/session",lambda r:r.fulfill(status=503,content_type="application/json",body='{"error":"temporary"}'))
     response=page.goto(base+"/events-public.html#qa-checkout-browser")
+    expect(page.locator("#customer-service-error")).to_be_visible(timeout=15000)
+    capture(page,"buyer-session-error")
+    page.unroute("**/api/customer/session");page.locator("#customer-service-retry").click()
+    expect(page.locator("#customer-login")).to_be_visible()
+    check("actual customer session outage exposes retry and recovers",True)
     check("installed asset entrypoint release stamp",response.headers.get("x-sokna-ui-release")=="baseline" and page.locator('meta[name="sokna-ui-release"]').get_attribute("content")=="baseline")
     stale=ctx.request.get(base+"/api/customer/session",headers={"X-Sokna-UI-Release":"stale"})
     check("installed customer dispatcher rejects stale client before composition",stale.status==409 and stale.headers.get("x-sokna-reload")=="required" and not (fixture/"otp.json").exists())
@@ -102,7 +109,21 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.locator("#customer-quote button[type=submit]").click();expect(page.locator("#customer-consent")).to_be_visible()
     capture(page,"buyer-checkout")
     booking_key=page.locator("#customer-key").input_value();assert len(booking_key)==32
-    page.locator("#customer-confirm").click();expect(page.locator("#customer-pay")).to_be_visible()
+    committed=[]
+    def lose_hold(r):
+     assert not committed
+     res=r.fetch(timeout=20000,max_redirects=0);assert res.ok;committed.append(res.json()["reservation_id"]);r.abort("failed")
+    page.route("**/api/customer/hold",lose_hold)
+    page.locator("#customer-confirm").click();expect(page.locator("#customer-check-hold")).to_be_visible()
+    expect(page.locator("#customer-check-hold")).to_be_enabled();expect(page.locator("#customer-key")).to_have_value(booking_key)
+    capture(page,"buyer-uncertain-hold")
+    page.unroute("**/api/customer/hold");page.locator("#customer-check-hold").click();expect(page.locator("#customer-pay")).to_be_visible()
+    check("actual customer hold committed but response lost; read-only lookup recovers same booking",len(committed)==1 and api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"])["reservation_id"]==committed[0])
+    page.route("**/api/customer/payment-start",lambda r:r.abort("failed"))
+    page.locator("#customer-pay").click();expect(page.locator("#customer-payment-note")).to_contain_text("نتیجه پرداخت قطعی نیست")
+    expect(page.locator("#customer-pay")).to_be_hidden();page.unroute("**/api/customer/payment-start")
+    page.locator("#customer-payment-refresh").click();expect(page.locator("#customer-payment-note")).to_contain_text("درخواست پرداخت ثبت نشده است")
+    expect(page.locator("#customer-pay")).to_be_visible();check("read-only no-intent result enables only same booking payment after pre-dispatch failure",not external)
     page.locator("#customer-pay").click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
     check("browser callback is only a hint; stored gateway authority verified",len(external)==1 and (fixture/"payment-verify.json").is_file() and "Authority" not in page.url and booking_key not in external[0])
     found=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"]);res=found["reservation_id"]
@@ -123,11 +144,31 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     if seat_mode:
      expect(page.locator("#ticket-details")).to_contain_text("سالن اصلی / A / 1")
      manager_page=mgr.new_page();manager_page.goto(base+"/registration.html");expect(manager_page.locator("#event")).to_be_visible(timeout=15000);manager_page.locator("#event").select_option(manager["event"]);expect(manager_page.locator("#seat-selection")).to_be_visible();capture(manager_page,"staff-map")
-     manager_page.locator(f'#seat-selection [data-place="{manager["places"][2]}"]').click();manager_page.locator("#first").fill("مهمان");manager_page.locator("#last").fill("آزمایش");manager_page.locator("#submit-hold").click();expect(manager_page.locator("#rows")).to_contain_text("مهمان آزمایش",timeout=15000);capture(manager_page,"staff-reservation")
+     staff_holds=[]
+     def lose_staff_hold(r):
+      assert not staff_holds
+      res=r.fetch(timeout=20000,max_redirects=0);assert res.ok;staff_holds.append(res.json()["reservation_id"]);r.abort("failed")
+     manager_page.route("**/api/hold",lose_staff_hold)
+     manager_page.locator(f'#seat-selection [data-place="{manager["places"][2]}"]').click();manager_page.locator("#first").fill("مهمان");manager_page.locator("#last").fill("آزمایش");manager_page.locator("#submit-hold").click()
+     expect(manager_page.locator("#pending-review-check")).to_be_enabled();expect(manager_page.locator("#submit-hold")).to_be_disabled()
+     capture(manager_page,"staff-uncertain-hold")
+     manager_page.unroute("**/api/hold");manager_page.locator("#pending-review-check").click()
+     expect(manager_page.locator("#pending-review")).to_be_hidden();expect(manager_page.locator("#rows")).to_contain_text("مهمان آزمایش",timeout=15000)
+     check("actual staff hold receipt lookup recovers one committed hold",len(staff_holds)==1 and manager_page.locator("#search-query").input_value()==staff_holds[0]);capture(manager_page,"staff-reservation")
      row=manager_page.locator('.reservation-row').filter(has_text='مهمان آزمایش');row.locator('.confirm-open').click()
      staff_quote=api(mgr,"registration/page",{"event":manager["event"],"after":None,"limit":20},csrf)
      staff_row=next(r for r in staff_quote['rows'] if r['first']=='مهمان' and r['last']=='آزمایش')
-     rial=int(staff_row['amount_irr']);manager_page.locator("#received").fill(str(rial//10)+(f'.{rial%10}' if rial%10 else ''));manager_page.locator("#method").select_option('cash');manager_page.locator("#ack").check();manager_page.locator("#submit-confirm").click()
+     rial=int(staff_row['amount_irr']);manager_page.locator("#received").fill(str(rial//10)+(f'.{rial%10}' if rial%10 else ''));manager_page.locator("#method").select_option('cash');manager_page.locator("#ack").check()
+     staff_confirms=[]
+     def lose_staff_confirm(r):
+      assert not staff_confirms
+      res=r.fetch(timeout=20000,max_redirects=0);assert res.ok;staff_confirms.append(res.json()["reservation_id"]);r.abort("failed")
+     manager_page.route("**/api/confirm",lose_staff_confirm);manager_page.locator("#submit-confirm").click()
+     expect(manager_page.locator("#pending-review-check")).to_be_enabled();expect(manager_page.locator("#submit-hold")).to_be_disabled()
+     capture(manager_page,"staff-uncertain-confirm")
+     manager_page.unroute("**/api/confirm");manager_page.locator("#pending-review-check").click()
+     expect(manager_page.locator("#pending-review")).to_be_hidden()
+     check("actual staff confirm receipt lookup recovers one committed ticket",staff_confirms==staff_holds)
      expect(row.locator('.ticket-open')).to_be_visible(timeout=15000);row.locator('.ticket-open').click();expect(manager_page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
      with manager_page.expect_download() as dl:manager_page.locator("#ticket-full").click()
      png=Path(dl.value.path()).read_bytes();check("staff downloads real PNG with seat label",png.startswith(b"\x89PNG\r\n\x1a\n") and manager_page.locator('#ticket-details').inner_text().find('سالن اصلی')>=0)

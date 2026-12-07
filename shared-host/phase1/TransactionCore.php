@@ -340,6 +340,24 @@ final class TransactionCore {
  }
  private function moment():string{return (string)$this->q('SELECT UTC_TIMESTAMP(6)')->fetchColumn();}
  private static function fields(array $b,array $required):void{if(array_diff($required,array_keys($b))||array_diff(array_keys($b),$required))throw new RuntimeException('invalid fields');}
+ /** Resolve a lost response using the original actor's committed idempotency receipt.
+  * Absence is not a verdict that a delayed request cannot still arrive. No writes or replay. */
+ public function staffOperationReceipt(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','operation','key','reservation']);$event=self::id($b['event']);$op=$b['operation'];
+  if(!in_array($op,['hold','confirm'],true)||!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||($op==='hold'&&$b['reservation']!==null))throw new RuntimeException('invalid fields');
+  $expected=$op==='confirm'?self::id($b['reservation']):null;
+  return $this->atomic(function()use($actor,$epoch,$event,$op,$b,$expected){
+   $this->lockScope($actor,$epoch,$event,$op==='hold'?'reservations.write':'reservations.confirm');
+   $receipt=$this->row("SELECT response_safe_json FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? AND status='completed'",[$op==='hold'?'hold':'manual-confirm',$actor,$b['key']]);
+   if(!$receipt)return ['recorded'=>false];
+   $v=json_decode($receipt['response_safe_json'],true,16,JSON_THROW_ON_ERROR);$res=self::id($v['reservation_id']??null);
+   if($expected!==null&&$res!==$expected)return ['recorded'=>false];
+   $r=$this->row('SELECT status,expires_at FROM reservations WHERE id=? AND event_id=?',[$res,$event]);
+   if(!$r||($v['status']??null)!==($op==='hold'?'held':'confirmed'))return ['recorded'=>false];
+   $status=$r['status']==='held'&&$r['expires_at']!==null&&$r['expires_at']<=$this->moment()?'expired':$r['status'];
+   return ['recorded'=>true,'reservation_id'=>$res,'status'=>$status];
+  });
+ }
  public function confirmManual(string $actor,string $epoch,array $b,TicketCrypto $crypto):array{
   self::fields($b,['event','reservation','amount_irr','method','reference','key']);
   $event=self::id($b['event']);$res=self::id($b['reservation']);$key=self::field($b['key'],128);$amount=$b['amount_irr'];$method=$b['method'];
