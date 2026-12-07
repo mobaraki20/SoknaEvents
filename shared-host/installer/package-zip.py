@@ -128,6 +128,9 @@ if standalone:
  # Guide source uses a generated flag, not a request switch.
  files['guide.php']=files['guide.php'].replace(b'@STANDALONE@',b'1')
 else:files['guide.php']=files['guide.php'].replace(b'@STANDALONE@',b'0')
+# Pin fallback error-screen styles without depending on Sodium or reading unsigned metadata.
+for placeholder,name in [(b'@SETUP_TOKENS_SHA@','setup-assets/tokens.css'),(b'@SETUP_STYLE_SHA@','setup-assets/setup.css')]:
+ assert files['setup.php'].count(placeholder)==1;files['setup.php']=files['setup.php'].replace(placeholder,sha(files[name]).encode())
 # Unique compile-time identity for the standalone entry and engine (no self-referential hash).
 if standalone:
  revision=sha(b'\0'.join([INSTALLER_VERSION.encode(),sha(inner).encode()]+[files[n] for n in ('setup.php','setup-engine.php','setup-assets/setup.js','setup-assets/setup.css','setup-assets/tokens.css')]))
