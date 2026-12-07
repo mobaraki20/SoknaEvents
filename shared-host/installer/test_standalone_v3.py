@@ -131,7 +131,28 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     prior=len(changes);page.route(event_list_url,lambda route:route.abort('failed'));page.once('dialog',lambda dialog:dialog.accept());card.get_by_role('button',name='بستن ثبت‌نام',exact=True).click()
     expect(page.locator('#event-write-receipt')).to_be_visible();expect(page.locator('#event-write-message')).to_contain_text('تغییر وضعیت رویداد ثبت شد');expect(page.locator('#event-write-retry')).to_be_focused();expect(card.get_by_role('button',name='ویرایش',exact=True)).to_be_disabled();assert len(changes)==prior+1;shot('event-write-read-outage')
     page.unroute(event_list_url);page.locator('#event-write-retry').click();expect(page.locator('#event-write-receipt')).to_be_hidden();expect(card).to_contain_text('ثبت‌نام بسته');after=next(x for x in api('manage/list',{})['events'] if x['id']==eid);assert after['version']==e['version']+1 and after['registration_status']=='closed' and len(changes)==prior+1;check(db+' committed event lifecycle receipt survives read outage and retry is read-only',True)
-    card.locator('details > summary').first.click();card.get_by_text('تنظیم جداگانه انتشار و ثبت‌نام',exact=True).click();page.once('dialog',lambda dialog:dialog.accept());card.get_by_role('button',name='باز کردن ثبت‌نام',exact=True).click();expect(card).to_contain_text('ثبت‌نام باز')
+    # Lose the mutation response itself, not just a subsequent list request.
+    def action_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['manage/action']
+    committed=[]
+    def lose_action(route):
+        assert not committed
+        response=route.fetch(timeout=20000,max_redirects=0);assert response.ok;committed.append(response.json());route.abort('failed')
+    page.route(action_url,lose_action);prior=len(changes)
+    card.locator('details > summary').first.click();card.get_by_text('تنظیم جداگانه انتشار و ثبت‌نام',exact=True).click();page.once('dialog',lambda dialog:dialog.accept());card.get_by_role('button',name='باز کردن ثبت‌نام',exact=True).click()
+    expect(page.locator('#event-pending')).to_be_visible();expect(page.locator('#event-pending-check')).to_be_focused();expect(page.locator('#new')).to_be_disabled();key=page.locator('#event-pending-key').input_value();assert len(key)==32 and len(committed)==1
+    shot('event-mutation-response-lost');page.unroute(action_url)
+    # A new tab has no original in-memory request state and can see the server marker.
+    recovered=ctx.new_page();recovered.goto(page.url);expect(recovered.locator('#event-pending-key')).to_have_value(key);expect(recovered.locator('#new')).to_be_disabled();recovered.close()
+    page.reload();expect(page.locator('#event-pending-key')).to_have_value(key);page.locator('#event-pending-check').click();expect(page.locator('#event-pending')).to_be_hidden();expect(card).to_contain_text('ثبت‌نام باز');assert len(changes)==prior+1
+    check(db+' actual lifecycle write committed but response lost; new tab and reload recover exact receipt without repeated write',len(committed)==1 and api('manage/receipt',{'key':key})['recorded'] is True);shot('event-exact-receipt-recovered')
+    # When no command reached the server, reading the list cannot establish non-commit.
+    delayed=[]
+    def miss_action(route):delayed.append(route.request.post_data_json);route.abort('failed')
+    page.route(action_url,miss_action);card.locator('details > summary').first.click();card.get_by_text('تنظیم جداگانه انتشار و ثبت‌نام',exact=True).click();page.once('dialog',lambda dialog:dialog.accept());card.get_by_role('button',name='بستن ثبت‌نام',exact=True).click();expect(page.locator('#event-pending')).to_be_visible();page.unroute(action_url)
+    page.locator('#event-pending-check').click();expect(page.locator('#note')).to_contain_text('هنوز رسید قطعی');expect(page.locator('#new')).to_be_disabled();expect(card).to_contain_text('ثبت‌نام باز');shot('event-unresolved-no-receipt')
+    page.once('dialog',lambda dialog:dialog.accept());page.locator('#event-pending-fence').click();expect(page.locator('#event-pending')).to_be_hidden();expect(page.locator('#new')).to_be_enabled();assert len(delayed)==1
+    late=page.evaluate('''async body=>{const s=await fetch('api/session').then(r=>r.json());return (await fetch('api/manage/action',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)})).status;}''',delayed[0]);assert late==409
+    check(db+' missing receipt remains unresolved until durable fence; delayed original rejected',api('manage/receipt',{'key':delayed[0]['receipt_key']})['fenced'] is True and next(x for x in api('manage/list',{})['events'] if x['id']==eid)['registration_status']=='open')
     e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id'];shortcuts={name:page.locator('#cards a.event-shortcut').filter(has_text=label).get_attribute('href') for name,label in [('registration','ثبت‌نام‌ها'),('reports','گزارش فروش'),('staff','پذیرش')]};check(db+' event card carries exact event selection into operational shortcuts',all(h and h.endswith('#event='+eid) for h in shortcuts.values()));cat=api('registration/catalog',{'event':eid});hold=api('hold',{'event':eid,'type':cat['types'][0]['id'],'first':'نمونه','last':'آزمایشی','phone':None,'source':'in_person','quantity':2,'key':uuid.uuid4().hex});res=hold['reservation_id'];api('confirm',{'event':eid,'reservation':res,'amount_irr':'13000000','method':'cash','reference':None,'key':uuid.uuid4().hex});ticket=api('ticket/retrieve',{'event':eid,'reservation':res});token=ticket['token']
     for name in ('registration','reports','users','brand','maintenance'):
         page.goto(urllib.parse.urljoin(url,shortcuts[name]) if name in shortcuts else asset(name+'.html'));expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))

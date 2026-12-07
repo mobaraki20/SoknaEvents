@@ -53,7 +53,7 @@ final class CustomerRuntime {
    fn($b)=>$core->quotePublic($b),fn($phone,$b)=>$core->holdPublic($phone,$b),
    fn($phone,$r,$key)=>$core->publicReservation($phone,$r,$key),
    fn($phone,$r,$key)=>$core->retrievePublicTicket($phone,$r,$key,$ring,$root.'/media'),
-   fn($phone,$key)=>$core->recoverPublicReservation($phone,$key),$payment===null?null:$payment->start(...),$payment===null?null:$payment->refresh(...),$sms===null?null:$sms->request(...),$sms===null?null:$sms->refresh(...));
+   fn($phone,$key)=>$core->recoverPublicReservation($phone,$key),$payment===null?null:$payment->start(...),$payment===null?null:$payment->refresh(...),$sms===null?null:$sms->request(...),$sms===null?null:$sms->refresh(...),$payment===null?null:$payment->state(...));
  }
  public static function serve(string $root,array $cfg,TransactionCore $core,TicketKeyring $ring):never{
   if(is_file(__DIR__.'/ProviderSettings.php')){

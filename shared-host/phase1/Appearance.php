@@ -87,12 +87,12 @@ trait Appearance {
    return ['version'=>(int)$ev['version'],'status'=>$ev['status'],'visibility'=>$content['visibility']??null,'images'=>$this->eventMediaRows($event,$ev['org_id'])];
   });
  }
- public function changeMedia(string $actor,string $epoch,string $event,int $version,string $op,?string $asset,?string $image,string $root):array{
-  if($version<1||$version>=2147483647||!in_array($op,['cover','gallery','remove'],true)||($op==='remove'?($asset===null||$image!==null):($asset!==null||$image===null)))throw new RuntimeException('invalid media operation');if($asset!==null)self::id($asset);
-  $current=$this->manageMedia($actor,$epoch,$event);
-  if($current['version']!==$version||!in_array($current['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
-  return $this->atomic(function()use($actor,$epoch,$event,$version,$op,$asset,$image,$root){
-   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
+ public function changeMedia(string $actor,string $epoch,string $event,int $version,string $op,?string $asset,?string $image,string $root,?string $receiptKey=null):array{
+  $receiptKey=$this->managementKey($receiptKey);if($version<1||$version>=2147483647||!in_array($op,['cover','gallery','remove'],true)||($op==='remove'?($asset===null||$image!==null):($asset!==null||$image===null)))throw new RuntimeException('invalid media operation');if($asset!==null)self::id($asset);
+  return $this->atomic(function()use($actor,$epoch,$event,$version,$op,$asset,$image,$root,$receiptKey){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');
+   $prior=$this->managementStart('manage-media',$actor,$receiptKey,$event,$version,[$event,$version,$op,$asset,$image===null?null:hash('sha256',$image)]);if($prior!==null)return $prior;
+   if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
    if($op==='remove'){
     if(!$this->assetDescriptor($ev['org_id'],$asset)||$this->q('DELETE FROM event_media WHERE event_id=? AND asset_id=?',[$event,$asset])->rowCount()!==1)throw new RuntimeException('image unavailable');
    }else{
@@ -106,7 +106,7 @@ trait Appearance {
     $this->q('INSERT INTO event_media(event_id,asset_id,role,sort_order) VALUES(?,?,?,?)',[$event,$a['id'],$op,$pos]);
    }
    $this->q('UPDATE events SET version=version+1 WHERE id=?',[$event]);$this->audit($ev,$actor,'event.media.'.$op,'event',$event,self::uuid(),$this->moment());
-   return ['id'=>$event,'version'=>$version+1];
+   return $this->managementFinish('manage-media',$actor,$receiptKey,['id'=>$event,'version'=>$version+1]);
   });
  }
  public function publishedMedia():array{

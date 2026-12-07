@@ -152,6 +152,11 @@ GATEWAY;
    // All actor/epoch values derive exclusively from server session.
    $r=match($path){
     '/api/manage/list'=>$this->emptyCall($b,fn()=>$c->manageEvents($a,$e)),
+    '/api/manage/pending'=>$this->emptyCall($b,fn()=>$c->managementPending($a,$e)),
+    '/api/manage/begin'=>$c->beginManagement($a,$e,$b),
+    '/api/manage/receipt'=>$c->managementReceipt($a,$e,$b),
+    '/api/manage/ack'=>$c->acknowledgeManagement($a,$e,$b),
+    '/api/manage/fence'=>$c->fenceManagement($a,$e,$b),
     '/api/venues/list'=>$this->emptyCall($b,fn()=>$c->venues($a,$e)),
     '/api/venues/detail'=>$c->venueDetail($a,$e,$b),
     '/api/venues/save'=>$c->venueSave($a,$e,$b),
@@ -188,8 +193,8 @@ GATEWAY;
     '/api/adjustment/detail'=>$this->checked($b,['event','reservation'],fn()=>$c->reservationAdjustment($a,$e,$b['event'],$b['reservation'])),
     '/api/adjustment/change'=>$this->adjust($a,$e,$b),
     '/api/media/list'=>$this->checked($b,['event'],fn()=>$c->manageMedia($a,$e,$b['event'])),
-    '/api/media/upload'=>$this->checked($b,['event','version','role','image'],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],$b['role'],null,$b['image'],$this->mediaDir)),
-    '/api/media/remove'=>$this->checked($b,['event','version','asset'],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],'remove',$b['asset'],null,$this->mediaDir)),
+    '/api/media/upload'=>$this->checked($b,['event','version','role','image',...(array_key_exists('receipt_key',$b)?['receipt_key']:[])],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],$b['role'],null,$b['image'],$this->mediaDir,$b['receipt_key']??null)),
+    '/api/media/remove'=>$this->checked($b,['event','version','asset',...(array_key_exists('receipt_key',$b)?['receipt_key']:[])],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],'remove',$b['asset'],null,$this->mediaDir,$b['receipt_key']??null)),
     '/api/brand/read'=>$this->emptyCall($b,fn()=>$c->readBrand($a,$e)),
     '/api/brand/save'=>$c->saveBrand($a,$e,$b,$this->mediaDir),
     '/api/iam/list','/api/iam/lifecycle/list'=>$this->emptyCall($b,fn()=>$c->staffDirectory($a,$e)),
@@ -198,7 +203,7 @@ GATEWAY;
    if($r===null)$this->json(404,['error'=>'not_found']);$this->json(200,$r);
   }catch(PDOException $x){$this->json(503,['error'=>'unavailable']);}
   catch(\TypeError|\ValueError){$this->json(400,['error'=>'operation_rejected']);}
-  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','place unavailable','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable'],true)=>409,default=>400};$safe=str_starts_with($path,'/api/iam/')?match($m){'username already exists'=>'username_taken','invalid staff fields'=>'staff_fields','invalid password'=>'staff_password','invalid events','duplicate event'=>'staff_events','invalid reauthentication'=>'manager_confirmation','invalid change'=>'staff_change','stale account'=>'stale_account',default=>'operation_rejected'}:($path==='/api/qr/admit'&&$m==='stale admission preview'?'stale_admission':'operation_rejected');$this->json($code,['error'=>$safe]);}
+  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','place unavailable','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable','pending management'],true)=>409,default=>400};$safe=str_starts_with($path,'/api/iam/')?match($m){'username already exists'=>'username_taken','invalid staff fields'=>'staff_fields','invalid password'=>'staff_password','invalid events','duplicate event'=>'staff_events','invalid reauthentication'=>'manager_confirmation','invalid change'=>'staff_change','stale account'=>'stale_account',default=>'operation_rejected'}:($path==='/api/qr/admit'&&$m==='stale admission preview'?'stale_admission':'operation_rejected');$this->json($code,['error'=>$safe]);}
   catch(Throwable){$this->json(503,['error'=>'unavailable']);}
  }
  private function checked(array $b,array $keys,callable $fn):array{self::fields($b,$keys);return $fn();}
@@ -211,16 +216,16 @@ GATEWAY;
  }
  private function manage(string $a,string $e,array $b):array{
   $op=$b['action']??null;$id=$b['id']??null;$v=$b['version']??null;if(!is_string($id)||!is_int($v)||$v<1)throw new RuntimeException('invalid fields');
-  $base=['id','version','action'];$c=$this->core;
+  $base=['id','version','action'];$c=$this->core;$key=$b['receipt_key']??null;if(array_key_exists('receipt_key',$b)){if(!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key)||in_array($op,['cancel','tariff_list'],true))throw new RuntimeException('invalid fields');$base[]='receipt_key';}
   return match($op){
    'metadata'=>$this->checked($b,[...$base,'title','venue','starts_at','ends_at','capacity','slug','summary'],fn()=>$c->saveEvent($a,$e,array_diff_key($b,['action'=>1]))),
    'tariff_list'=>$this->checked($b,$base,fn()=>$c->tariffList($a,$e,$id)),
-   'tariff_save'=>$this->checked($b,[...$base,'type_id','name','price_irr','enabled',...(array_key_exists('quota',$b)?['quota']:[])],fn()=>$c->saveTariff($a,$e,$id,$v,$b['type_id'],$b['name'],$b['price_irr'],$b['enabled'],$b['quota']??null,array_key_exists('quota',$b))),
-   'offers'=>$this->checked($b,[...$base,'group_min','group_percent','gift_paid','gift_free'],fn()=>$c->setOffers($a,$e,$id,$v,$b['group_min'],$b['group_percent'],$b['gift_paid'],$b['gift_free'])),
-   'code_create'=>$this->checked($b,[...$base,'code','kind','value','max_uses','expires_at'],fn()=>$c->setDiscountCode($a,$e,$id,$v,$b['code'],$b['kind'],self::money($b['value']),$b['max_uses'],$b['expires_at'],false)),
-   'code_disable'=>$this->checked($b,[...$base,'code'],fn()=>$c->setDiscountCode($a,$e,$id,$v,$b['code'],null,null,null,null,true)),
+   'tariff_save'=>$this->checked($b,[...$base,'type_id','name','price_irr','enabled',...(array_key_exists('quota',$b)?['quota']:[])],fn()=>$c->saveTariff($a,$e,$id,$v,$b['type_id'],$b['name'],$b['price_irr'],$b['enabled'],$b['quota']??null,array_key_exists('quota',$b),$key)),
+   'offers'=>$this->checked($b,[...$base,'group_min','group_percent','gift_paid','gift_free'],fn()=>$c->setOffers($a,$e,$id,$v,$b['group_min'],$b['group_percent'],$b['gift_paid'],$b['gift_free'],$key)),
+   'code_create'=>$this->checked($b,[...$base,'code','kind','value','max_uses','expires_at'],fn()=>$c->setDiscountCode($a,$e,$id,$v,$b['code'],$b['kind'],self::money($b['value']),$b['max_uses'],$b['expires_at'],false,$key)),
+   'code_disable'=>$this->checked($b,[...$base,'code'],fn()=>$c->setDiscountCode($a,$e,$id,$v,$b['code'],null,null,null,null,true,$key)),
    'cancel'=>$this->checked($b,[...$base,'reason','key'],fn()=>$c->cancelEvent($a,$e,$id,$v,$b['reason'],$b['key'])),
-   default=>$this->checked($b,$base,fn()=>$c->eventAction($a,$e,$id,$v,$op))};
+   default=>$this->checked($b,$base,fn()=>$c->eventAction($a,$e,$id,$v,$op,$key))};
  }
  private function adjust(string $a,string $e,array $b):array{
   $keys=['event','reservation','version','operation','reason','key'];$extra=match($b['operation']??null){'correct'=>['first','last'],'refund'=>['amount_irr','method'],'cancel'=>[],default=>throw new RuntimeException('invalid fields')};

@@ -38,6 +38,11 @@ final class CustomerPayment {
   $stamp=$d['review_stamp'];unset($d['review_stamp']);$p=$this->gateway->verify($d);
   return $this->core->resolveCreditedReview($actor,$epoch,$b['event'],$d['intent'],$p,$b['reason'],$b['key'],$stamp);
  }
+ /** Local ledger only: no dispatch, verification or delivery side effect. */
+ public function state(string $phone,string $res,string $key):array{
+  $r=$this->booking($phone,$res,$key);$s=$this->core->ownedPayment($phone,$res,$key,$this->provider);
+  return ($s??['reservation'=>$res,'state'=>'not_started','review'=>false])+['redirect'=>null];
+ }
  public function refresh(string $phone,string $res,string $key):array{
   $r=$this->booking($phone,$res,$key);
   $s=$this->core->ownedPayment($phone,$res,$key,$this->provider);

@@ -290,8 +290,8 @@ final class TransactionCore {
  }
 
  /** Version-checked event offer update; no edits to historical reservation prices. */
- public function setOffers(string $actor,string $epoch,string $event,int $version,int $min,int $percent,int $paid,int $free):array{
-  self::id($actor);self::id($event);
+ public function setOffers(string $actor,string $epoch,string $event,int $version,int $min,int $percent,int $paid,int $free,?string $receiptKey=null):array{
+  $receiptKey=$this->managementKey($receiptKey);self::id($actor);self::id($event);
   if($version<1||!AutomaticOffers::valid($min,$percent,$paid,$free))throw new RuntimeException('invalid offer');
   if($this->db->inTransaction())throw new RuntimeException('nested transaction');
   $this->db->beginTransaction();
@@ -300,11 +300,12 @@ final class TransactionCore {
    if(!$u||(int)$u['enabled']!==1||(string)$u['auth_epoch']!==$epoch)throw new RuntimeException('unauthorized');
    $ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$event]);
    if(!$ev||$ev['org_id']!==$u['org_id']||!$this->row("SELECT 1 FROM event_access ea JOIN user_roles ur ON ur.user_id=ea.user_id JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ea.user_id=? AND ea.event_id=? AND rp.permission='events.manage' LIMIT 1",[$actor,$event]))throw new RuntimeException('forbidden');
+   $prior=$this->managementStart('manage-offers',$actor,$receiptKey,$event,$version,[$event,$version,$min,$percent,$paid,$free]);if($prior!==null){$this->db->commit();return $prior;}
    if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
    $new=$version+1;$this->q('UPDATE events SET group_min=?,group_percent=?,gift_paid=?,gift_free=?,version=? WHERE id=?',[$min,$percent,$paid,$free,$new,$event]);
    $after=json_encode(['group_min'=>$min,'group_percent'=>$percent,'gift_paid'=>$paid,'gift_free'=>$free,'version'=>$new],JSON_THROW_ON_ERROR);
    $this->q("INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at,safe_after_json) VALUES(?,?,?,'event.offers','event',?,?,UTC_TIMESTAMP(6),?)",[self::uuid(),$ev['org_id'],$actor,$event,self::uuid(),$after]);
-   $this->db->commit();return ['id'=>$event,'version'=>$new];
+   $response=$this->managementFinish('manage-offers',$actor,$receiptKey,['id'=>$event,'version'=>$new]);$this->db->commit();return $response;
   }catch(Throwable $e){if($this->db->inTransaction())$this->db->rollBack();throw $e;}
  }
 
@@ -334,6 +335,95 @@ final class TransactionCore {
  }
  private function finish(string $scope,string $actor,string $key,array $response):array{
   $this->q("UPDATE idempotency_records SET status='completed',response_safe_json=? WHERE scope=? AND actor_key=? AND idem_key=?",[json_encode($response,JSON_THROW_ON_ERROR),$scope,$actor,$key]);return $response;
+ }
+ /** Optional management receipts use the existing transactional idempotency ledger.
+  * A missing receipt is UNKNOWN, never evidence that a write did not happen. */
+ private function managementKey(?string $key):?string{if($key!==null&&!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');return $key;}
+ private function managementGuard(string $scope,string $actor,?string $key,string $id,int $version,bool $requireRegistration=false):void{
+  $m=$this->pendingManagement($actor);if($m!==null&&($key===null||$m!==['key'=>$key,'scope'=>$scope,'id'=>$id,'version'=>$version]))throw new RuntimeException('pending management');
+  if($requireRegistration&&$key!==null&&$m===null&&!$this->row('SELECT 1 FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=?',[$scope,$actor,$key]))throw new RuntimeException('pending management');
+ }
+ private function managementStart(string $scope,string $actor,?string $key,string $id,int $version,array $args):?array{$this->managementGuard($scope,$actor,$key,$id,$version,true);return $key===null?null:$this->idem($scope,$actor,$key,$args,$this->moment());}
+ private function managementFinish(string $scope,string $actor,?string $key,array $response):array{return $key===null?$response:$this->finish($scope,$actor,$key,$response);}
+ private const MANAGEMENT_SCOPES=['manage-save','manage-action','manage-tariff','manage-offers','manage-code','manage-media','venue-save','event-seating','event-seating-detach','venue-copy-pricing','event-cancellation'];
+ private function managementMarker(array $b):array{
+  self::fields($b,['key','scope','id','version']);$key=$this->managementKey($b['key']);$scope=$b['scope'];$id=self::id($b['id']);$v=$b['version'];
+  if($key===null||!in_array($scope,self::MANAGEMENT_SCOPES,true)||!is_int($v)||$v<0||$v>=2147483647||($v===0&&!in_array($scope,['manage-save','venue-save'],true)))throw new RuntimeException('invalid fields');
+  return ['key'=>$key,'scope'=>$scope,'id'=>$id,'version'=>$v];
+ }
+ private function managementTarget(string $actor,string $epoch,array $u,array $m):void{
+  $scope=$m['scope'];$id=$m['id'];$v=$m['version'];
+  if($scope==='venue-save'){$this->requireVenueSchema();$row=$this->row('SELECT org_id FROM venue_layouts WHERE venue_id=? ORDER BY revision DESC LIMIT 1',[$id]);if(($row&&$row['org_id']!==$u['org_id'])||(!$row&&$v!==0))throw new RuntimeException('forbidden');}
+  else{if($scope!=='manage-save'||$v!==0||$this->row('SELECT id FROM events WHERE id=?',[$id]))$this->lockScope($actor,$epoch,$id,'events.manage');if($scope==='event-cancellation'){$this->requirePermission($actor,$id,'reservations.write');$this->requirePermission($actor,$id,'reservations.cancel');}}
+ }
+ /** One durable unresolved command per manager, using the existing ledger and
+  * actor lock. No browser storage, customer data or request body is required. */
+ private function pendingManagement(string $actor):?array{
+  $rows=$this->q("SELECT idem_key,response_safe_json FROM idempotency_records WHERE scope='management-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$actor])->fetchAll(PDO::FETCH_ASSOC);
+  if(count($rows)>1)throw new RuntimeException('invalid pending management');if(!$rows)return null;
+  $m=$this->managementMarker(json_decode($rows[0]['response_safe_json'],true,16,JSON_THROW_ON_ERROR));if($m['key']!==$rows[0]['idem_key'])throw new RuntimeException('invalid pending management');return $m;
+ }
+ public function managementPending(string $actor,string $epoch):array{
+  return $this->atomic(function()use($actor,$epoch){$u=$this->globalActor($actor,$epoch,'events.manage');$m=$this->pendingManagement($actor);if($m!==null){try{$this->managementTarget($actor,$epoch,$u,$m);}catch(RuntimeException $e){if($e->getMessage()==='forbidden')return ['pending'=>null,'restricted'=>true];throw $e;}}return ['pending'=>$m,'restricted'=>false];});
+ }
+ public function beginManagement(string $actor,string $epoch,array $b):array{
+  $m=$this->managementMarker($b);
+  return $this->atomic(function()use($actor,$epoch,$m){
+   $u=$this->globalActor($actor,$epoch,'events.manage');$this->managementTarget($actor,$epoch,$u,$m);$prior=$this->pendingManagement($actor);
+   if($prior!==null){if($prior!==$m)throw new RuntimeException('pending management');return ['pending'=>$m,'restricted'=>false];}
+   if($this->row('SELECT 1 FROM idempotency_records WHERE actor_key=? AND idem_key=? AND scope=?',[$actor,$m['key'],$m['scope']]))throw new RuntimeException('idempotency mismatch');
+   $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('management-pending',?,?,?,'in_progress',?,?)",[$actor,$m['key'],hash('sha256',json_encode($m,JSON_THROW_ON_ERROR)),$this->moment(),json_encode($m,JSON_THROW_ON_ERROR)]);
+   return ['pending'=>$m,'restricted'=>false];
+  });
+ }
+ private function managementOutcome(string $actor,string $epoch,array $u,array $row):array{
+  $scope=$row['scope'];$r=json_decode($row['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+  if($row['status']==='review'){
+   if(!is_array($r)||($r['recorded']??null)!==false||($r['fenced']??null)!==true||($r['scope']??null)!==$scope)return ['recorded'=>false];
+   $m=$this->managementMarker(['key'=>$row['idem_key'],'scope'=>$scope,'id'=>$r['id']??null,'version'=>$r['version']??null]);$this->managementTarget($actor,$epoch,$u,$m);return ['recorded'=>false,'fenced'=>true,'id'=>$m['id'],'scope'=>$scope,'version'=>$m['version']];
+  }
+  if($row['status']!=='completed')return ['recorded'=>false];
+  $id=self::id($r['id']??null);$kind=$scope==='venue-save'?'venue':'event';$v=$r[$kind==='venue'?'revision':'version']??null;
+  if(!is_int($v)||$v<1)throw new RuntimeException('invalid receipt');
+  if($kind==='venue'){$this->requireVenueSchema();$this->venueRow($id,$v,$u['org_id']);}
+  else{$this->lockScope($actor,$epoch,$id,'events.manage');if($scope==='event-cancellation'){$this->requirePermission($actor,$id,'reservations.write');$this->requirePermission($actor,$id,'reservations.cancel');}}
+  return ['recorded'=>true,'id'=>$id,'kind'=>$kind,'version'=>$v,'scope'=>$scope];
+ }
+ public function managementReceipt(string $actor,string $epoch,array $b):array{
+  self::fields($b,['key']);$key=$this->managementKey($b['key']);if($key===null)throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$key){
+   $u=$this->globalActor($actor,$epoch,'events.manage');
+   $rows=$this->q("SELECT scope,status,idem_key,response_safe_json FROM idempotency_records WHERE actor_key=? AND idem_key=? AND status IN('completed','review') AND scope IN('manage-save','manage-action','manage-tariff','manage-offers','manage-code','manage-media','venue-save','event-seating','event-seating-detach','venue-copy-pricing','event-cancellation') LIMIT 2",[$actor,$key])->fetchAll(PDO::FETCH_ASSOC);
+   return count($rows)===1?$this->managementOutcome($actor,$epoch,$u,$rows[0]):['recorded'=>false];
+  });
+ }
+ private function matchesManagement(array $r,array $m):bool{return ($r['id']??null)===$m['id']&&($r['scope']??null)===$m['scope']&&(($r['recorded']??null)===true?($r['version']??null)===$m['version']+1:($r['fenced']??null)===true&&($r['version']??null)===$m['version']);}
+ /** Explicitly fence an unresolved, not-yet-committed management command. The same
+  * actor and ledger PK serialize this with a delayed original request. A completed
+  * receipt always wins; a fence is never labelled as a committed business write. */
+ public function fenceManagement(string $actor,string $epoch,array $b):array{
+  $m=$this->managementMarker($b);
+  return $this->atomic(function()use($actor,$epoch,$m){
+   $u=$this->globalActor($actor,$epoch,'events.manage');$this->managementTarget($actor,$epoch,$u,$m);
+   if($this->pendingManagement($actor)!==$m)throw new RuntimeException('pending management');
+   $scope=$m['scope'];$key=$m['key'];$prior=$this->row('SELECT scope,status,idem_key,response_safe_json FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? FOR UPDATE',[$scope,$actor,$key]);
+   $fence=['recorded'=>false,'fenced'=>true,'id'=>$m['id'],'scope'=>$scope,'version'=>$m['version']];
+   if($prior){$r=$this->managementOutcome($actor,$epoch,$u,$prior);return $this->matchesManagement($r,$m)?$r:['recorded'=>false];}
+   $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES(?,?,?,?,'review',?,?)",[$scope,$actor,$key,hash('sha256','management-fence:'.$scope.':'.$key),$this->moment(),json_encode($fence,JSON_THROW_ON_ERROR)]);
+   return $fence;
+  });
+ }
+ /** Only an exact committed receipt or an exact durable fence may release the
+  * server marker. Re-reading a list can never acknowledge an operation. */
+ public function acknowledgeManagement(string $actor,string $epoch,array $b):array{
+  $m=$this->managementMarker($b);
+  return $this->atomic(function()use($actor,$epoch,$m){
+   $u=$this->globalActor($actor,$epoch,'events.manage');$this->managementTarget($actor,$epoch,$u,$m);$pending=$this->pendingManagement($actor);if($pending!==null&&$pending!==$m)throw new RuntimeException('pending management');
+   $row=$this->row("SELECT scope,status,idem_key,response_safe_json FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? AND status IN('completed','review') FOR UPDATE",[$m['scope'],$actor,$m['key']]);
+   if(!$row||!$this->matchesManagement($r=$this->managementOutcome($actor,$epoch,$u,$row),$m))throw new RuntimeException('pending management');
+   if($pending!==null)$this->q("DELETE FROM idempotency_records WHERE scope='management-pending' AND actor_key=? AND idem_key=? AND status='in_progress'",[$actor,$m['key']]);
+   return $r;
+  });
  }
  private function audit(array $ev,string $actor,string $action,string $entity,string $id,string $key,string $moment,?array $after=null):void{
   $this->q('INSERT INTO audit_events(id,org_id,actor_id,action,entity_type,entity_id,request_id,created_at,safe_after_json) VALUES(?,?,?,?,?,?,?,?,?)',[self::uuid(),$ev['org_id'],$actor,$action,$entity,$id,$key,$moment,$after===null?null:json_encode($after,JSON_THROW_ON_ERROR)]);
@@ -784,10 +874,11 @@ final class TransactionCore {
  }
 
  /** Expiration is a strict local Asia/Tehran YYYY-MM-DDTHH:MM value, as in the original UI. */
- public function setDiscountCode(string $actor,string $epoch,string $event,int $version,string $code,?string $kind,?int $value,?int $limit,?string $expires,bool $disable):array{
-  if(!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code))throw new RuntimeException('invalid code');
-  return $this->atomic(function()use($actor,$epoch,$event,$version,$code,$kind,$value,$limit,$expires,$disable){
+ public function setDiscountCode(string $actor,string $epoch,string $event,int $version,string $code,?string $kind,?int $value,?int $limit,?string $expires,bool $disable,?string $receiptKey=null):array{
+  $receiptKey=$this->managementKey($receiptKey);if(!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code))throw new RuntimeException('invalid code');
+  return $this->atomic(function()use($actor,$epoch,$event,$version,$code,$kind,$value,$limit,$expires,$disable,$receiptKey){
    $ev=$this->lockScope($actor,$epoch,$event,'events.manage');
+   $prior=$this->managementStart('manage-code',$actor,$receiptKey,$event,$version,[$event,$version,$code,$kind,$value,$limit,$expires,$disable]);if($prior!==null)return $prior;
    if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
    $moment=$this->moment();
    if($disable){
@@ -805,7 +896,7 @@ final class TransactionCore {
    }
    $new=$version+1;$this->q('UPDATE events SET version=? WHERE id=?',[$new,$event]);
    $this->audit($ev,$actor,'event.discount_code','event',$event,self::uuid(),$moment,['code_id'=>$cid,'disabled'=>$disable,'version'=>$new]);
-   return ['id'=>$event,'version'=>$new];
+   return $this->managementFinish('manage-code',$actor,$receiptKey,['id'=>$event,'version'=>$new]);
   });
  }
 
@@ -886,7 +977,7 @@ final class TransactionCore {
   return $this->atomic(function()use($actor,$epoch,$event,$version,$reason,$key){
    $ev=$this->lockScope($actor,$epoch,$event,'events.manage');
    $this->requirePermission($actor,$event,'reservations.write');$this->requirePermission($actor,$event,'reservations.cancel');
-   $moment=$this->moment();$old=$this->idem('event-cancellation',$actor,$key,[$event,$version,$reason],$moment);if($old!==null)return $old;
+   $this->managementGuard('event-cancellation',$actor,$key,$event,$version);$moment=$this->moment();$old=$this->idem('event-cancellation',$actor,$key,[$event,$version,$reason],$moment);if($old!==null)return $old;
    if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true)||$ev['ends_at']<=$moment)throw new RuntimeException('event cannot be cancelled');
    if($this->row('SELECT 1 FROM reservations WHERE event_id=? AND admitted_count<>0 LIMIT 1',[$event])||$this->row('SELECT 1 FROM admissions WHERE event_id=? LIMIT 1',[$event]))throw new RuntimeException('participation requires review');
    $expired=$this->q("UPDATE reservations SET status='expired',expires_at=NULL,version=version+1 WHERE event_id=? AND status='held' AND expires_at<=?",[$event,$moment])->rowCount();

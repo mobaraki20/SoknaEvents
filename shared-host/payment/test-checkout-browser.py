@@ -149,6 +149,16 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     expect(page.locator("#customer-pay")).to_be_hidden();page.unroute("**/api/customer/payment-start")
     page.locator("#customer-payment-refresh").click();expect(page.locator("#customer-payment-note")).to_contain_text("درخواست پرداخت ثبت نشده است")
     expect(page.locator("#customer-pay")).to_be_visible();check("read-only no-intent result enables only same booking payment after pre-dispatch failure",not external)
+    # Real gateway preparation commits once, then its HTTP response is lost.
+    started=[]
+    def lose_payment(r):
+     assert not started
+     reply=r.fetch(timeout=20000,max_redirects=0);assert reply.ok;started.append(reply.json());assert started[0]['state']=='pending';r.abort("failed")
+    page.route("**/api/customer/payment-start",lose_payment);page.locator("#customer-pay").click();expect(page.locator("#customer-payment-note")).to_contain_text("نتیجه پرداخت قطعی نیست");page.unroute("**/api/customer/payment-start")
+    assert len(started)==1 and (fixture/"payment-start.json").is_file() and not (fixture/"payment-verify.json").exists() and not external
+    page.reload();expect(page.locator("#customer-private")).to_be_visible();page.locator("#customer-lookup-key").fill(booking_key);page.locator("#customer-lookup button[type=submit]").click();expect(page.locator("#customer-pay")).to_have_text("ادامه پرداخت همین رزرو")
+    local=api(ctx,"customer/payment-status",{"reservation":committed[0],"key":booking_key},cs["csrf"]);assert local["intent"]==started[0]["intent"] and local["state"]=="pending" and local["redirect"] is None and not (fixture/"payment-verify.json").exists()
+    check("actual dispatch response lost; reload with private proof reads same intent without gateway verification or redispatch",True);capture(page,"buyer-payment-recovered")
     page.locator("#customer-pay").click();expect(page.locator("#customer-ticket")).to_be_visible(timeout=30000)
     check("browser callback is only a hint; stored gateway authority verified",len(external)==1 and (fixture/"payment-verify.json").is_file() and "Authority" not in page.url and booking_key not in external[0])
     found=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"]);res=found["reservation_id"]
