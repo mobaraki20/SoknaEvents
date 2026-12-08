@@ -565,9 +565,11 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         route=urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query).get('route',[''])[0]
         if req.method=='POST' and route.startswith('iam/'):post_receipt_requests.append(route)
     page.on('request',track_iam_request);page.route(iam_list_url,lambda route:route.abort('failed'))
-    page.locator('#reconcile').click();expect(page.locator('#editor')).to_be_hidden();expect(page.locator('#note')).to_contain_text('ثبت قطعی تغییر حساب');expect(page.locator('#refresh')).to_have_text('فقط بازخوانی فهرست کاربران');expect(page.locator('#refresh')).to_be_visible();expect(page.locator('#work')).to_be_hidden();expect(page.locator('#refresh')).to_be_focused();receipt=api('iam/lifecycle/receipt',{'key':key});assert len(iam_writes)==1 and receipt['id']==iam_writes[0]['id'] and receipt['epoch']=='1' and receipt['operation']=='create' and receipt['recorded'] is True
+    page.locator('#reconcile').click();expect(page.locator('#editor')).to_be_hidden();expect(page.locator('#note')).to_contain_text('ثبت قطعی تغییر حساب');expect(page.locator('#refresh')).to_have_text('فقط بازخوانی فهرست کاربران');expect(page.locator('#refresh')).to_be_visible();expect(page.locator('#work')).to_be_hidden();expect(page.locator('#refresh')).to_be_focused()
     if evidence is not None:page.screenshot(path=str(evidence/(db+'-iam-committed-read-outage.png')),full_page=True,animations='disabled')
     page.unroute(iam_list_url);page.locator('#refresh').click();expect(page.locator('#work')).to_be_visible();expect(page.locator('#note')).to_contain_text('ثبت قطعی تغییر حساب');expect(page.locator('#refresh')).to_be_hidden();assert post_receipt_requests==['iam/lifecycle/receipt','iam/lifecycle/list','iam/lifecycle/list'],post_receipt_requests;page.remove_listener('request',track_iam_request)
+    # Independent API witness after the UI-only request trace has closed.
+    receipt=api('iam/lifecycle/receipt',{'key':key});assert len(iam_writes)==1 and receipt['id']==iam_writes[0]['id'] and receipt['epoch']=='1' and receipt['operation']=='create' and receipt['recorded'] is True
     check(db+' recovered IAM receipt survives directory outage; exact read-only retry without second mutation',True)
     check(db+' actual lost IAM creation response resolves exact receipt without replay or credentials',True)
     entry=page.locator('#rows article').filter(has_text=staff);expect(entry).to_have_count(1)
