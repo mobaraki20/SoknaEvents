@@ -142,6 +142,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      expect(page.locator("#customer-seat-selection .seat-row-label").first).to_be_visible()
      capture(page,"buyer-map")
     page.locator("#customer-quote button[type=submit]").click();expect(page.locator("#customer-consent")).to_be_visible()
+    expect(page.locator('#customer-price .customer-price-total strong')).not_to_be_empty();expect(page.locator('#customer-price .customer-price-breakdown dt')).to_have_text(['قیمت پایه','تخفیف','تعداد نفرات']);expect(page.locator('#customer-price .customer-price-total')).to_contain_text('مبلغ نهایی');expect(page.locator('#customer-key')).to_have_attribute('readonly','');expect(page.locator('#customer-copy-key')).to_have_attribute('aria-label','کپی کد پیگیری');check('EUX23 exact amount hierarchy, discount and private tracking code controls',True)
     capture(page,"buyer-checkout")
     booking_key=page.locator("#customer-key").input_value();assert len(booking_key)==32
     committed=[]
@@ -301,7 +302,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      api(mgr,"adjustment/change",{"event":manager["event"],"reservation":res,"version":prior["version"],"operation":"cancel","reason":"Synthetic finance review","key":uuid.uuid4().hex},csrf)
      fin=mgr.new_page();fin.goto(base+"/reports.html");expect(fin.locator("#report")).to_be_visible(timeout=15000);fin.locator("#event").select_option(manager["event"])
      expect(fin.locator("#payment-work-note")).to_contain_text("نمایش تراکنش‌ها")
-     fin.locator("#payment-load").click();row=fin.locator("#payment-rows .report-metric").filter(has_text=res);expect(row).to_have_count(1)
+     fin.route("**/api/payment/worklist",lambda route:route.abort("failed"));fin.locator("#payment-load").click();expect(fin.locator("#payment-read-retry")).to_be_visible();expect(fin.locator("#payment-rows .report-metric")).to_have_count(0);fin.unroute("**/api/payment/worklist");fin.locator("#payment-read-retry").click();expect(fin.locator("#payment-read-retry")).to_be_hidden();row=fin.locator("#payment-rows .report-metric").filter(has_text=res);expect(row).to_have_count(1);check("payment worklist retry restores exact filter without mutation",True)
      row.get_by_role("button",name="ثبت برگشت انجام‌شده",exact=True).click();f=fin.locator("#external-refund-form")
      expect(f).to_be_visible();expect(fin.locator("#external-refund-title")).to_be_focused();expect(f.locator('[name=method]')).to_have_value("");expect(fin.locator("#external-refund-submit")).to_be_disabled()
      check("external refund requires explicit real method and acknowledgement",True)

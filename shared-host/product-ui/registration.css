@@ -46,3 +46,6 @@
 
 /* A direct lookup and recovery both focus the result, below the sticky shell. */
 .registration #search-result{scroll-margin-block-start:96px}.registration #search-result:focus-visible{outline:2px solid var(--sc-focus);outline-offset:3px;border-radius:4px}
+
+/* Separate read-only recovery, estimated price and the primary ticket delivery path. */
+#registration-read-issue{border-inline-start:4px solid var(--sc-border-strong)}#registration-read-retry{justify-self:start;min-height:44px}.sale-quote{font-weight:600;line-height:1.75;overflow-wrap:anywhere}.sale-quote:empty{display:none}.ticket-main-actions>.btn{flex:1 1 130px;min-height:44px}.ticket-alternative-actions{border-block-start:1px solid var(--sc-border);padding-block-start:8px}.ticket-alternative-actions>.btn{flex:1 1 110px;min-height:44px}.registration #search-result{min-height:1.5em}

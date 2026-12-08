@@ -41,7 +41,7 @@ function reportCsv(r){
  return '\uFEFF'+[['شاخص','مقدار','واحد'],...rows].map(row=>row.map((v,i)=>i===1&&row[2]==='ریال'?'"'+v+'"':csvText(v)).join(',')).join('\r\n')+'\r\n';
 }
 function downloadSummary(r){const blob=new Blob([reportCsv(r)],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='event-summary.csv';try{document.body.append(a);a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}}
-$('report-csv').onclick=()=>run(async()=>{if(!auth||$('report').hidden)return;const r=await loadReport();if(r)downloadSummary(r);});
+$('report-csv').onclick=()=>run(async()=>{if(!auth||$('report').hidden||window.SoknaPaymentWorklist?.mayLeave?.()===false)return;const r=await loadReport();if(r)downloadSummary(r);});
 // Print only the freshly authorized, visible summary. Keep its rendering out of
 // the application shell/grid; never clone hidden panels or interactive records.
 async function printSummary(r){
@@ -63,29 +63,30 @@ async function printSummary(r){
   window.print();
  }catch(e){clearPrintSnapshot();throw e;}
 }
-$('report-print').onclick=()=>run(async()=>{if(!auth||$('report').hidden)return;const r=await loadReport();if(r)await printSummary(r);});
-$('login').onsubmit=e=>{e.preventDefault();run(async()=>{note('');try{try{await request('login',{username:$('username').value,password:$('password').value});}catch(e){if(e.status===401||e.status===403){await session();if(!auth)note(e.message,true);return;}if(e.status===429)throw e;sessionFailure();throw e;}await session();}finally{$('password').value='';}});};$('logout').onclick=()=>run(async()=>{clearReceiptNotice();clear();auth=false;window.SoknaShell?.session({authenticated:false});$('event').replaceChildren();show('work',false);show('logout',false);show('login',false);try{await request('logout',{});await session();}catch(e){sessionFailure();note('خروج تأیید نشد. ابتدا ارتباط و وضعیت نشست را دوباره بررسی کنید.',true);}});$('refresh').onclick=$('session-retry').onclick=()=>run(session);$('event').onchange=()=>{clearReceiptNotice();SoknaEventContext.remember($('event').value);run(loadReport);};$('finance-read-retry').onclick=()=>run(reloadReceiptReport);$('finance-receipt-dismiss').onclick=()=>{if(busy||!auth||$('finance-receipt-dismiss').hidden)return;clearReceiptNotice();$('payment-load').focus();};run(session);
+$('report-print').onclick=()=>run(async()=>{if(!auth||$('report').hidden||window.SoknaPaymentWorklist?.mayLeave?.()===false)return;const r=await loadReport();if(r)await printSummary(r);});
+$('login').onsubmit=e=>{e.preventDefault();run(async()=>{note('');try{try{await request('login',{username:$('username').value,password:$('password').value});}catch(e){if(e.status===401||e.status===403){await session();if(!auth)note(e.message,true);return;}if(e.status===429)throw e;sessionFailure();throw e;}await session();}finally{$('password').value='';}});};$('logout').onclick=()=>run(async()=>{clearReceiptNotice();clear();auth=false;window.SoknaShell?.session({authenticated:false});$('event').replaceChildren();show('work',false);show('logout',false);show('login',false);try{await request('logout',{});await session();}catch(e){sessionFailure();note('خروج تأیید نشد. ابتدا ارتباط و وضعیت نشست را دوباره بررسی کنید.',true);}});$('refresh').onclick=$('session-retry').onclick=()=>run(session);$('event').onchange=()=>{if(window.SoknaPaymentWorklist?.mayLeave?.()===false){$('event').value=window.SoknaPaymentWorklist.event();return;}clearReceiptNotice();SoknaEventContext.remember($('event').value);run(loadReport);};$('finance-read-retry').onclick=()=>run(reloadReceiptReport);$('finance-receipt-dismiss').onclick=()=>{if(busy||!auth||$('finance-receipt-dismiss').hidden)return;clearReceiptNotice();$('payment-load').focus();};run(session);
 
 // Uses the existing report session and request boundary.
 window.SoknaPaymentWorklist=(()=>{
  const root=$('payment-worklist');if(!root)return {clear(){},ready(){}};
  const form=$('external-refund-form'),rows=$('payment-rows'),msg=$('payment-work-note');
- let event=null,next=null,selected=null,stamp=0,draft=null,detail=null,noteDraft=null;
+ let event=null,next=null,selected=null,stamp=0,draft=null,detail=null,noteDraft=null,readRetry=null,currentFilter='attention';
  const reviewForm=$('payment-review-note'),reconcileForm=$('payment-reconcile-form');
  let pollAllowed=false;
  const states={prepared:'آماده ارسال',dispatching:'ارسال نامشخص',pending:'در انتظار',unknown:'نامشخص',credited:'دریافتی قطعی',review:'نیازمند بررسی',failed:'ناموفق'};
  function clearDetail(){detail=null;noteDraft=null;reconcileForm.reset();reconcileForm.hidden=true;reviewForm.reset();reviewForm.hidden=true;$('payment-evidence').replaceChildren();$('payment-detail').hidden=true;}
  function resetForm(){selected=null;draft=null;form.reset();form.hidden=true;$('external-refund-feedback').textContent='';for(const name of ['amount','method','reference','reason'])form.elements[name].removeAttribute('aria-invalid');sync();}
  function navigationState(){return draft||noteDraft?'pending':!form.hidden||!reviewForm.hidden&&reviewForm.elements.review_reason.value.trim()||!reconcileForm.hidden&&[reconcileForm.elements.reconcile_reason,reconcileForm.elements.reconcile_username,reconcileForm.elements.reconcile_password].some(e=>e.value.trim())?'draft':'ready';}
- function sync(){$('external-refund-submit').disabled=busy||!selected||!form.elements.confirmed.checked||!form.elements.method.value;}
+ function mayLeave(){const state=navigationState();if(state==='pending'){msg.textContent='نتیجه درخواست قبلی هنوز قطعی نیست؛ پیش از تغییر فهرست، همین درخواست را تعیین تکلیف کنید.';return false;}return state!=='draft'||window.confirm('فرم مالی ثبت‌نشده بسته شود؟');}
+ function sync(){$('external-refund-submit').disabled=busy||!selected||!form.elements.confirmed.checked||!form.elements.method.value;$('payment-read-retry').disabled=busy||!readRetry||!!draft||!!noteDraft;}
  function refundError(name,message){$('external-refund-feedback').textContent=message;form.elements[name].setAttribute('aria-invalid','true');requestAnimationFrame(()=>form.elements[name].focus());}
  for(const name of ['amount','method','reference','reason'])form.elements[name].addEventListener('input',()=>{form.elements.confirmed.checked=false;form.elements[name].removeAttribute('aria-invalid');$('external-refund-feedback').textContent='';sync();});form.elements.confirmed.addEventListener('change',sync);
- function clear(){stamp++;event=null;next=null;rows.replaceChildren();resetForm();clearDetail();root.hidden=true;msg.textContent='';$('payment-next').hidden=true;}
- function ready(id){event=id;root.hidden=false;msg.textContent='برای مشاهده پرونده‌های نیازمند پیگیری، نمایش تراکنش‌ها را انتخاب کنید.';}
+ function clear(){stamp++;event=null;next=null;readRetry=null;$('payment-read-retry').hidden=true;rows.replaceChildren();resetForm();clearDetail();root.hidden=true;msg.textContent='';$('payment-next').hidden=true;}
+ function ready(id){event=id;currentFilter=$('payment-filter').value;root.hidden=false;msg.textContent='برای مشاهده پرونده‌های نیازمند پیگیری، نمایش تراکنش‌ها را انتخاب کنید.';}
  function capability(s){pollAllowed=s?.payment_poll===true;}
  function line(text){const p=document.createElement('p');p.textContent=text;return p;}
  async function load(after=null){
-  if(!event)return;const id=event,generation=++stamp,filter=$('payment-filter').value;
+  if(!event)return;const id=event,generation=++stamp,filter=$('payment-filter').value;currentFilter=filter;readRetry=null;$('payment-read-retry').hidden=true;
   resetForm();clearDetail();rows.replaceChildren();next=null;$('payment-next').hidden=true;msg.textContent='در حال دریافت تراکنش‌های همین رویداد…';
   const r=await request('payment/worklist',{event:id,filter,after,limit:30});
   if(event!==id||stamp!==generation)return;
@@ -93,8 +94,8 @@ window.SoknaPaymentWorklist=(()=>{
   for(const x of r.rows){
    const el=document.createElement('div');el.className='report-metric';
    el.append(line(states[x.state]||'—'),line('رزرو: '+x.reservation_id),line('درخواست: '+money(x.amount_irr)+' تومان · دریافتی: '+money(x.received_irr)+' تومان · برگشت: '+money(x.refunded_irr)+' تومان'),line('مشاهدات درگاه: '+fa(x.observations)+(x.review_required?' · نیازمند بررسی مسئول':'')+(!x.has_authority?' · شناسه درگاه ثبت نشده':'')));
-   const inspect=document.createElement('button');inspect.type='button';inspect.className='btn';inspect.textContent='جزئیات و یادداشت بررسی';inspect.onclick=()=>run(async()=>{try{await showDetail(x.id);}catch(e){msg.textContent=e.message;}});el.append(inspect);
-   if(x.can_record_external_refund===true){const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='ثبت برگشت انجام‌شده';b.onclick=()=>{resetForm();selected=x;form.hidden=false;$('refund-description').textContent='مانده قابل ثبت: '+money(x.remaining_irr)+' تومان';sync();$('external-refund-title').focus();form.scrollIntoView({block:'nearest'});};el.append(b);}
+   const inspect=document.createElement('button');inspect.type='button';inspect.className='btn';inspect.textContent='جزئیات و یادداشت بررسی';inspect.onclick=()=>{if(!mayLeave())return;resetForm();run(async()=>{try{await showDetail(x.id);}catch(e){msg.textContent=e.message;}});};el.append(inspect);
+   if(x.can_record_external_refund===true){const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='ثبت برگشت انجام‌شده';b.onclick=()=>{if(!mayLeave())return;clearDetail();resetForm();selected=x;form.hidden=false;$('refund-description').textContent='مانده قابل ثبت: '+money(x.remaining_irr)+' تومان';sync();$('external-refund-title').focus();form.scrollIntoView({block:'nearest'});};el.append(b);}
    rows.append(el);
   }
   next=r.next;$('payment-next').hidden=!next;msg.textContent=r.rows.length?'تراکنش‌های این صفحه: '+fa(r.rows.length):'تراکنشی در این فهرست نیست.';
@@ -110,7 +111,7 @@ window.SoknaPaymentWorklist=(()=>{
   reconcileForm.hidden=!(pollAllowed&&r.can_note&&r.authority);reconcileForm.elements.reconcile_operation.options[1].disabled=!(r.state==='credited'&&r.review);
  }
  reconcileForm.onsubmit=e=>{e.preventDefault();run(async()=>{
-  if(!detail||!event||!pollAllowed)return;const r=detail,resolve=reconcileForm.elements.reconcile_operation.value==='resolve';
+  if(!detail||!event||!pollAllowed||draft||noteDraft)return;const r=detail,resolve=reconcileForm.elements.reconcile_operation.value==='resolve';
   const reason=resolve?reconcileForm.elements.reconcile_reason.value.trim():'';
   if(resolve&&!reason){msg.textContent='علت رفع تناقض را وارد کنید.';return;}
   const key=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -119,14 +120,14 @@ window.SoknaPaymentWorklist=(()=>{
   finally{reconcileForm.elements.reconcile_password.value='';}
  });};
  reviewForm.onsubmit=e=>{e.preventDefault();run(async()=>{
-  if(!detail||!event)return;
+  if(!detail||!event||draft)return;
   const reason=reviewForm.elements.review_reason.value.trim(),r=detail;
   if(noteDraft&&noteDraft.reason!==reason){msg.textContent='ابتدا نتیجه ثبت قبلی را بررسی کنید.';return;}
   if(!noteDraft)noteDraft={reason,key:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')};
   try{const n=await request('payment/review-note',{event,intent:r.intent,state:r.state,review:r.review,reason,key:noteDraft.key});if(n.noted!==true||n.intent!==r.intent)throw Error();}catch{msg.textContent='ثبت یادداشت تأیید نشد؛ وضعیت را بررسی کنید یا همان درخواست را تکرار کنید.';return;}noteDraft=null;reviewForm.reset();reviewForm.hidden=true;msg.textContent='یادداشت ثبت شد؛ وضعیت و مبالغ مالی تغییر نکرد.';try{await showDetail(r.intent);}catch{msg.textContent='یادداشت ثبت شد؛ بازخوانی جزئیات ناموفق بود. برای مشاهده آن، پرونده را دوباره باز کنید.';}
  });};
- function safeLoad(after){return run(async()=>{try{await load(after);}catch(e){msg.textContent=e.message;}});}
- $('payment-load').onclick=()=>safeLoad(null);$('payment-next').onclick=()=>safeLoad(next);$('payment-filter').onchange=()=>safeLoad(null);$('refund-dismiss').onclick=resetForm;
+ function safeLoad(after){if(busy||!event||!mayLeave()){$('payment-filter').value=currentFilter;return;}const id=event,filter=$('payment-filter').value;return run(async()=>{try{await load(after);}catch(e){if(auth&&event===id){rows.replaceChildren();next=null;$('payment-next').hidden=true;readRetry={event:id,filter,after};$('payment-read-retry').hidden=false;msg.textContent='دریافت تراکنش‌ها ناموفق بود. فقط همین صفحه را دوباره بخوانید.';}}});}
+ $('payment-load').onclick=()=>safeLoad(null);$('payment-next').onclick=()=>safeLoad(next);$('payment-filter').onchange=()=>safeLoad(null);$('payment-read-retry').onclick=()=>{if(readRetry&&readRetry.event===event&&readRetry.filter===$('payment-filter').value)safeLoad(readRetry.after);};$('refund-dismiss').onclick=()=>{if(draft){mayLeave();return;}resetForm();};
  form.onsubmit=e=>{e.preventDefault();run(async()=>{
   if(!selected||!event)return;
   const rial=SoknaMoney.tomanToRial(form.elements.amount.value);if(rial===null||BigInt(rial)<1n||BigInt(rial)>BigInt(selected.remaining_irr)){refundError('amount','مبلغ تومان معتبر نیست یا از مانده قابل ثبت بیشتر است.');return;}if(!['card_to_card','cash','pos','online'].includes(form.elements.method.value)){refundError('method','روش واقعی برگشت را انتخاب کنید.');return;}if(!/^[A-Za-z0-9_-]{6,80}$/.test(form.elements.reference.value.trim())){refundError('reference','مرجع یکتای سند باید ۶ تا ۸۰ حرف انگلیسی، رقم، خط تیره یا زیرخط باشد.');return;}if(!form.elements.reason.value.trim()){refundError('reason','علت و توضیح تطبیق را وارد کنید.');return;}if(!form.elements.confirmed.checked)return;
@@ -141,7 +142,7 @@ window.SoknaPaymentWorklist=(()=>{
   resetForm();confirmedRefund(v.event);await reloadReceiptReport();
  });};
  lifecycle.on(window,'pagehide',clear);
- return {clear,ready,capability,sync,navigationState,reload:()=>load()};
+ return {clear,ready,capability,sync,navigationState,mayLeave,event:()=>event,reload:()=>load()};
 })();
 
 lifecycle.guard(()=>busy?'busy':window.SoknaPaymentWorklist?.navigationState?.()||'ready');
