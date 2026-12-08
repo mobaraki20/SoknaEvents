@@ -122,14 +122,28 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
                 def route_is(value,name):
                     parsed=urllib.parse.urlsplit(value);return urllib.parse.parse_qs(parsed.query).get('route')==[name] or parsed.path.endswith('/api/'+name)
                 clean_login();check(db+' first installed login has no false receipt warning or refresh action',True)
+                # Validate the installed login fields, not just the presence of the login form.
+                def login_geometry(q,screen):
+                    original=q.viewport_size
+                    for vw in (390,1440):
+                        q.set_viewport_size({'width':vw,'height':900})
+                        expect(q.locator('#login .field #username')).to_be_visible()
+                        expect(q.locator('#login .field #password')).to_be_visible()
+                        g=q.evaluate("""()=>{const f=document.querySelector('#login'),a=document.querySelector('#username'),b=document.querySelector('#password'),r=f.getBoundingClientRect(),x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return {width:innerWidth,scroll:document.documentElement.scrollWidth,form:[r.left,r.right],a:[x.left,x.right,x.width,x.height],b:[y.left,y.right,y.width,y.height],sameStyle:getComputedStyle(a).borderRadius===getComputedStyle(b).borderRadius}}""")
+                        check(db+' '+screen+' login aligned and contained '+str(vw),g['scroll']<=vw+1 and g['sameStyle'] and abs(g['a'][0]-g['b'][0])<=1 and abs(g['a'][2]-g['b'][2])<=1 and min(g['a'][3],g['b'][3])>=44 and all(v[0]>=g['form'][0]-1 and v[1]<=g['form'][1]+1 for v in (g['a'],g['b'])))
+                        if evidence is not None:q.screenshot(path=str(evidence/(db+'-'+screen+'-login-aligned-'+str(vw)+'.png')))
+                    q.set_viewport_size(original)
+                login_geometry(page,'events')
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-first-login.png')))
                 # Independent registration entry, same installed product, no session yet.
                 registration_page=ctx.new_page();registration_page.goto(url+'asset.php?name=registration.html');expect(registration_page.locator('#login')).to_be_visible();expect(registration_page.locator('#registration-pagehead')).to_be_hidden();expect(registration_page.locator('#refresh')).to_be_hidden();expect(registration_page.locator('#pending-review')).to_be_hidden();expect(registration_page.locator('#note')).to_be_hidden();expect(registration_page.locator('#login-note')).to_be_hidden();check(db+' registration anonymous entry without global feedback or receipt action',True)
                 if evidence is not None:registration_page.screenshot(path=str(evidence/(db+'-registration-login.png')))
+                login_geometry(registration_page,'registration')
                 registration_page.close()
                 for screen in ('reports','users','staff'):
                     anonymous_page=ctx.new_page();anonymous_page.goto(url+'asset.php?name='+screen+'.html');expect(anonymous_page.locator('#login')).to_be_visible();expect(anonymous_page.locator('#'+screen+'-pagehead')).to_be_hidden();expect(anonymous_page.locator('#work')).to_be_hidden();expect(anonymous_page.locator('#login-note')).to_be_hidden();expect(anonymous_page.locator('#status' if screen=='staff' else '#note')).to_be_hidden();expect(anonymous_page.locator('#retry' if screen=='staff' else '#session-retry')).to_be_hidden();check(db+' '+screen+' anonymous entry without operational status or refresh',True)
                     if evidence is not None:anonymous_page.screenshot(path=str(evidence/(db+'-'+screen+'-login.png')))
+                    if screen=='reports':login_geometry(anonymous_page,screen)
                     anonymous_page.close()
                 # The direct fixture also runs routine reauthentication and two migration logins.
                 # Five attempts per account per five minutes is a real security limit, not a test setting.
