@@ -25,7 +25,7 @@ def capture(page,name):
   # Resize triggers the mobile drawer's CSS transition. Wait for the actual stable layout.
   page.wait_for_function("!document.body.classList.contains('product-menu-open')")
   page.evaluate("Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{})))")
-  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","buyer-payment-recovered":"#customer-result","buyer-payment-chooser":"#customer-return-choices","buyer-uncertain-hold":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
+  selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-ticket":"#ticket-card","buyer-ticket-actions":"#ticket-full","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","buyer-payment-recovered":"#customer-result","buyer-payment-chooser":"#customer-return-choices","buyer-uncertain-hold":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
   if selector: page.locator(selector).scroll_into_view_if_needed()
   fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
  page.set_viewport_size({"width":1440,"height":1000})
@@ -195,8 +195,11 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     report=api(mgr,"sms/report",f,csrf);link=json.loads((fixture/"send.json").read_text())["link"]
     if seat_mode:check("synthetic delivery contains both seat labels",json.loads((fixture/"send.json").read_text())["seat_labels"] is True)
     check("automatic one-attempt ticket link; accepted is not delivered",report["counts"]["attempts"]==1 and report["counts"]["accepted"]==1 and report["counts"]["delivered"]==0 and link.endswith("#ticket="+booking_key))
-    page.locator("#customer-ticket").click();expect(page.locator("#ticket-card")).to_be_visible()
-    expect(page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
+    page.locator("#customer-ticket").click();expect(page.locator("#ticket-card")).to_be_visible();expect(page.locator("#customer-ticket-title")).to_be_focused()
+    expect(page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000);expect(page.locator('#ticket-text-file')).to_be_hidden()
+    page.locator('#customer-ticket-alternatives summary').click();expect(page.locator('#ticket-text-file')).to_be_visible();expect(page.locator('#ticket-copy')).to_be_visible();expect(page.locator('#ticket-download')).to_be_visible()
+    capture(page,"buyer-ticket-actions");page.locator('#customer-ticket-alternatives summary').click();expect(page.locator('#ticket-text-file')).to_be_hidden()
+    check("G03 primary ticket image and explicit alternate outputs remain accessible",True)
     with page.expect_download() as dl:page.locator("#ticket-full").click()
     jpg=Path(dl.value.path()).read_bytes();check("paid owner downloads real JPEG",dl.value.suggested_filename=="sokna-ticket.jpg" and jpg[:2]==b"\xff\xd8" and jpg[-2:]==b"\xff\xd9")
     (evidence/"buyer-ticket.jpg").write_bytes(jpg);outputs.append("buyer-ticket.jpg")
