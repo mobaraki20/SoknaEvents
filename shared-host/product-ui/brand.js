@@ -2,7 +2,7 @@
 (()=>{
  const $=id=>document.getElementById(id);let csrf='',current=null,working=false,blocked=true,previewUrl=null,dirty=false,unconfirmed=false;
  const note=s=>{$('brand-note').textContent=s;$('brand-note').hidden=!s;};
- function lock(v){working=v;$('brand-form').setAttribute('aria-busy',String(v));$('brand-reload').disabled=v;for(const e of $('brand-form').querySelectorAll('input,select,button'))e.disabled=v||blocked;$('brand-save').disabled=v||blocked||!changed()||$('brand-logo-action').value==='replace'&&!validFile();}
+ function lock(v){working=v;$('brand-form').setAttribute('aria-busy',String(v));$('brand-reload').disabled=v;$('brand-reload').hidden=v||!blocked&&!dirty;$('brand-reload').textContent=blocked?'دریافت وضعیت فعلی':'لغو تغییرات ذخیره‌نشده';for(const e of $('brand-form').querySelectorAll('input,select,button'))e.disabled=v||blocked;$('brand-save').disabled=v||blocked||!changed()||$('brand-logo-action').value==='replace'&&!validFile();}
  function normalizePhone(v){return v.trim().replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)));}
  function validFile(){const f=$('brand-logo').files[0];return !!f&&f.size>=1&&f.size<=4194304&&['image/png','image/jpeg'].includes(f.type);}
  function changed(){return !!current&&(['name','product','palette','phone','email'].some((k,i)=>(k==='phone'?normalizePhone($('brand-phone').value):$('brand-'+k).value.trim())!==String(current[['display_name','product_name','palette','phone','email'][i]]??''))||$('brand-logo-action').value==='replace'||$('brand-logo-action').value==='remove'&&current.logo_id!==null);}

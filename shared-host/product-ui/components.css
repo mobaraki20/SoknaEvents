@@ -66,3 +66,6 @@ html[data-brand-palette="plum"]{--sc-brand:#80456e;--sc-brand-hover:#683557;--sc
 html[data-theme="dark"][data-brand-palette="plum"]{--sc-brand:#e3a9d3;--sc-brand-hover:#edc4e3;--sc-brand-strong:#f5ddee;--sc-brand-soft:#3b2937;--sc-primary:#80456e;--sc-primary-hover:#683557;--sc-primary-strong:#502840}
 html[data-brand-palette="charcoal"]{--sc-brand:#45505e;--sc-brand-hover:#36404c;--sc-brand-strong:#232d38;--sc-brand-soft:#eef1f4}
 html[data-theme="dark"][data-brand-palette="charcoal"]{--sc-brand:#bbc9da;--sc-brand-hover:#d0dbe8;--sc-brand-strong:#e5ebf2;--sc-brand-soft:#2b3541;--sc-primary:#45505e;--sc-primary-hover:#36404c;--sc-primary-strong:#232d38}
+
+/* EUX17: context-specific recovery actions and catalog hierarchy. */
+.brand-recovery-actions:has(>button[hidden]){display:none}.product-public .event-cards:not(.catalog-detail-mode){grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}.product-public .catalog-detail-mode h1{font-size:clamp(23px,3vw,34px);line-height:1.55}.product-public .public-intro[hidden]{display:none}.product-public #manage-entry{font-size:.875rem;background:transparent;border-color:transparent}.product-public .actions:has(>#all[hidden]):has(>#catalog-retry[hidden]){display:none}
