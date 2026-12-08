@@ -559,7 +559,16 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         route.abort('failed')
     page.route(iam_create_url,lose_iam_create);page.locator('#submit').click();expect(page.locator('#iam-pending')).to_be_visible();expect(page.locator('#submit')).to_be_disabled();expect(page.locator('#reconcile')).to_be_focused();expect(page.locator('#new-pass')).to_have_value('');expect(page.locator('#manager-pass')).to_have_value('');key=page.locator('#iam-pending-key').inner_text();assert re.fullmatch('[a-f0-9]{32}',key);page.unroute(iam_create_url)
     if evidence is not None:page.screenshot(path=str(evidence/(db+'-iam-uncertain.png')),full_page=True,animations='disabled')
-    page.locator('#reconcile').click();expect(page.locator('#editor')).to_be_hidden();expect(page.locator('#note')).to_contain_text('ثبت قطعی تغییر حساب');receipt=api('iam/lifecycle/receipt',{'key':key});assert len(iam_writes)==1 and receipt['id']==iam_writes[0]['id'] and receipt['epoch']=='1' and receipt['operation']=='create' and receipt['recorded'] is True
+    def iam_list_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['iam/lifecycle/list']
+    post_receipt_requests=[]
+    def track_iam_request(req):
+        route=urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query).get('route',[''])[0]
+        if req.method=='POST' and route.startswith('iam/'):post_receipt_requests.append(route)
+    page.on('request',track_iam_request);page.route(iam_list_url,lambda route:route.abort('failed'))
+    page.locator('#reconcile').click();expect(page.locator('#editor')).to_be_hidden();expect(page.locator('#note')).to_contain_text('ثبت قطعی تغییر حساب');expect(page.locator('#refresh')).to_have_text('فقط بازخوانی فهرست کاربران');expect(page.locator('#refresh')).to_be_visible();expect(page.locator('#work')).to_be_hidden();expect(page.locator('#refresh')).to_be_focused();receipt=api('iam/lifecycle/receipt',{'key':key});assert len(iam_writes)==1 and receipt['id']==iam_writes[0]['id'] and receipt['epoch']=='1' and receipt['operation']=='create' and receipt['recorded'] is True
+    if evidence is not None:page.screenshot(path=str(evidence/(db+'-iam-committed-read-outage.png')),full_page=True,animations='disabled')
+    page.unroute(iam_list_url);page.locator('#refresh').click();expect(page.locator('#work')).to_be_visible();expect(page.locator('#note')).to_contain_text('ثبت قطعی تغییر حساب');expect(page.locator('#refresh')).to_be_hidden();assert post_receipt_requests==['iam/lifecycle/receipt','iam/lifecycle/list','iam/lifecycle/list'],post_receipt_requests;page.remove_listener('request',track_iam_request)
+    check(db+' recovered IAM receipt survives directory outage; exact read-only retry without second mutation',True)
     check(db+' actual lost IAM creation response resolves exact receipt without replay or credentials',True)
     entry=page.locator('#rows article').filter(has_text=staff);expect(entry).to_have_count(1)
     check(db+' actual create staff after correction',True)
