@@ -83,6 +83,19 @@ with sync_playwright() as p:
   return rr
  backup(viewer,fields|{"csrf":v["csrf"],"username":"qa-recovery-viewer","password":viewerpass},403)
  check("backup denied to scoped report viewer",not api(viewer,"","session")["maintenance"])
+ # Independent role-specific shell checks on real pages; no extra login/manager reauthentication.
+ for width,height in [(1440,1000),(390,844),(320,740)]:
+  scoped=viewer.new_page();scoped.set_viewport_size({'width':width,'height':height});scoped.goto(origin+'/reports.html');expect(scoped.locator('#work')).to_be_visible()
+  if width<1024:scoped.locator('.shell-toggle').click()
+  expect(scoped.locator('.product-nav-link[aria-label="گزارش‌ها"]')).to_be_visible()
+  expect(scoped.locator('.product-nav-link[aria-label="سایت رویدادها"]')).to_be_visible()
+  expect(scoped.locator('.product-nav-link:not([hidden])')).to_have_count(2)
+  for label in ['رویدادها','ثبت‌نام‌ها','پذیرش','کاربران و دسترسی','هویت سامانه','نگهداری']:
+   expect(scoped.locator('.product-nav-link[aria-label="'+label+'"]')).to_be_hidden()
+  if width<1024:
+   expect(scoped.locator('.product-sidebar')).to_have_attribute('aria-modal','true');scoped.keyboard.press('Escape');expect(scoped.locator('.shell-toggle')).to_be_focused()
+  check('G01 report reader scoped navigation at '+str(width),scoped.evaluate('document.documentElement.scrollWidth<=innerWidth+1'))
+  scoped.close()
  backup(ctx,fields|{"csrf":"bad"},403)
  backup(ctx,fields,403,"https://outside.invalid")
  check("backup rejects CSRF and foreign Origin",True)

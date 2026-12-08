@@ -86,11 +86,20 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     # Transient outage is recoverable without a silently empty checkout.
     page.route("**/api/customer/session",lambda r:r.fulfill(status=503,content_type="application/json",body='{"error":"temporary"}'))
     response=page.goto(base+"/events-public.html#qa-checkout-browser")
+    expect(page.locator("#customer-open-lookup")).to_be_visible(timeout=15000)
+    expect(page.locator("#customer-panel")).to_be_hidden();expect(page.locator("[data-checkout-action]")).to_be_visible()
+    check("G03 browsing detail does not expose a login or purchase form",True);capture(page,"buyer-detail-browse")
+    page.locator("[data-checkout-action]").click()
     expect(page.locator("#customer-service-error")).to_be_visible(timeout=15000)
     capture(page,"buyer-session-error")
     page.unroute("**/api/customer/session");page.locator("#customer-service-retry").click()
     expect(page.locator("#customer-login")).to_be_visible()
     check("actual customer session outage exposes retry and recovers",True)
+    page.locator("#customer-close-task").click();expect(page.locator("#customer-panel")).to_be_hidden();expect(page.locator("[data-checkout-action]")).to_be_focused()
+    page.locator("#customer-open-lookup").click();expect(page.locator("#customer-login")).to_be_visible();expect(page.locator("#customer-task-title")).to_have_text("پیگیری رزرو و بلیت")
+    page.locator("#customer-close-task").click();expect(page.locator("#customer-open-lookup")).to_be_focused()
+    page.locator("[data-checkout-action]").click();expect(page.locator("#customer-login")).to_be_visible();expect(page.locator("#customer-task-title")).to_have_text("ثبت‌نام رویداد")
+    check("G03 explicit purchase and recovery entry, close and focus without OTP",not (fixture/"otp.json").exists())
     check("installed asset entrypoint release stamp",response.headers.get("x-sokna-ui-release")=="baseline" and page.locator('meta[name="sokna-ui-release"]').get_attribute("content")=="baseline")
     stale=ctx.request.get(base+"/api/customer/session",headers={"X-Sokna-UI-Release":"stale"})
     check("installed customer dispatcher rejects stale client before composition",stale.status==409 and stale.headers.get("x-sokna-reload")=="required" and not (fixture/"otp.json").exists())
@@ -124,7 +133,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.unroute("**/api/customer/verify")
     check("lost OTP verification JSON with rotated cookie recovered by authoritative authenticated session",True)
     cs=api(ctx,"customer/session");check("exact package UI authenticates customer through fake provider",cs["authenticated"] and cs["payment_ready"] and cs["sms_ready"])
-    expect(page.locator("#customer-quote")).to_be_visible()
+    expect(page.locator("#customer-quote")).to_be_visible();expect(page.locator("#customer-lookup")).to_be_hidden()
+    check("G03 authenticated purchase excludes unrelated lookup form",True)
     page.locator("#customer-first").fill("مریم");page.locator("#customer-last").fill("آزمایشی")
     if seat_mode:
      for place in manager["places"][:2]:page.locator(f'#customer-seat-selection [data-place="{place}"]').click()
@@ -142,6 +152,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.locator("#customer-confirm").click();expect(page.locator("#customer-check-hold")).to_be_visible()
     expect(page.locator("#customer-check-hold")).to_be_enabled();expect(page.locator("#customer-key")).to_have_value(booking_key);expect(page.locator("#customer-check-hold")).to_be_focused();check("customer read-only recovery is before retry in keyboard and visual order",page.locator("#customer-check-hold").evaluate("e=>!!(e.compareDocumentPosition(document.getElementById(\'customer-confirm\')) & Node.DOCUMENT_POSITION_FOLLOWING)"))
     cta=page.locator("[data-checkout-action]");expect(cta).to_have_text("بررسی رزرو نامطمئن");expect(cta).not_to_have_class(re.compile(r"\bprimary\b"));cta.click();expect(page.locator("#customer-check-hold")).to_be_focused();check("public action leads to pending reservation instead of starting another",len(committed)==1)
+    page.locator("#customer-open-lookup").click();expect(page.locator("#customer-check-hold")).to_be_focused();expect(page.locator("#customer-key")).to_have_value(booking_key);expect(page.locator("#customer-lookup")).to_be_hidden();expect(page.locator("#customer-close-task")).to_be_hidden()
+    check("G03 unrelated recovery entry cannot abandon unresolved hold",len(committed)==1)
     capture(page,"buyer-uncertain-hold")
     page.unroute("**/api/customer/hold");page.locator("#customer-check-hold").click();expect(page.locator("#customer-pay")).to_be_visible()
     check("actual customer hold committed but response lost; read-only lookup recovers same booking",len(committed)==1 and api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"])["reservation_id"]==committed[0])
@@ -157,7 +169,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      reply=r.fetch(timeout=20000,max_redirects=0);assert reply.ok;started.append(reply.json());assert started[0]['state']=='pending';r.abort("failed")
     page.route("**/api/customer/payment-start",lose_payment);page.locator("#customer-pay").click();expect(page.locator("#customer-payment-note")).to_contain_text("نتیجه پرداخت قطعی نیست");page.unroute("**/api/customer/payment-start")
     assert len(started)==1 and (fixture/"payment-start.json").is_file() and not (fixture/"payment-verify.json").exists() and not external
-    page.reload();expect(page.locator("#customer-private")).to_be_visible();page.locator("#customer-lookup-key").fill(booking_key);page.locator("#customer-lookup button[type=submit]").click();expect(page.locator("#customer-pay")).to_have_text("ادامه پرداخت همین رزرو")
+    page.reload();expect(page.locator("#customer-open-lookup")).to_be_visible();expect(page.locator("#customer-panel")).to_be_hidden();page.locator("#customer-open-lookup").click();expect(page.locator("#customer-private")).to_be_visible();expect(page.locator("#customer-lookup")).to_be_visible();expect(page.locator("#customer-quote")).to_be_hidden();page.locator("#customer-lookup-key").fill(booking_key);page.locator("#customer-lookup button[type=submit]").click();expect(page.locator("#customer-pay")).to_have_text("ادامه پرداخت همین رزرو")
     local=api(ctx,"customer/payment-status",{"reservation":committed[0],"key":booking_key},cs["csrf"]);assert local["intent"]==started[0]["intent"] and local["state"]=="pending" and local["redirect"] is None and not (fixture/"payment-verify.json").exists()
     check("actual dispatch response lost; reload with private proof reads same intent without gateway verification or redispatch",True)
     expect(page.locator("#customer-quote")).to_be_hidden();expect(page.locator("#customer-result-title")).to_be_focused();expect(page.locator("#customer-new-booking")).to_be_hidden()
@@ -276,7 +288,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.locator("#customer-quote button[type=submit]").click();expect(page.locator("#customer-consent")).to_be_visible();second_key=page.locator("#customer-key").input_value();assert second_key!=booking_key
     page.locator("#customer-confirm").click();expect(page.locator("#customer-result")).to_be_visible();second=api(ctx,"customer/lookup",{"key":second_key},cs["csrf"]);assert second['reservation_id']!=res and second['status']=='held' and api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"])['status']=='confirmed' and len(external)==1
     check("explicit independent second booking preserves earlier confirmed ticket and does not dispatch a new payment",True);capture(page,"buyer-independent-booking")
-    page.locator("#customer-lookup-key").fill(booking_key);page.locator("#customer-lookup button[type=submit]").click();expect(page.locator("#customer-ticket")).to_be_visible();check("previous purchase recoverable by private proof after second booking",True)
+    page.locator("#customer-open-lookup").click();expect(page.locator("#customer-lookup")).to_be_visible();expect(page.locator("#customer-result")).to_be_hidden();expect(page.locator("#customer-resume-booking")).to_be_visible();page.locator("#customer-resume-booking").click();expect(page.locator("#customer-result")).to_be_visible();expect(page.locator("#customer-result-title")).to_be_focused()
+    page.locator("#customer-open-lookup").click();page.locator("#customer-lookup-key").fill(booking_key);page.locator("#customer-lookup button[type=submit]").click();expect(page.locator("#customer-ticket")).to_be_visible();check("previous purchase recoverable by private proof after second booking",True)
     page.locator("#customer-logout").click();expect(page.locator("#customer-login")).to_be_visible()
     check("logout drops payment pointer and ticket proof",not api(ctx,"customer/session")["payment_return"] and page.locator("#customer-lookup-key").input_value()=="")
     if seat_mode:

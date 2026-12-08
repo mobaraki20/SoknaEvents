@@ -94,3 +94,22 @@ html[data-theme="dark"][data-brand-palette="charcoal"]{--sc-brand:#bbc9da;--sc-b
 
 /* G02: the recovery inventory remains a bounded, exact report with progressive disclosure. */
 .recovery-record>summary{display:list-item}.recovery-record>summary bdi{display:block;max-inline-size:100%;margin-inline-start:18px;overflow-wrap:anywhere;font-weight:400;font-size:var(--sc-text-sm)}.recovery-record-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:8px 16px;margin-block:8px}.recovery-record-fields dt{color:var(--sc-muted)}.recovery-record-fields dd{margin:0;min-width:0;overflow-wrap:anywhere;text-align:start}.recovery-inventory{max-inline-size:100%}@media(max-width:600px){.recovery-record-fields{grid-template-columns:minmax(0,1fr);gap:3px}.recovery-record-fields dd{margin-block-end:8px}}
+
+/* G02: one backup/offsite/upgrade group; retain all existing controls. */
+.maintenance-workspace .maintenance-offsite p{margin-block:0}.maintenance-workspace .maintenance-offsite #offsite-result:empty{display:none}
+@media(min-width:701px){.maintenance-workspace .maintenance-status-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:1280px){.maintenance-workspace .maintenance-primary{grid-template-areas:"backup offsite" "backup routine"}.maintenance-workspace #backup{grid-area:backup}.maintenance-workspace .maintenance-offsite{grid-area:offsite}.maintenance-workspace .maintenance-routine{grid-area:routine}}
+
+/* G03: keep browse, entry, purchase and recovery as distinct tasks, without a new route or storage. */
+.product-public .actions:has(>#all[hidden]):has(>#catalog-retry[hidden]):has(>#customer-open-lookup:not([hidden])){display:flex}
+.product-public #customer-panel{max-width:740px;scroll-margin-block-start:18px}
+.customer-task-head,.customer-account{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.customer-account{padding-block-end:12px;border-block-end:1px solid var(--sc-border)}
+.customer-field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.customer-tariff-fields{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+.customer-tariff-fields:has(#customer-type[hidden]){display:none}
+.product-public #customer-panel .btn{min-height:44px}
+.product-public #customer-price{white-space:pre-line;background:var(--sc-brand-soft);padding:12px;border-radius:10px;overflow-wrap:anywhere;line-height:1.9}
+.product-public #customer-panel :is(input,button,select,summary):focus-visible,.product-public #customer-open-lookup:focus-visible{outline:2px solid var(--sc-focus);outline-offset:3px}
+.product-public #customer-note:empty,.product-public #customer-payment-note:empty,.product-public #customer-sms-note:empty{display:none}
+@media(max-width:480px){.customer-field-grid{grid-template-columns:minmax(0,1fr)}.customer-task-head{align-items:flex-start}.customer-task-head h2{flex-basis:100%}}

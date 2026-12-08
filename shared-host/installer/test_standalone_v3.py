@@ -177,6 +177,24 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
     """Installed-product navigation, using the existing authenticated synthetic fixture."""
     from playwright.sync_api import expect
     p=ctx.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)))
+    g01_trace=[];g01_sessions=[]
+    def trace_session(req):
+        # Only capability booleans and HTTP status; no cookies, CSRF, username or body logging.
+        u=urllib.parse.urlsplit(req.url);route=urllib.parse.parse_qs(u.query).get('route',[''])[0]
+        if req.method!='GET' or not(route=='session' or u.path.endswith('/api/session')):return
+        res=req.response()
+        if res is None:return
+        safe={'http_status':res.status,'route_mode':'direct' if route else 'rewrite'}
+        try:
+            v=res.json()
+            for k in ('authenticated','nav_events','nav_registration','nav_admission','nav_reports','staff_admin','brand_settings','maintenance'):
+                safe[k]=v.get(k) if isinstance(v.get(k),bool) else None
+        except Exception:safe['invalid_json']=True
+        g01_sessions.append(safe)
+    p.on('requestfinished',trace_session)
+    def snapshot(label):
+        state=p.evaluate("""()=>{const side=document.querySelector('.product-sidebar'),toggle=document.querySelector('.shell-toggle'),a=document.querySelector('.product-nav-link[aria-label="ثبت‌نام‌ها"]');return {width:innerWidth,narrow:matchMedia('(max-width:1023px)').matches,auth:document.body.classList.contains('product-auth'),drawer_open:document.body.classList.contains('product-menu-open'),checking:document.body.classList.contains('product-session-check'),switching:document.body.classList.contains('product-switching'),expanded:toggle?.getAttribute('aria-expanded'),toggle_hidden:toggle?.hidden,sidebar_hidden:side?.hidden,sidebar_inert:side?.inert,sidebar_visibility:side&&getComputedStyle(side).visibility,registration_hidden:a?.hidden,registration_visibility:a&&getComputedStyle(a).visibility,registration_display:a&&getComputedStyle(a).display,guard:window.SoknaPage?.current()?.state(),active:document.querySelector('.product-nav-link[aria-current=page]')?.getAttribute('aria-label')};}""")
+        g01_trace.append({'event':label,'state':state})
     p.goto(url+'asset.php?name=events.html&manage=1');expect(p.locator('#new')).to_be_enabled();expect(p.locator('#work')).to_be_visible()
     p.evaluate("window.__g01={side:document.querySelector('.product-sidebar'),head:document.querySelector('.topbar'),origin:performance.timeOrigin}")
     requests=[]
@@ -193,14 +211,32 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
         expect(p.locator('.shell-theme')).to_have_count(1);expect(p.locator('.topbar button:visible').filter(has_text=re.compile('^خروج$'))).to_have_count(1)
         check(db+' G01 page referrer policy '+name,p.locator('meta[name=referrer]').get_attribute('content')==('same-origin' if name=='نگهداری' else 'no-referrer'))
     def link(name):
+        snapshot('before-link:'+name)
         if p.viewport_size['width']<1024 and p.locator('.shell-toggle').get_attribute('aria-expanded')!='true':p.locator('.shell-toggle').click()
         a=p.locator('.product-nav-link[aria-label="'+name+'"]')
-        expect(a).to_be_visible();return a
+        try:expect(a).to_be_visible()
+        except AssertionError:
+            snapshot('visibility-failure:'+name)
+            diagnostic={'events':g01_trace,'session_responses':g01_sessions}
+            print(db+' G01 visibility diagnostic '+json.dumps(diagnostic,ensure_ascii=False),flush=True)
+            if evidence is not None:
+                (evidence/(db+'-g01-visibility-diagnostic.json')).write_text(json.dumps(diagnostic,ensure_ascii=False,indent=2))
+                p.screenshot(path=str(evidence/(db+'-g01-visibility-failure.png')),animations='disabled')
+            raise
+        return a
     def go(name,selector):
         before=len(requests);link(name).click();ready(name,selector);check(db+' G01 fresh destination session '+name,len(requests)>before)
     pages=[('ثبت‌نام‌ها','#work'),('پذیرش','#work'),('گزارش‌ها','#work'),('کاربران و دسترسی','#work'),('هویت سامانه','#brand-form'),('نگهداری','#offsite-panel'),('رویدادها','#work')]
     for width,height in [(390,844),(1440,1000)]:
-        p.set_viewport_size({'width':width,'height':height})
+        p.set_viewport_size({'width':width,'height':height});snapshot('viewport:'+str(width))
+        # Synchronize to the actual post-resize contract before attempting navigation.
+        # No retry of a failed assertion; diagnose a non-converging state separately.
+        if width<1024:
+            expect(p.locator('.shell-toggle')).to_have_attribute('aria-expanded','false')
+            p.wait_for_function("matchMedia('(max-width:1023px)').matches && !document.body.classList.contains('product-menu-open') && document.querySelector('.product-sidebar').inert")
+        else:
+            p.wait_for_function("!matchMedia('(max-width:1023px)').matches && !document.querySelector('.product-sidebar').inert")
+        snapshot('viewport-ready:'+str(width))
         for n,(name,selector) in enumerate(pages):
             go(name,selector)
             if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-'+str(width)+'-'+str(n)+'.png')),full_page=True,animations='disabled')
