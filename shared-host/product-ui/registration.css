@@ -52,3 +52,5 @@
 
 /* Payment confirmation is one task: amount first, method and reference below it. */
 .registration #payment-fields{gap:12px}.registration #payment-fields .field{display:grid;gap:6px;min-width:0}.registration #confirm #received-full{justify-self:stretch;width:100%;text-align:center}.registration #confirm-person,.registration #confirm-due{margin:0}.registration #confirm .confirm-check{padding:10px;border:1px solid var(--sc-border);border-radius:var(--sc-radius-sm)}@media(min-width:700px){.registration #payment-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.registration #payment-fields>.field:first-child{grid-column:1/-1}.registration #confirm #received-full{justify-self:start;width:auto}}
+
+.staff-ticket-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.staff-ticket-heading h2{margin:0}.staff-ticket-heading #ticket-close{min-height:44px}

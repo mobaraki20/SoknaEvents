@@ -266,6 +266,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      material=api(mgr,"ticket/retrieve",{"event":manager["large_event"],"reservation":group['reservation_id']},csrf)
      check("full large group has 1200 exact historical labels",len(material['display']['seats'])==1200 and sum(x['quantity'] for x in material['display']['seats'])==1200)
      manager_page.locator("#first-page").click();large_row=manager_page.locator('.reservation-row').filter(has_text='گروه آزمایشی بزرگ');expect(large_row).to_be_visible(timeout=15000);large_row.locator('.ticket-open').click();expect(manager_page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=30000);expect(manager_page.locator('#ticket-pages')).to_be_visible();pages=manager_page.locator('#ticket-page option').count();check("large group paginated image output",1<pages<=1200)
+     check("staff group ticket page selector, download and close precede full preview",manager_page.locator('#ticket-card').evaluate("e=>['ticket-page','ticket-full','ticket-close'].every(id=>!!(document.getElementById(id).compareDocumentPosition(document.getElementById('ticket-capture')) & Node.DOCUMENT_POSITION_FOLLOWING))"))
      capture(manager_page,"large-ticket")
      for idx in (0,pages-1):
       manager_page.locator('#ticket-page').select_option(str(idx));expect(manager_page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
