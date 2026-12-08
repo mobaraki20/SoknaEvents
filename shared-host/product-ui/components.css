@@ -75,3 +75,5 @@ html[data-theme="dark"][data-brand-palette="charcoal"]{--sc-brand:#bbc9da;--sc-b
 .product-switching .topbar{cursor:progress}.product-switching .product-nav-link{cursor:progress}.product-sidebar .product-nav-link:focus-visible{outline:2px solid var(--sc-focus);outline-offset:2px}
 @media(max-width:1023px){.shell-navigation-message{inset-block-start:60px;padding:8px 14px}}
 @media print{.shell-navigation-message{display:none!important}}
+
+.shell-menu-close{display:none!important}.product-admin .shell-page-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}.product-admin.product-auth .topbar{flex-wrap:nowrap}.product-admin.product-auth .topbar .actions{flex:0 0 auto;flex-wrap:nowrap}.product-admin .shell-clock{flex:0 0 auto}@media(max-width:1023px){.product-admin .shell-page-label{flex:1 1 0}.product-admin .shell-menu-close{display:inline-flex!important;min-width:44px;min-height:44px;justify-content:center;align-items:center;margin-inline-start:auto;padding:8px}.product-admin .product-side-brand{min-width:0}.product-admin .side-brand-text{min-width:0;overflow-wrap:anywhere}}

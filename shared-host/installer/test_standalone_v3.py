@@ -156,6 +156,8 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
                 pending_route=lambda value:route_is(value,'manage/pending')
                 page.route(pending_route,lambda route:route.fulfill(status=200,content_type='application/json',body='{"pending":{"key":"invalid"},"restricted":false}'));page.reload();expect(page.locator('#event-pending')).to_be_visible();expect(page.locator('#event-pending-title')).to_have_text('بررسی وضعیت درخواست‌ها');expect(page.locator('#new')).to_be_disabled();expect(page.locator('#event-pending-reference')).to_be_hidden();expect(page.locator('#event-pending-fence')).to_be_disabled();expect(page.locator('#event-pending-check')).to_have_text('بازخوانی وضعیت درخواست‌ها')
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-pending-unverified.png')))
+                if page.viewport_size['width']<1024:page.locator('.shell-toggle').click()
+                page.locator('.product-nav-link[aria-label="گزارش‌ها"]').click();expect(page.locator('.shell-navigation-message')).to_contain_text('درخواست قبلی');expect(page.locator('#event-pending')).to_be_visible();check(db+' G01 unresolved management request prevents destructive navigation',True)
                 page.unroute(pending_route);page.locator('#event-pending-check').click();expect(page.locator('#event-pending')).to_be_hidden();expect(page.locator('#new')).to_be_enabled();expect(page.locator('#note')).to_be_hidden();check(db+' invalid pending read fails closed and recovers without inferred receipt',True)
                 session_route=lambda value:route_is(value,'session')
                 page.route(session_route,lambda route:route.abort('failed'));page.reload();expect(page.locator('#session-retry')).to_be_visible();expect(page.locator('#work')).to_be_hidden();expect(page.locator('#new')).to_be_disabled();expect(page.locator('#event-statusbar')).to_be_hidden();page.unroute(session_route);page.locator('#session-retry').click();expect(page.locator('#new')).to_be_enabled();expect(page.locator('#session-status')).to_be_hidden();check(db+' session transport failure hides protected workspace and supports read-only recovery',True)
@@ -202,7 +204,7 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
             if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-'+str(width)+'-'+str(n)+'.png')),full_page=True,animations='disabled')
         link('گزارش‌ها')
         if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-'+str(width)+'-menu.png')),animations='disabled')
-        if width<1024:p.locator('.shell-toggle').click()
+        if width<1024:p.locator('.shell-menu-close').click();expect(p.locator('.shell-toggle')).to_have_attribute('aria-expanded','false')
     # Unsaved event changes: reject navigation, retain input; explicitly discard and leave.
     p.locator('#new').click();p.locator('#title').fill('پیش‌نویس آزمایشی ناوبری')
     p.once('dialog',lambda d:d.dismiss());link('گزارش‌ها').click();expect(p.locator('#title')).to_have_value('پیش‌نویس آزمایشی ناوبری');ready_name=p.locator('.product-nav-link[aria-current="page"]').get_attribute('aria-label');check(db+' G01 draft cancellation preserves input',ready_name=='رویدادها')

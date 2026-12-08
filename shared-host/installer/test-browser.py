@@ -88,7 +88,7 @@ with sync_playwright() as p:
  check("backup rejects CSRF and foreign Origin",True)
  backup(ctx,fields|{"password":"wrong password"},403)
  check("backup requires fresh manager password",True)
- page=ctx.new_page();page.goto(origin+"/events.html?manage=1");expect(page.locator('.product-nav-link[aria-label="نگهداری"]')).to_be_visible()
+ page=ctx.new_page();page.goto(origin+"/events.html?manage=1");expect(page.locator('.product-nav-link[aria-label="نگهداری"]')).to_be_visible();expect(page.locator('#new')).to_be_enabled();page.wait_for_function("window.SoknaPage.current().state()==='ready'")
  page.locator('.product-nav-link[aria-label="نگهداری"]').click();expect(page.locator("#backup")).to_be_visible();expect(page.locator("#health")).not_to_be_empty()
  for k in ["username","password","backup_password"]:page.locator("[name='"+k+"']").fill(fields[k])
  with page.expect_download(timeout=60000) as downloaded:page.locator("#backup button").click()
