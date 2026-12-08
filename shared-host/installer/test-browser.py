@@ -125,6 +125,14 @@ with sync_playwright() as p:
  r2=api(ctx,prefix,"report/summary",{"event":event},csrf2)
  check("restored finance and participant counts match",r2["finance"]==report["finance"] and r2["confirmed_people"]==2)
  check("source and unrelated installation preserved",api(ctx,"","ticket/retrieve",{"event":event,"reservation":res},csrf)==ticket and api(ctx,"/events-test","public/brand")["display_name"]=="QA sub")
+ # Real source cookie changes from manager to restricted reader without a new admin login.
+ # This runs after all source mutations and the independent restore checks.
+ brand_page=ctx.new_page();brand_page.goto(origin+"/brand.html");expect(brand_page.locator('#brand-form')).to_be_visible();brand_page.wait_for_function("window.SoknaPage.current().state()==='ready'")
+ brand_page.locator('#brand-name').fill('Synthetic private draft');
+ old=api(ctx,"","session");anon=api(ctx,"","logout",{},old['csrf']);check("G01 source logout rotates real session",not anon['authenticated'] and anon['csrf']!=old['csrf'])
+ signed=api(ctx,"","login",{"username":"qa-recovery-viewer","password":viewerpass},anon['csrf']);check("G01 different real account has a new session",signed['authenticated'] and signed['csrf']!=old['csrf'])
+ brand_page.bring_to_front();brand_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))");expect(brand_page.locator('#brand-form')).to_have_count(0);expect(brand_page.locator('.product-nav-link[aria-label="هویت سامانه"]')).to_be_hidden();expect(brand_page.locator('.product-nav-link[aria-label="نگهداری"]')).to_be_hidden();check("G01 account switch removes prior manager DOM and navigation",brand_page.get_by_text('Synthetic private draft').count()==0)
+ brand_page.goto(origin+"/brand.html");expect(brand_page.locator('#brand-form')).to_be_hidden();check("G01 restricted direct brand access remains denied",not api(ctx,"","session")['brand_settings']);brand_page.close()
  archive.unlink()
  browser.close()
 print("FIRST_USE_WEB_QA_PASS; NOT PRODUCTION")

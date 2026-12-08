@@ -77,3 +77,10 @@ html[data-theme="dark"][data-brand-palette="charcoal"]{--sc-brand:#bbc9da;--sc-b
 @media print{.shell-navigation-message{display:none!important}}
 
 .shell-menu-close{display:none!important}.product-admin .shell-page-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}.product-admin.product-auth .topbar{flex-wrap:nowrap}.product-admin.product-auth .topbar .actions{flex:0 0 auto;flex-wrap:nowrap}.product-admin .shell-clock{flex:0 0 auto}@media(max-width:1023px){.product-admin .shell-page-label{flex:1 1 0}.product-admin .shell-menu-close{display:inline-flex!important;min-width:44px;min-height:44px;justify-content:center;align-items:center;margin-inline-start:auto;padding:8px}.product-admin .product-side-brand{min-width:0}.product-admin .side-brand-text{min-width:0;overflow-wrap:anywhere}}
+
+/* G01 shared shell: compact header with intentional desktop content width. */
+.product-admin.product-session-check main{visibility:hidden}.product-admin.product-session-check .product-sidebar{pointer-events:none}.product-admin .shell-page-label{flex:1 1 0}.product-admin.product-auth .topbar .actions{margin-inline-start:auto}.product-admin .main:focus-visible{outline:2px solid var(--sc-focus);outline-offset:-3px}.shell-navigation-message .btn{margin-inline-start:8px}.product-admin .shell-toggle,.product-admin .shell-theme{min-width:44px;min-height:44px}
+@media(min-width:1024px){.product-admin .main{max-width:1200px}.product-admin:not(.product-auth) .main{max-width:610px}.product-admin .staff{max-width:920px}.product-admin .maintenance-workspace{max-width:1100px}}
+@media(prefers-reduced-motion:reduce){.product-admin .product-sidebar,.product-admin .shell-scrim{transition:none!important}}
+
+.shell-session-dialog{max-inline-size:min(440px,calc(100vw - 32px));inline-size:100%;border:1px solid var(--sc-border);border-radius:14px;background:var(--sc-surface);color:var(--sc-text);padding:24px}.shell-session-dialog h2{margin-block:0 12px}.shell-session-dialog .btn{min-height:44px}.shell-session-dialog::backdrop{background:var(--sc-overlay)}.product-session-check main dialog{visibility:hidden!important}

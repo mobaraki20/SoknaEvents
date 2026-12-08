@@ -35,27 +35,29 @@
   if(i===0||i===4||i===7){const h=make('small','nav-group',i===0?'عملیات':i===4?'مدیریت':'مخاطبان');h.dataset.group=String(i);nav.append(h);}
   const target=url==='events.html'?management:window.SoknaRoute?.url(url)||url;const a=make('a','product-nav-link');a.className='product-nav-link';a.replaceChildren();a.href=target;a.title=label;a.setAttribute('aria-label',label);a.hidden=true;a.append(icon(key),make('span','nav-label',label));if(url===active)a.setAttribute('aria-current','page');nav.append(a);navItems.push({a,cap,url});
  }
- side.append(nav);const footer=make('div','side-bottom');footer.append(make('small','','سامانه یکپارچه رویدادها'));const version=doc.querySelector('meta[name="sokna-product-version"]');if(version){const label=make('small','','نسخه محصول: '),v=doc.createElement('bdi');v.textContent=version.content||'بدون شماره ثبت‌شده';label.append(v);footer.append(label);}side.append(footer);body.prepend(side);
+ side.append(nav);const footer=make('div','side-bottom');const version=doc.querySelector('meta[name="sokna-product-version"]');if(version){const label=make('small','','نسخه محصول: '),v=doc.createElement('bdi');v.textContent=version.content||'بدون شماره ثبت‌شده';label.append(v);footer.append(label);}side.append(footer);body.prepend(side);
  const toggle=make('button','btn shell-toggle');toggle.type='button';toggle.hidden=true;toggle.setAttribute('aria-controls',side.id);toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label','باز کردن منو');toggle.append(icon('menu'));header.prepend(toggle);
- const scrim=make('button','shell-scrim');scrim.type='button';scrim.hidden=true;scrim.setAttribute('aria-label','بستن منو');body.prepend(scrim);
+ const scrim=make('button','shell-scrim');scrim.type='button';scrim.tabIndex=-1;scrim.hidden=true;scrim.setAttribute('aria-label','بستن منو');body.prepend(scrim);
  const title=make('div','shell-page-label',main.querySelector('h1')?.textContent||'سامانه');header.append(title);
- const time=make('span','shell-clock');header.append(time);
+ // The page title is useful context; a live clock duplicated the device clock.
  const actions=header.querySelector('.actions')||header.appendChild(make('div','actions'));
  const theme=doc.getElementById('theme')||make('button','btn shell-theme');theme.className='btn shell-theme';theme.type='button';theme.replaceChildren(icon('sun'));theme.setAttribute('aria-label','تغییر پوسته');theme.title='تغییر پوسته';actions.prepend(theme);
  const extraLogout=make('button','btn shell-extra-logout','خروج');extraLogout.type='button';extraLogout.hidden=true;extraLogout.id='shell-extra-logout';actions.append(extraLogout);let shellCsrf='';
- extraLogout.onclick=async()=>{if(!shellCsrf||switching||!mayLeave())return;const token=shellCsrf;setSwitching(true);lifecycle.dispose();main.hidden=true;session({authenticated:false});try{const r=await fetch('api/logout',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':token},body:'{}'});const d=await r.json();if(!r.ok||d.authenticated!==false||typeof d.csrf!=='string'||!/^[a-f0-9]{64}$/.test(d.csrf))throw Error();location.replace(management);}catch{setSwitching(false);message('خروج تأیید نشد. برای بررسی نشست به صفحه ورود بروید. ');const a=make('a','btn','بررسی نشست');a.href=management;navMessage.append(a);}};
+ extraLogout.onclick=async()=>{if(!shellCsrf||switching||sessionBlocked||!mayLeave())return;const token=shellCsrf;setSwitching(true);lifecycle.dispose();main.hidden=true;session({authenticated:false});try{const r=await fetch('api/logout',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':token},body:'{}'});const d=await r.json();if(!r.ok||d.authenticated!==false||typeof d.csrf!=='string'||!/^[a-f0-9]{64}$/.test(d.csrf))throw Error();location.replace(management);}catch{setSwitching(false);message('خروج تأیید نشد. برای بررسی نشست به صفحه ورود بروید. ');const a=make('a','btn','بررسی نشست');a.href=management;navMessage.append(a);}};
  const storageKey='sokna-ui-theme:'+location.pathname.replace(/[^/]+$/,'');let preference='system';try{preference=localStorage.getItem(storageKey)||'system';}catch{}
  if(!['system','light','dark'].includes(preference))preference='system';const media=matchMedia('(prefers-color-scheme: dark)');
  function applyTheme(){const effective=preference==='system'?(media.matches?'dark':'light'):preference;doc.documentElement.dataset.theme=effective;const msg={system:'پوسته: تنظیم دستگاه',light:'پوسته: روشن',dark:'پوسته: تاریک'}[preference];theme.setAttribute('aria-label',msg+'؛ تغییر');theme.title=msg;}
  theme.onclick=()=>{preference={system:'light',light:'dark',dark:'system'}[preference];try{localStorage.setItem(storageKey,preference);}catch{}applyTheme();};media.addEventListener?.('change',applyTheme);applyTheme();
- const narrow=matchMedia('(max-width: 1023px)');let open=false;const compactKey=storageKey.replace('theme:','navigation:');try{body.classList.toggle('product-compact',localStorage.getItem(compactKey)==='compact');}catch{}
- function close(focus=false){open=false;body.classList.remove('product-menu-open');scrim.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label',narrow.matches?'باز کردن منو':body.classList.contains('product-compact')?'گسترش منو':'جمع کردن منو');if(!narrow.matches)toggle.setAttribute('aria-expanded',String(!body.classList.contains('product-compact')));side.inert=narrow.matches;if(focus)toggle.focus();}
- function menu(){if(!narrow.matches){body.classList.toggle('product-compact');try{localStorage.setItem(compactKey,body.classList.contains('product-compact')?'compact':'full');}catch{}toggle.setAttribute('aria-expanded',String(!body.classList.contains('product-compact')));toggle.setAttribute('aria-label',body.classList.contains('product-compact')?'گسترش منو':'جمع کردن منو');return;}if(open){close(true);return;}open=true;side.inert=false;body.classList.add('product-menu-open');scrim.hidden=false;toggle.setAttribute('aria-expanded','true');toggle.setAttribute('aria-label','بستن منو');side.querySelector('a:not([hidden])')?.focus();}
- close();toggle.onclick=menu;menuClose.onclick=scrim.onclick=()=>close(true);narrow.addEventListener?.('change',()=>{close();side.inert=narrow.matches;});
+ const narrow=matchMedia('(max-width: 1023px)');let open=false,switching=false,sessionBlocked=false,sessionChecking=false;const compactKey=storageKey.replace('theme:','navigation:');try{body.classList.toggle('product-compact',localStorage.getItem(compactKey)==='compact');}catch{}
+ function drawerAccess(){header.inert=open;main.inert=open||switching||sessionBlocked;doc.querySelector('.skip-link').inert=open;const msg=doc.querySelector('.shell-navigation-message');if(msg)msg.inert=open;side.inert=sessionBlocked||narrow.matches&&!open;if(open){side.setAttribute('role','dialog');side.setAttribute('aria-modal','true');}else{side.removeAttribute('role');side.removeAttribute('aria-modal');}}
+ function close(focus=false){open=false;body.classList.remove('product-menu-open');scrim.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label',narrow.matches?'باز کردن منو':body.classList.contains('product-compact')?'گسترش منو':'جمع کردن منو');if(!narrow.matches)toggle.setAttribute('aria-expanded',String(!body.classList.contains('product-compact')));drawerAccess();if(focus)toggle.focus();}
+ function menu(){if(!narrow.matches){body.classList.toggle('product-compact');try{localStorage.setItem(compactKey,body.classList.contains('product-compact')?'compact':'full');}catch{}toggle.setAttribute('aria-expanded',String(!body.classList.contains('product-compact')));toggle.setAttribute('aria-label',body.classList.contains('product-compact')?'گسترش منو':'جمع کردن منو');return;}if(open){close(true);return;}if(sessionBlocked||switching)return;open=true;drawerAccess();body.classList.add('product-menu-open');scrim.hidden=false;toggle.setAttribute('aria-expanded','true');toggle.setAttribute('aria-label','بستن منو');(side.querySelector('a[aria-current=page]:not([hidden])')||side.querySelector('a:not([hidden])')||menuClose).focus();}
+ close();toggle.onclick=menu;menuClose.onclick=scrim.onclick=()=>close(true);narrow.addEventListener?.('change',()=>close());
  doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&open){e.preventDefault();close(true);}if(e.key==='Tab'&&open){const links=[menuClose,...side.querySelectorAll('a:not([hidden])')].filter(e=>!e.disabled);if(!links.length)return;if(!side.contains(doc.activeElement)){e.preventDefault();links[0].focus();}else if(e.shiftKey&&doc.activeElement===links[0]){e.preventDefault();links.at(-1).focus();}else if(!e.shiftKey&&doc.activeElement===links.at(-1)){e.preventDefault();links[0].focus();}}});
  const syncBrand=()=>{const src=header.querySelector('.context img'),n=header.querySelector('.context b'),pr=header.querySelector('.context .product');if(src&&img.src!==src.src)img.src=src.src;if(n)bn.textContent=n.textContent;if(pr)bp.textContent=pr.textContent;};new MutationObserver(syncBrand).observe(header.querySelector('.context')||header,{attributes:true,childList:true,subtree:true,characterData:true});syncBrand();
- const dt=new Intl.DateTimeFormat('fa-IR-u-ca-persian',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tehran'});const tick=()=>time.textContent=dt.format(new Date());tick();setInterval(tick,60000);
- function session(s){const auth=s?.authenticated===true;shellCsrf=auth&&typeof s.csrf==='string'&&/^[a-f0-9]{64}$/.test(s.csrf)?s.csrf:'';extraLogout.hidden=!(shellCsrf&&['brand.html','maintenance.html'].includes(active));body.classList.toggle('product-auth',auth);side.hidden=!auth;toggle.hidden=!auth;for(const {a,cap,url} of navItems)a.hidden=!auth||!!cap&&!(s[cap]===true||(s[cap]===undefined&&url===active));for(const g of nav.querySelectorAll('.nav-group')){let el=g.nextElementSibling,visible=false;while(el&&!el.classList.contains('nav-group')){if(!el.hidden)visible=true;el=el.nextElementSibling;}g.hidden=!visible;}if(!auth)close();side.inert=narrow.matches&&!open;}
+ const sessionCaps=[...new Set(routes.map(r=>r[3]).filter(Boolean).concat(['staff_lifecycle','ticket_management','sms_report','sms_poll','payment_poll','provider_settings']))];
+ const signature=s=>sessionCaps.map(k=>s[k]===true?'1':s[k]===false?'0':'-').join('');let shellCaps='';
+ function session(s){const auth=s?.authenticated===true;shellCaps=auth?signature(s):'';shellCsrf=auth&&typeof s.csrf==='string'&&/^[a-f0-9]{64}$/.test(s.csrf)?s.csrf:'';extraLogout.hidden=!(shellCsrf&&['brand.html','maintenance.html'].includes(active));body.classList.toggle('product-auth',auth);side.hidden=!auth;toggle.hidden=!auth;for(const {a,cap,url} of navItems)a.hidden=!auth||!!cap&&!(s[cap]===true||(s[cap]===undefined&&url===active));for(const g of nav.querySelectorAll('.nav-group')){let el=g.nextElementSibling,visible=false;while(el&&!el.classList.contains('nav-group')){if(!el.hidden)visible=true;el=el.nextElementSibling;}g.hidden=!visible;}if(!auth)close();drawerAccess();}
  // A single, release-bound document for the administrative pages. Only page controllers
  // are remounted; the public site and the independent maintenance gateways remain real links.
  function createLifecycle(){
@@ -79,13 +81,13 @@
  function destination(url){const u=new URL(url,location.href),name=resource(u);if(!internal.has(name))return null;const allowed=direct?['name']:[];if(name==='events.html'){allowed.push('manage');if(u.searchParams.get('manage')!=='1'||u.searchParams.getAll('manage').length!==1)return null;}if([...u.searchParams.keys()].some(k=>!allowed.includes(k))||u.hash&&!/^#event=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(u.hash))return null;return {u,name};}
  const commonStyles=new Set(['tokens.css','components.css']);
  const loadedHelpers=new Set([...doc.querySelectorAll('script[src]')].map(e=>resource(new URL(e.src,location.href))).filter(n=>helpers.has(n)));
- let switching=false,committedUrl=location.href,index=0,restoring=false;
+ let committedUrl=location.href,index=0,restoring=false;
  const scrolls=new Map();const key='soknaAdminNav',documentId=crypto.randomUUID?.()||String(Date.now())+Math.random();
  const navMessage=make('p','shell-navigation-message');navMessage.hidden=true;navMessage.setAttribute('role','status');navMessage.setAttribute('aria-live','polite');header.after(navMessage);
  function message(s){navMessage.textContent=s;navMessage.hidden=!s;}
  function guardState(){try{return lifecycle.state();}catch{return 'busy';}}
  function mayLeave(ask=true){const state=guardState();if(state==='ready')return true;if(state==='draft'){if(ask)return window.confirm('تغییرات ذخیره نشده‌اند. از این صفحه خارج می‌شوید؟');return true;}close(true);message(state==='pending'?'ابتدا نتیجه درخواست قبلی را در همین صفحه تعیین تکلیف کنید.':'عملیات جاری هنوز تمام نشده است.');return false;}
- function setSwitching(v){switching=v;body.classList.toggle('product-switching',v);main.inert=v;actions.inert=v;header.setAttribute('aria-busy',String(v));if(v)close();}
+ function setSwitching(v){switching=v;body.classList.toggle('product-switching',v);actions.inert=v||sessionBlocked;header.setAttribute('aria-busy',String(v||sessionBlocked));if(v)close();else drawerAccess();}
  function setActive(name){active=name;for(const {a,url} of navItems){if(url===name)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}title.textContent=main.querySelector('h1')?.textContent||'سامانه';}
  function checkedAsset(raw,from,allowed){const u=new URL(raw,from),name=resource(u),keys=direct?['name','sokna_release']:['sokna_release'];if(!allowed.has(name)||u.hash||u.searchParams.getAll('sokna_release').length!==1||u.searchParams.get('sokna_release')!==stamp||[...u.searchParams.keys()].some(k=>!keys.includes(k)))throw Error('asset identity');return {name,url:u.href};}
  function loadScript(asset){return new Promise((ok,no)=>{const s=doc.createElement('script');s.src=asset.url;s.async=false;const timer=setTimeout(()=>{s.remove();no(Error('script timeout'));},15000);s.onload=()=>{clearTimeout(timer);ok();};s.onerror=()=>{clearTimeout(timer);s.remove();no(Error('script load'));};doc.head.append(s);});}
@@ -93,7 +95,7 @@
  function historyMark(){return {documentId,index};}
  function restoreHistory(target){if(Number.isSafeInteger(target)&&target!==index){restoring=true;history.go(index-target);}else history.replaceState({...history.state,[key]:historyMark()},'',committedUrl);}
  async function navigate(dest,{pop=false,targetIndex=null}={}){
-  if(switching||restoring){if(pop)restoreHistory(targetIndex);return;}
+  if(switching||restoring||sessionBlocked){if(pop)restoreHistory(targetIndex);return;}
   if(dest.u.href===committedUrl&&!pop){close();message('');return;}
   if(!mayLeave()){if(pop)restoreHistory(targetIndex);return;}
   scrolls.set(index,window.scrollY);message('');setSwitching(true);let committed=false;const staged=[];const aborter=new AbortController();const timeout=setTimeout(()=>aborter.abort(),15000);
@@ -140,6 +142,31 @@
   }finally{clearTimeout(timeout);}
  }
  function rememberRoute(){if(!switching)committedUrl=location.href;}
+ // The events controller already verifies its own session on foreground return, including
+ // its durable pending-write ledger. Other pages need the same identity boundary.
+ // Never treat a failed read as logout or retry a mutation; retain the current draft behind
+ // the read-only verification state. A changed identity must not inherit the previous DOM.
+ const sessionDialog=make('dialog','shell-session-dialog');sessionDialog.id='shell-session-check';sessionDialog.setAttribute('aria-labelledby','shell-session-title');
+ const sessionTitle=make('h2','','بررسی نشست');sessionTitle.id='shell-session-title';sessionTitle.tabIndex=-1;const sessionNote=make('p','muted');sessionNote.setAttribute('role','status');const sessionRetry=make('button','btn primary','بررسی دوباره نشست');sessionRetry.type='button';sessionRetry.id='shell-session-retry';sessionRetry.hidden=true;sessionRetry.onclick=()=>void verifyForeground();sessionDialog.append(sessionTitle,sessionNote,sessionRetry);sessionDialog.addEventListener('cancel',e=>e.preventDefault());body.append(sessionDialog);let returnFocus=null;
+ function sessionShield(on){if(on&&!sessionBlocked)returnFocus=doc.activeElement;sessionBlocked=on;body.classList.toggle('product-session-check',on);if(on)close();actions.inert=on||switching;toggle.disabled=on;header.setAttribute('aria-busy',String(on||switching));drawerAccess();if(on){if(!sessionDialog.open)sessionDialog.showModal();sessionTitle.focus();}else{if(sessionDialog.open)sessionDialog.close();if(returnFocus?.isConnected&&!returnFocus.closest('[hidden]'))returnFocus.focus({preventScroll:true});returnFocus=null;}}
+ async function verifyForeground(){
+  if(doc.hidden||switching||sessionChecking||!shellCsrf||active==='events.html')return;
+  const owner=shellCsrf,caps=shellCaps,page=lifecycle;sessionChecking=true;sessionRetry.hidden=true;sessionNote.textContent='در حال بررسی نشست…';sessionShield(true);
+  const aborter=new AbortController(),timeout=setTimeout(()=>aborter.abort(),10000);
+  try{
+   const r=await fetch('api/session',{credentials:'same-origin',cache:'no-store',signal:aborter.signal});if(!r.ok)throw Error('session');const v=await r.json();
+   if(typeof v.authenticated!=='boolean'||typeof v.csrf!=='string'||!/^[a-f0-9]{64}$/.test(v.csrf))throw Error('session');
+   if(page!==lifecycle||owner!==shellCsrf){sessionShield(false);return;}
+   if(!v.authenticated||v.csrf!==owner||signature(v)!==caps){
+    // Do not infer the result of an in-flight write. Existing server receipt/fence and
+    // sessionStorage records remain authoritative; discard only the old account's DOM.
+    main.hidden=true;try{lifecycle.dispose();session({authenticated:false});}finally{location.replace(management);}return;
+   }
+   sessionShield(false);
+  }catch{if(page!==lifecycle||owner!==shellCsrf){sessionShield(false);return;}sessionNote.textContent='نشست قابل تأیید نیست. برای ادامه، ارتباط را دوباره بررسی کنید.';sessionRetry.hidden=false;sessionRetry.focus();}
+  finally{clearTimeout(timeout);sessionChecking=false;}
+ }
+ doc.addEventListener('visibilitychange',()=>{if(!doc.hidden)void verifyForeground();});
  // Only signed installed pages activate soft navigation. Non-installed/legacy static
  // pages and independent control gateways retain their ordinary browser semantics.
  if(stamp&&destination(location.href)){

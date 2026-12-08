@@ -162,7 +162,7 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
                 session_route=lambda value:route_is(value,'session')
                 page.route(session_route,lambda route:route.abort('failed'));page.reload();expect(page.locator('#session-retry')).to_be_visible();expect(page.locator('#work')).to_be_hidden();expect(page.locator('#new')).to_be_disabled();expect(page.locator('#event-statusbar')).to_be_hidden();page.unroute(session_route);page.locator('#session-retry').click();expect(page.locator('#new')).to_be_enabled();expect(page.locator('#session-status')).to_be_hidden();check(db+' session transport failure hides protected workspace and supports read-only recovery',True)
                 if authentication_regression:
-                    manager_url=page.url;other=ctx.new_page();other.goto(manager_url);expect(other.locator('#new')).to_be_enabled();other.locator('#logout').click();expect(other.locator('#login')).to_be_visible();other.close();page.reload();clean_login();login(cfg['admin_password']);expect(page.locator('#new')).to_be_enabled();check(db+' second tab logout clears session and clean re-login succeeds',True)
+                    manager_url=page.url;other=ctx.new_page();screen='brand.html' if db=='sz_v3_browser_rewrite' else 'maintenance.html';other.goto(url+'asset.php?name='+screen);expect(other.locator('#brand-form' if screen=='brand.html' else '#offsite-panel')).to_be_visible();other.wait_for_function("window.SoknaPage.current().state()==='ready'");other.locator('#shell-extra-logout').click();expect(other.locator('#login')).to_be_visible();expect(other.locator('.product-sidebar')).to_be_hidden();other.close();page.reload();clean_login();login(cfg['admin_password']);expect(page.locator('#new')).to_be_enabled();check(db+' second tab logout from '+screen+' clears session and clean re-login succeeds',True)
                     page.locator('#logout').click();clean_login();login(cfg['admin_password']);expect(page.locator('#new')).to_be_enabled();expect(page.locator('#note')).to_be_hidden();check(db+' logout and re-login do not leave previous messages',True)
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-manager.png')))
                 check(db+' browser actual login after automatic selection',not errors and page.locator('body').is_visible());eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture);check(db+' E-UX browser no JS errors',not errors)
@@ -206,7 +206,10 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
             if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-'+str(width)+'-'+str(n)+'.png')),full_page=True,animations='disabled')
         link('گزارش‌ها')
         if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-'+str(width)+'-menu.png')),animations='disabled')
-        if width<1024:p.locator('.shell-menu-close').click();expect(p.locator('.shell-toggle')).to_have_attribute('aria-expanded','false')
+        if width<1024:
+            expect(p.locator('.product-sidebar')).to_have_attribute('aria-modal','true');expect(p.locator('.product-nav-link[aria-current=page]')).to_be_focused();check(db+' G01 drawer isolates background',p.evaluate("document.querySelector('main').inert&&document.querySelector('.topbar').inert&&document.querySelector('.skip-link').inert"))
+            p.locator('.shell-menu-close').focus();p.keyboard.press('Shift+Tab');expect(p.locator('.product-nav-link:not([hidden])').last).to_be_focused();p.keyboard.press('Tab');expect(p.locator('.shell-menu-close')).to_be_focused();p.keyboard.press('Escape');expect(p.locator('.shell-toggle')).to_be_focused();expect(p.locator('.shell-toggle')).to_have_attribute('aria-expanded','false');check(db+' G01 drawer focus wraps and Escape restores trigger',p.evaluate("!document.querySelector('main').inert&&!document.querySelector('.topbar').inert"))
+            p.locator('.shell-toggle').click();p.locator('.shell-menu-close').click();expect(p.locator('.shell-toggle')).to_be_focused()
     # Unsaved event changes: reject navigation, retain input; explicitly discard and leave.
     p.locator('#new').click();p.locator('#title').fill('پیش‌نویس آزمایشی ناوبری')
     p.once('dialog',lambda d:d.dismiss());link('گزارش‌ها').click();expect(p.locator('#title')).to_have_value('پیش‌نویس آزمایشی ناوبری');ready_name=p.locator('.product-nav-link[aria-current="page"]').get_attribute('aria-label');check(db+' G01 draft cancellation preserves input',ready_name=='رویدادها')
@@ -214,7 +217,14 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
     p.evaluate('history.back()');ready('رویدادها','#work');expect(p.locator('#editor')).to_be_hidden()
     p.evaluate('history.forward()');ready('گزارش‌ها','#work')
     # One shared theme button and preferences retained across controller changes.
-    theme=p.locator('.shell-theme');theme.click();mode=p.locator('html').get_attribute('data-theme');go('هویت سامانه','#brand-form');expect(p.locator('html')).to_have_attribute('data-theme',mode);go('گزارش‌ها','#work')
+    theme=p.locator('.shell-theme');theme.click();mode=p.locator('html').get_attribute('data-theme');go('هویت سامانه','#brand-form');expect(p.locator('html')).to_have_attribute('data-theme',mode)
+    # Foreground retry is read-only and keeps the same actor's draft; no inferred logout.
+    p.bring_to_front();p.locator('#brand-name').fill('پیش‌نویس هنگام قطع ارتباط');p.locator('#brand-name').focus()
+    session_route=lambda value:urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['session'] or urllib.parse.urlsplit(value).path.endswith('/api/session')
+    p.route(session_route,lambda route:route.abort('failed'));p.evaluate("document.dispatchEvent(new Event('visibilitychange'))");expect(p.locator('#shell-session-retry')).to_be_visible();expect(p.locator('#shell-session-retry')).to_be_focused();expect(p.locator('#brand-form')).to_be_hidden();check(db+' G01 foreground failure shields protected draft',p.locator('#brand-name').input_value()=='پیش‌نویس هنگام قطع ارتباط')
+    if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-session-unavailable.png')),animations='disabled')
+    p.unroute(session_route);p.locator('#shell-session-retry').click();expect(p.locator('#shell-session-check')).to_be_hidden();expect(p.locator('#brand-name')).to_have_value('پیش‌نویس هنگام قطع ارتباط');expect(p.locator('#brand-name')).to_be_focused();check(db+' G01 same-session read retry preserves draft and focus',True)
+    p.once('dialog',lambda d:d.accept());p.locator('#brand-reload').click();p.wait_for_function("window.SoknaPage.current().state()==='ready'");go('گزارش‌ها','#work')
     # Aborted destination fetch cannot replace the old page, history or shell.
     target=link('کاربران و دسترسی').get_attribute('href');target=urllib.parse.urljoin(p.url,target)
     p.route(target,lambda route:route.abort());link('کاربران و دسترسی').click();expect(p.locator('.shell-navigation-message')).to_be_visible();ready('گزارش‌ها','#work');p.unroute(target);go('کاربران و دسترسی','#work')
