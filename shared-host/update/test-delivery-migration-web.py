@@ -110,7 +110,9 @@ with sync_playwright() as p:
  if not page.locator("#recovery-list").is_visible():page.locator("#recovery-panel > summary").click()
  expect(page.locator("#recovery-list")).to_be_visible()
  expect(page.locator("#recovery-summary")).to_contain_text("فعال‌سازی خدمات خارجی هنوز مسدود")
- page.locator("#recovery-list").click();expect(page.locator("#recovery-inventory")).to_have_text("[]")
+ page.locator("#recovery-list").click();expect(page.locator("#recovery-inventory")).to_have_text("رکوردی در این فهرست وجود ندارد.");expect(page.locator("#recovery-next")).to_be_hidden();expect(page.locator("#recovery-copy")).to_be_visible()
+ with page.expect_download() as downloaded:page.locator("#recovery-copy").click()
+ export=Path(downloaded.value.path());assert json.loads(export.read_text())=={"kind":"payment","rows":[],"next":None};check("readable recovery empty state preserves exact JSON export",True)
  review=api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)
  check("installed recovery view exposes authenticated cutoff and empty external inventory",review["counts"]=={"payment":0,"refund":0,"sms":0} and not review["full_history_required"] and len(review["source"]["archive_sha256"])==64)
  # A mistaken external reference is persisted and keeps the existing gate closed.
