@@ -2,6 +2,8 @@
 (()=>{
 const lifecycle=window.SoknaPage.current();
 const $=id=>document.getElementById(id),show=(id,v)=>$(id).hidden=!v,fa=n=>n.toLocaleString('fa-IR');
+const paymentTimeFormat=new Intl.DateTimeFormat('fa-IR-u-ca-persian',{dateStyle:'short',timeStyle:'medium',timeZone:'Asia/Tehran'});
+function paymentTime(value){const d=new Date(value);return typeof value==='string'&&Number.isFinite(d.getTime())?paymentTimeFormat.format(d)+' (تهران)':'زمان نامعتبر';}
 let smsPollReady=false;let csrf='',auth=false,busy=false,receiptEvent=null;
 const statusLabels={draft:'پیش‌نویس',scheduled:'برنامه‌ریزی‌شده',active:'فعال',completed:'پایان‌یافته',cancelled:'لغوشده'};
 function note(msg,error=false){const login=!$('login').hidden;$('login-note').textContent=login?msg:'';show('login-note',login&&!!msg);$('login-note').classList.toggle('error',error);show('note',!login&&!!msg);$('note').textContent=login?'':msg;$('note').classList.toggle('error',error);}
@@ -102,8 +104,8 @@ window.SoknaPaymentWorklist=(()=>{
   if(event!==ev||stamp!==g||r.intent!==id)return;
   detail=r;const target=$('payment-evidence');
   target.append(line('وضعیت: '+(states[r.state]||'—')+(r.review?' · نیازمند بررسی':'')),line('درگاه: '+r.provider+' · مرجع: '+(r.authority||'ثبت نشده')+' · رسید: '+(r.receipt||'ثبت نشده')));
-  for(const o of r.observations)target.append(line(new Date(o.observed_at).toLocaleString('fa-IR')+' · '+({verified:'پاسخ تأییدشده',unknown:'نامشخص',definite_failure:'ناموفق'}[o.outcome]||o.outcome)+' · '+({eligible_to_commit:'ثبت قطعی',review:'بررسی لازم',credited_unchanged:'حفظ رسید',failed_unchanged:'حفظ وضعیت',unknown:'نامشخص',failed:'ناموفق'}[o.decision]||o.decision)+(o.coordinates_match?'':' · اطلاعات مرجع ناسازگار')+(o.amount_irr?' · '+money(o.amount_irr)+' تومان':'')));
-  for(const n of r.notes)target.append(line(new Date(n.created_at).toLocaleString('fa-IR')+' · یادداشت: '+n.reason));
+  for(const o of r.observations)target.append(line(paymentTime(o.observed_at)+' · '+({verified:'پاسخ تأییدشده',unknown:'نامشخص',definite_failure:'ناموفق'}[o.outcome]||o.outcome)+' · '+({eligible_to_commit:'ثبت قطعی',review:'بررسی لازم',credited_unchanged:'حفظ رسید',failed_unchanged:'حفظ وضعیت',unknown:'نامشخص',failed:'ناموفق'}[o.decision]||o.decision)+(o.coordinates_match?'':' · اطلاعات مرجع ناسازگار')+(o.amount_irr?' · '+money(o.amount_irr)+' تومان':'')));
+  for(const n of r.notes)target.append(line(paymentTime(n.created_at)+' · یادداشت: '+n.reason));
   $('payment-detail').hidden=false;$('payment-detail-title').focus();reviewForm.hidden=r.can_note!==true;
   reconcileForm.hidden=!(pollAllowed&&r.can_note&&r.authority);reconcileForm.elements.reconcile_operation.options[1].disabled=!(r.state==='credited'&&r.review);
  }

@@ -122,3 +122,25 @@ html[data-theme="dark"][data-brand-palette="charcoal"]{--sc-brand:#bbc9da;--sc-b
 .product-public #ticket-card .btn{min-height:44px}
 .product-public #customer-ticket-title{scroll-margin-block:16px}
 @media(max-width:480px){.product-public .customer-key-row,.product-public .customer-ticket-primary{grid-template-columns:minmax(0,1fr)}}
+
+/* Public checkout: explicit amount hierarchy, compact but readable controls. */
+.product-public #customer-price.customer-price-summary{display:grid;gap:6px;white-space:normal;line-height:1.7;padding:12px}
+.customer-price-summary p,.customer-price-summary dl,.customer-key-block p,.customer-price-breakdown dd{margin:0}
+.customer-price-event{font-weight:600;overflow-wrap:anywhere}
+.customer-price-total{display:flex;align-items:baseline;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;border-block-end:1px solid var(--sc-border);padding-block-end:6px}
+.customer-price-total strong{font-size:clamp(1.1rem,3vw,1.45rem);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.customer-price-breakdown{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;font-size:var(--sc-text-sm);align-items:baseline}
+.customer-price-breakdown dd{text-align:end;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-width:0}
+.customer-price-extra{font-size:var(--sc-text-sm);overflow-wrap:anywhere}
+.customer-key-block{display:grid;gap:6px;min-width:0}
+.product-public #customer-key{font-family:ui-monospace,monospace;font-size:.78rem;padding-inline:8px}
+.product-public .customer-key-row{grid-template-columns:minmax(0,1fr) auto}
+.product-public #customer-consent{gap:10px}
+.product-public #ticket-message:empty{display:none}
+.product-public #ticket-card .customer-task-head{flex-wrap:wrap;align-items:center;gap:8px}
+.product-public #ticket-card .customer-task-head h2{flex:1 1 auto;min-width:0}
+.product-public .customer-ticket-primary{display:flex;flex-wrap:wrap;gap:8px}
+.product-public .customer-ticket-primary #ticket-full{flex:2 1 150px}
+.product-public .customer-ticket-primary #ticket-share{flex:1 1 110px}
+.product-public .ticket-privacy,.product-public .ticket-capture-help{margin:0;line-height:1.7}
+@media(max-width:360px){.product-public .customer-key-row{grid-template-columns:minmax(0,1fr)}.customer-price-breakdown{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}}
