@@ -1,6 +1,8 @@
 'use strict';
+(()=>{
+const lifecycle=window.SoknaPage.current();
 const form=document.querySelector('#backup'),status=document.querySelector('#status'),off=document.querySelector('#offsite-form'),result=document.querySelector('#offsite-result');
-let csrf='',portable=null,offsiteBusy=false;
+let csrf='',portable=null,offsiteBusy=false,initializing=true,healthBusy=false,inventoryBusy=false;
 const date=t=>new Date(t*1000).toLocaleString('fa-IR');
 const refreshButton=document.querySelector('#refresh-health'),healthResult=document.querySelector('#health-result');
 function healthUnavailable(){
@@ -24,9 +26,9 @@ async function refresh(){
  document.querySelector('#offsite-info').textContent=h.offsite_confirmation?'آخرین تأیید مدیر: '+date(h.offsite_confirmation.confirmed_at)+'؛ زمان داده‌ها: '+date(h.offsite_confirmation.created_at):'هنوز تأیید نگهداری خارج از هاست ثبت نشده است.';
  off.hidden=!portable;off.elements.confirmed.checked=false;
 }
-(async()=>{try{const r=await fetch('api/session',{cache:'no-store'});const s=await r.json();if(r.ok)window.SoknaShell?.session(s);if(!r.ok||!s.authenticated||!s.maintenance)throw Error();csrf=s.csrf;form.elements.csrf.value=csrf;form.hidden=false;refreshButton.disabled=false;status.textContent='';status.hidden=true;await routineReady();if(s.provider_settings===true){document.querySelector('#provider-panel').hidden=false;try{await providerRefresh();}catch{document.querySelector('#provider-result').textContent='تنظیمات قابل دریافت نیست.';}}try{await refresh();}catch{healthUnavailable();healthResult.textContent='دریافت وضعیت ناموفق بود. دوباره بررسی کنید.';}}catch{status.hidden=false;status.textContent='ورود مدیر اصلی سامانه یا بررسی دوبارهٔ وضعیت لازم است.';}})();
+(async()=>{try{const r=await fetch('api/session',{cache:'no-store'});const s=await r.json();if(!r.ok||typeof s.authenticated!=='boolean'||typeof s.csrf!=='string'||!/^[a-f0-9]{64}$/.test(s.csrf))throw Error();window.SoknaShell?.session(s);if(!s.authenticated||!s.maintenance)throw Error();csrf=s.csrf;form.elements.csrf.value=csrf;form.hidden=false;refreshButton.disabled=false;status.textContent='';status.hidden=true;await routineReady();if(s.provider_settings===true){document.querySelector('#provider-panel').hidden=false;try{await providerRefresh();}catch{document.querySelector('#provider-result').textContent='تنظیمات قابل دریافت نیست.';}}try{await refresh();}catch{healthUnavailable();healthResult.textContent='دریافت وضعیت ناموفق بود. دوباره بررسی کنید.';}}catch{window.SoknaShell?.session({authenticated:false});status.hidden=false;status.textContent='ورود مدیر اصلی سامانه یا بررسی دوبارهٔ وضعیت لازم است.';}finally{initializing=false;}})();
 form.addEventListener('submit',()=>{status.hidden=false;status.textContent='درخواست ارسال شد؛ دریافت فایل را بررسی کنید. برای ثبت نگهداری خارج از هاست، پس از دریافت فایل وضعیت را به‌روز کنید.';});
-refreshButton.addEventListener('click',async()=>{refreshButton.disabled=true;healthResult.textContent='در حال بررسی…';try{await routineReady();await refresh();healthResult.textContent='وضعیت به‌روز شد.';}catch{healthUnavailable();healthResult.textContent='وضعیت قابل دریافت نیست.';}finally{refreshButton.disabled=false;}});
+refreshButton.addEventListener('click',async()=>{if(healthBusy)return;healthBusy=true;refreshButton.disabled=true;healthResult.textContent='در حال بررسی…';try{await routineReady();await refresh();healthResult.textContent='وضعیت به‌روز شد.';}catch{healthUnavailable();healthResult.textContent='وضعیت قابل دریافت نیست.';}finally{healthBusy=false;refreshButton.disabled=false;}});
 off.addEventListener('submit',async ev=>{
  ev.preventDefault();if(offsiteBusy||refreshButton.disabled||!portable||!off.elements.confirmed.checked)return;offsiteBusy=true;refreshButton.disabled=true;
  const button=off.querySelector('button');button.disabled=true;
@@ -83,7 +85,7 @@ pf.addEventListener('submit',async e=>{
  }catch{pn.textContent='رسید قطعی این درخواست دریافت نشد؛ بازخوانی وضعیت به‌تنهایی نتیجه همین درخواست را اثبات نمی‌کند.';}
  finally{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password','sms_username','payment_api_key'])pf.elements[k].value='';await readProvider();providerBusy=false;providerControls();recoveryControls();}
 });
-window.addEventListener('pagehide',()=>{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password','sms_username','payment_api_key'])pf.elements[k].value='';});
+lifecycle.on(window,'pagehide',()=>{for(const k of ['api_key','otp_template','sender','merchant_id','provider_password','sms_username','payment_api_key'])pf.elements[k].value='';});
 
 const recoveryForm=document.querySelector('#recovery-confirm'),compareForm=document.querySelector('#recovery-compare'),dismissForm=document.querySelector('#recovery-dismiss');
 let recoveryState=null,recoveryPage=null,recoveryNext=null,recoveryBusy=false;
@@ -106,10 +108,12 @@ async function recoveryRefresh(){
 async function readRecovery(){try{await recoveryRefresh();recoveryReadNote.textContent='وضعیت بازخوانی شد؛ هیچ تغییر دیگری ارسال نشد.';}catch{recoveryState=null;recoveryControls();recoveryReadNote.textContent='بازخوانی ناموفق بود؛ ثبت تغییر تا دریافت وضعیت غیرفعال است.';}}
 recoveryReadButton.onclick=async()=>{if(providerBusy||recoveryBusy)return;recoveryBusy=true;recoveryControls();providerControls();try{await readRecovery();}finally{recoveryBusy=false;recoveryControls();providerControls();}};
 async function recoveryInventory(after=null){
+ if(inventoryBusy)return;inventoryBusy=true;try{
  const kind=document.querySelector('#recovery-kind').value;
  const r=await recoveryApi({action:'inventory',kind,after,limit:30});
  recoveryPage=r;recoveryNext=r.next;document.querySelector('#recovery-next').hidden=!r.next;
  const pre=document.querySelector('#recovery-inventory');pre.hidden=false;pre.textContent=JSON.stringify(r.rows,null,2);document.querySelector('#recovery-copy').hidden=false;
+ }finally{inventoryBusy=false;}
 }
 const recoveryError=()=>{document.querySelector('#recovery-result').textContent='رسید قطعی دریافت نشد؛ قبل از تکرار، پوشش گزارش، موارد باز و وضعیت تطبیق را بررسی کنید.';};
 document.querySelector('#recovery-list').onclick=()=>recoveryInventory().catch(recoveryError);
@@ -150,4 +154,8 @@ recoveryForm.onsubmit=async e=>{
  }catch{recoveryError();}
  finally{f.review_password.value='';await readProvider();await readRecovery();recoveryBusy=false;recoveryControls();providerControls();}
 };
-window.addEventListener('pagehide',()=>{recoveryForm.reset();compareForm.reset();dismissForm.reset();recoveryPage=null;recoveryState=null;document.querySelector('#recovery-inventory').textContent='';});
+lifecycle.on(window,'pagehide',()=>{recoveryForm.reset();compareForm.reset();dismissForm.reset();recoveryPage=null;recoveryState=null;document.querySelector('#recovery-inventory').textContent='';});
+
+lifecycle.guard(()=>initializing||healthBusy||offsiteBusy||providerBusy||recoveryBusy||inventoryBusy?'busy':Array.from(document.querySelectorAll('main input,main select,main textarea')).some(e=>!e.closest('[hidden]')&&e.type!=='hidden'&&e.name!=='csrf'&&(e.type==='checkbox'?e.checked!==e.defaultChecked:e.type==='file'?e.files.length>0:e.tagName==='SELECT'?Array.from(e.options).some(o=>o.selected!==o.defaultSelected)&&e.selectedIndex>0:e.value!==e.defaultValue))?'draft':'ready');
+
+})();

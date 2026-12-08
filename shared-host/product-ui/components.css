@@ -69,3 +69,9 @@ html[data-theme="dark"][data-brand-palette="charcoal"]{--sc-brand:#bbc9da;--sc-b
 
 /* EUX17: context-specific recovery actions and catalog hierarchy. */
 .brand-recovery-actions:has(>button[hidden]){display:none}.product-public .event-cards:not(.catalog-detail-mode){grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}.product-public .catalog-detail-mode h1{font-size:clamp(23px,3vw,34px);line-height:1.55}.product-public .public-intro[hidden]{display:none}.product-public #manage-entry{font-size:.875rem;background:transparent;border-color:transparent}.product-public .actions:has(>#all[hidden]):has(>#catalog-retry[hidden]){display:none}
+
+/* G01: the shell is persistent; only show navigation feedback when needed. */
+.shell-navigation-message{position:sticky;inset-block-start:68px;z-index:11;margin:0;padding:10px var(--product-shell-gap);background:var(--sc-surface-subtle);border-block-end:1px solid var(--sc-border);color:var(--sc-text);font-size:13px}
+.product-switching .topbar{cursor:progress}.product-switching .product-nav-link{cursor:progress}.product-sidebar .product-nav-link:focus-visible{outline:2px solid var(--sc-focus);outline-offset:2px}
+@media(max-width:1023px){.shell-navigation-message{inset-block-start:60px;padding:8px 14px}}
+@media print{.shell-navigation-message{display:none!important}}

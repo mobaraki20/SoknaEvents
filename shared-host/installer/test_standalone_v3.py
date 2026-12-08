@@ -171,6 +171,54 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
                 ctx.close()
         finally:browser.close()
 
+def g01_navigation(ctx,url,db,check,evidence,eid):
+    """Installed-product navigation, using the existing authenticated synthetic fixture."""
+    from playwright.sync_api import expect
+    p=ctx.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)))
+    p.goto(url+'asset.php?name=events.html&manage=1');expect(p.locator('#new')).to_be_enabled();expect(p.locator('#work')).to_be_visible()
+    p.evaluate("window.__g01={side:document.querySelector('.product-sidebar'),head:document.querySelector('.topbar'),origin:performance.timeOrigin}")
+    requests=[]
+    def record(r):
+        u=urllib.parse.urlsplit(r.url);route=urllib.parse.parse_qs(u.query).get('route',[''])[0]
+        if r.method=='GET' and (route=='session' or u.path.endswith('/api/session')):requests.append('session')
+    p.on('request',record)
+    def ready(name,selector):
+        expect(p.locator('.product-nav-link[aria-current="page"]')).to_have_attribute('aria-label',name)
+        expect(p.locator(selector)).to_be_visible()
+        p.wait_for_function("!document.querySelector('main').inert && window.SoknaPage.current().state()==='ready'")
+        check(db+' G01 same document '+name,p.evaluate("window.__g01.side===document.querySelector('.product-sidebar')&&window.__g01.head===document.querySelector('.topbar')&&window.__g01.origin===performance.timeOrigin&&document.querySelectorAll('.product-nav-link[aria-current=page]').length===1"))
+        check(db+' G01 viewport '+name,p.evaluate("document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+1"))
+    def link(name):
+        if p.viewport_size['width']<1024 and p.locator('.shell-toggle').get_attribute('aria-expanded')!='true':p.locator('.shell-toggle').click()
+        a=p.locator('.product-nav-link[aria-label="'+name+'"]')
+        expect(a).to_be_visible();return a
+    def go(name,selector):
+        before=len(requests);link(name).click();ready(name,selector);check(db+' G01 fresh destination session '+name,len(requests)>before)
+    pages=[('ثبت‌نام‌ها','#work'),('پذیرش','#work'),('گزارش‌ها','#work'),('کاربران و دسترسی','#work'),('هویت سامانه','#brand-form'),('نگهداری','#offsite-panel'),('رویدادها','#work')]
+    for width,height in [(390,844),(1440,1000)]:
+        p.set_viewport_size({'width':width,'height':height})
+        for n,(name,selector) in enumerate(pages):
+            go(name,selector)
+            if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-'+str(width)+'-'+str(n)+'.png')),full_page=True,animations='disabled')
+        link('گزارش‌ها')
+        if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-'+str(width)+'-menu.png')),animations='disabled')
+        if width<1024:p.locator('.shell-toggle').click()
+    # Unsaved event changes: reject navigation, retain input; explicitly discard and leave.
+    p.locator('#new').click();p.locator('#title').fill('پیش‌نویس آزمایشی ناوبری')
+    p.once('dialog',lambda d:d.dismiss());link('گزارش‌ها').click();expect(p.locator('#title')).to_have_value('پیش‌نویس آزمایشی ناوبری');ready_name=p.locator('.product-nav-link[aria-current="page"]').get_attribute('aria-label');check(db+' G01 draft cancellation preserves input',ready_name=='رویدادها')
+    p.once('dialog',lambda d:d.accept());go('گزارش‌ها','#work')
+    p.evaluate('history.back()');ready('رویدادها','#work');expect(p.locator('#editor')).to_be_hidden()
+    p.evaluate('history.forward()');ready('گزارش‌ها','#work')
+    # Aborted destination fetch cannot replace the old page, history or shell.
+    target=link('کاربران و دسترسی').get_attribute('href');target=urllib.parse.urljoin(p.url,target)
+    p.route(target,lambda route:route.abort());link('کاربران و دسترسی').click();expect(p.locator('.shell-navigation-message')).to_be_visible();ready('گزارش‌ها','#work');p.unroute(target);go('کاربران و دسترسی','#work')
+    # Camera resource is really acquired from a test canvas and released on exit.
+    go('پذیرش','#work');p.evaluate("""()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const g=c.getContext('2d');g.fillRect(0,0,640,480);const stream=c.captureStream(10);window.__g01Track=stream.getVideoTracks()[0];Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>stream,configurable:true});}""")
+    p.locator('#camera').click();expect(p.locator('#camera-video')).to_be_visible();go('رویدادها','#work');check(db+' G01 camera track released',p.evaluate("window.__g01Track.readyState==='ended'&& !document.getElementById('camera-video')"))
+    # All previous assertions use the same DOM shell, not a document reload.
+    check(db+' G01 no JavaScript page errors',not errors);p.close()
+
+
 def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     """Real browser against installed synthetic product. A canvas video stream carries a real product QR through jsQR, not a physical camera. No real services or owner data."""
     from playwright.sync_api import expect
@@ -348,6 +396,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     fresh=ctx.new_page();fresh.goto(urllib.parse.urljoin(url,shortcuts['staff']));expect(fresh.locator('#event')).to_have_value(eid);manual_source(fresh);fresh.locator('#token').fill(group_token);fresh.locator('#scan button[type=submit]').click();expect(fresh.locator('#ticket-status')).to_have_text('استفاده شده');expect(fresh.locator('#admission-history')).to_be_visible();expect(fresh.locator('#admission-history-rows')).to_contain_text('۲ نفر');expect(fresh.locator('#admit')).to_be_hidden();check(db+' fresh tab reads exact committed group without local marker',len(admissions)==1);fresh.evaluate('async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));}');check(db+' loaded admission history remains in viewport bounds',fresh.evaluate('document.documentElement.scrollWidth<=innerWidth+1'));
     if evidence is not None:fresh.screenshot(path=str(evidence/(db+'-eux-staff-history-loaded.png')),full_page=True,animations='disabled')
     fresh.close()
+    g01_navigation(ctx,url,db,check,evidence,eid)
     # Public catalog with fresh session (no manager cookie).
     public=ctx.browser.new_context(ignore_https_errors=True,viewport=page.viewport_size);p=public.new_page();p.goto(url);expect(p.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');expect(p.locator('#manage-entry')).to_be_visible();public.close();page.goto(url);expect(page.locator('#public-events')).to_contain_text('رویداد آزمایشی ساده');shot('public');page.goto(asset('events-public.html')+'#'+e['slug']);expect(page.get_by_role('button',name='انتخاب بلیت و ثبت‌نام')).to_be_visible();expect(page.locator('.public-intro')).to_be_hidden();expect(page.locator('#public-events h1')).to_have_text('رویداد آزمایشی ساده');shot('public-detail');page.get_by_role('button',name='انتخاب بلیت و ثبت‌نام').click();check(db+' public detail has direct checkout action',True)
 

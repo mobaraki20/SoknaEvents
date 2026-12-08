@@ -9,11 +9,11 @@ function fixture(routes){
  for(const m of html.matchAll(/<([a-z0-9]+)\b([^>]*\bid="([^"]+)"[^>]*)>/gi)){let e=new Element(m[3],m[1],/\bhidden\b/.test(m[2]));const v=m[2].match(/\bvalue="([^"]*)"/);if(v)e.value=v[1];nodes.set(e.id,e);}
  const $=id=>{assert(nodes.has(id),'missing DOM '+id);return nodes.get(id);};
  const document={getElementById:$,querySelectorAll:s=>s==='button,input,select,textarea'?[...nodes.values()].filter(e=>['BUTTON','INPUT','SELECT','TEXTAREA'].includes(e.tagName)):[],createElement:t=>new Element('',t),addEventListener:(n,fn)=>docEvents[n]=fn,hidden:false};
- const window={SoknaShell:{session(){}},addEventListener:(n,fn)=>events[n]=fn};
+ const window={SoknaShell:{session(){}},addEventListener:(n,fn)=>events[n]=fn};let guard=()=> 'busy';const lifecycle={on:(target,n,fn)=>target.addEventListener(n,fn),guard:fn=>guard=fn,disposing:false};window.SoknaPage={current:()=>lifecycle};
  const fetch=async(path,opts)=>{let key=path.replace(/^api\//,'');calls.push({key,method:opts.method||'GET',csrf:opts.headers?.['X-CSRF-Token'],body:opts.body?JSON.parse(opts.body):null});let response=routes[key];if(Array.isArray(response))response=response.shift();if(typeof response==='function')response=await response();if(!response)throw Error('unexpected API '+key);if(response.reject)throw Error('network');return {status:response.status,ok:response.status===200,json:async()=>{if(response.malformed)throw Error('bad json');return response.body;}};};
  vm.runInNewContext(source,{URLSearchParams,location:{search:'?manage=1'},document,window,fetch,Intl,Date,Map,Set,BigInt,Number,Array,Object,Math,RegExp,Error,JSON,String,crypto:webcrypto,TextEncoder,Uint8Array,confirm:()=>true,prompt:()=>null,navigator:{},console});
  const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
- return {$,calls,events,docEvents,document,settle,routes,async click(id){$(id).onclick();await settle();},async login(){ $('username').value='fixture';$('password').value='fixture';$('login').onsubmit({preventDefault(){}});await settle();}};
+ return {$,calls,events,docEvents,document,settle,routes,guard:()=>guard(),async click(id){$(id).onclick();await settle();},async login(){ $('username').value='fixture';$('password').value='fixture';$('login').onsubmit({preventDefault(){}});await settle();}};
 }
 const results=[];async function test(name,fn){try{await fn();results.push({name,status:'PASS'});console.log('PASS',name);}catch(e){results.push({name,status:'FAIL',detail:e.message});console.log('FAIL',name,e.message);}}
 const visible=(f,id)=>!f.$(id).hidden,locked=f=>f.$('new').disabled&&f.$('save').disabled&&f.$('save-publish').disabled&&f.$('venue-open').disabled&&f.$('offers-save').disabled;

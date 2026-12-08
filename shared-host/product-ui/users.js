@@ -1,4 +1,6 @@
 'use strict';
+(()=>{
+const lifecycle=window.SoknaPage.current();
 const $=id=>document.getElementById(id),show=(id,v)=>$(id).hidden=!v,fa=n=>n.toLocaleString('fa-IR');
 const roleNames={'stage-admission':'پذیرش','stage-report-reader':'مشاهده گزارش بدون مالی','stage-registration':'ثبت‌نام و صدور بلیت','stage-manager':'مدیر','installation-manager':'مدیر نصب سامانه'};
 const permissionNames={'admission.confirm:event':'تأیید ورود','reports.read':'مشاهده گزارش','payments.manual':'ثبت پرداخت دستی','reservations.confirm':'تأیید رزرو','reservations.write':'ثبت رزرو','tickets.distribute':'دریافت بلیت'};
@@ -47,3 +49,7 @@ $('change').onsubmit=e=>{e.preventDefault();if(busy||blocked)return;const b={man
  if(['create','password','reenable'].includes(op))b.password=$('new-pass').value;
  if(['create','role'].includes(op)){b.role=$('role').value;b.events=[...$('scopes').querySelectorAll('input:checked')].map(e=>e.value);if(!b.events.length||b.events.length>100){$('error').textContent='بین یک تا ۱۰۰ رویداد انتخاب کنید.';$('scope-search').focus();return;}}
  b.key=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');pendingIam={key:b.key,op,target:b.target,expected:b.expected};const roleName=model?.roles.find(r=>r.id===b.role)?.name;$('new-pass').value=$('manager-pass').value='';$('error').textContent='';run(async()=>{let response;try{response=staffReceipt(await request('iam/'+(op==='create'?op:'lifecycle/'+op),b),op,b);}finally{delete b.password;delete b.manager_password;}close();const message=response.changed?'تغییر ثبت شد':'نقش و رویدادها بدون تغییر باقی ماندند؛ نشست‌های قبلی باطل نشدند';try{await load();verifyDirectoryReceipt(response,op,b,roleName);note(message+'؛ فهرست از سرور دریافت شد.');}catch(e){if(e.status===401||e.status===403){clearScope();note('نشست یا مجوز تغییر کرده است. وضعیت را دوباره بررسی کنید.');}else{clear();note(message+'؛ دریافت یا تطبیق فهرست ناموفق بود. فقط فهرست را دوباره دریافت کنید.');}}},true);};run(session);
+
+lifecycle.guard(()=>busy?'busy':pendingIam?'pending':$('editor').open?'draft':'ready');
+
+})();
