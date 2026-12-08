@@ -43,10 +43,12 @@ try:
    if name=="registration":expect(page.locator(".ticket-open").first).to_be_visible()
    if name=="reports":expect(page.locator("#report")).to_be_visible()
    if name=="maintenance":
-    expect(page.locator("#backup")).to_be_visible();expect(page.locator("#health")).not_to_be_empty();expect(page.locator("#refresh-health")).to_be_enabled()
+    expect(page.locator("#backup")).to_be_visible();expect(page.locator("#health")).not_to_be_empty();page.wait_for_function("window.SoknaPage.current().state()==='ready'");expect(page.locator("#refresh-health")).to_be_hidden();expect(page.locator("#maintenance-independent")).not_to_have_attribute("open", "");expect(page.locator("#routine-note")).not_to_contain_text("در حال بررسی");check("maintenance routine route reports actual readiness",page.locator("#routine-link").is_visible() or bool(page.locator("#routine-note").inner_text().strip()))
     release=api("release");check("actual release has version",bool(release.get("product_version")));expect(page.locator("#product-info")).to_have_text(release["product_version"]);expect(page.locator("#provider-panel")).to_be_visible();expect(page.locator("#provider-form")).to_be_hidden()
     page.locator("#provider-panel summary").click();expect(page.locator("#provider-form")).to_be_visible();expect(page.locator("#provider-enable")).to_be_disabled();page.locator("#provider-panel summary").click()
-    page.locator("#refresh-health").click();expect(page.locator("#health-result")).to_have_text("وضعیت به‌روز شد.")
+    # Initial state reads automatically; deliberately fail only the status read, then retry.
+    page.route("**/api/maintenance/status",lambda route:route.abort());page.reload();expect(page.locator("#refresh-health")).to_be_visible();expect(page.locator("#refresh-health")).to_be_enabled();expect(page.locator("#health-result")).to_contain_text("قابل دریافت نیست")
+    page.unroute("**/api/maintenance/status");page.locator("#refresh-health").click();expect(page.locator("#health-result")).to_have_text("وضعیت به‌روز شد.");expect(page.locator("#refresh-health")).to_be_hidden();check("maintenance ordinary view has no global refresh; failed status permits read-only recovery",True)
     check("maintenance overview exposes independent update and emergency routes",all(ctx.request.get(root+"/"+path).status==200 for path in ("update.php","emergency.php")))
    font=page.evaluate("""async()=>{await document.fonts.load('400 16px Vazirmatn','رویداد');await document.fonts.ready;return Array.from(document.fonts).map(f=>({family:f.family,status:f.status,weight:f.weight}))}""")
    check(name+" actual Vazirmatn loaded",any(f["family"]=="Vazirmatn" and f["status"]=="loaded" for f in font))

@@ -48,7 +48,7 @@ with sync_playwright() as p:
  assert post("status",{}).json()["offsite_confirmation"] is None
  print("PASS offsite confirmation requires explicit consent, CSRF, matching receipt and manager reauthentication",flush=True)
  # Use the actual Persian management form.
- page.locator("#refresh-health").click();expect(page.locator("#portable-info")).to_contain_text(sha)
+ page.reload();expect(page.locator("#portable-info")).to_contain_text(sha);expect(page.locator("#refresh-health")).to_be_hidden()
  page.locator("#offsite-form [name='offsite_username']").fill(cfg["admin_user"])
  page.locator("#offsite-form [name='offsite_password']").fill(cfg["admin_password"])
  page.locator("#offsite-form [name='confirmed']").check()

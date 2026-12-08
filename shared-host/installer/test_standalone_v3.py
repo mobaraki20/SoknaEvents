@@ -329,8 +329,14 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         if name=='brand':expect(page.locator('#brand-form')).to_be_visible();expect(page.locator('#brand-reload')).to_be_hidden();expect(page.locator('#brand-name')).to_have_value(cfg['brand']);expect(page.locator('#brand-note')).to_be_hidden()
         if name=='users':
             expect(page.locator('#work')).to_be_visible();expect(page.locator('#note')).to_be_hidden();expect(page.locator('#refresh')).to_be_hidden();expect(page.locator('#rows')).to_contain_text('مدیر نصب سامانه');check(db+' manager role label is Persian',True)
-        if name=='maintenance':expect(page.locator('#offsite-panel')).to_be_visible();expect(page.locator('#worker-info')).not_to_have_text('')
+        if name=='maintenance':
+            expect(page.locator('#offsite-panel')).to_be_visible();expect(page.locator('#worker-info')).not_to_have_text('');page.wait_for_function("window.SoknaPage.current().state()==='ready'");expect(page.locator('#refresh-health')).to_be_hidden();expect(page.locator('#maintenance-independent')).not_to_have_attribute('open','');check(db+' G02 authenticated maintenance loads status automatically with advanced routes collapsed',True)
+            for vw in (390,1440):
+                original_view=page.viewport_size;page.set_viewport_size({'width':vw,'height':900});check(db+' G02 backup input bounded '+str(vw),page.locator('#backup [name=username]').evaluate('(e)=>e.clientWidth>=100&&e.clientWidth<=650&&document.documentElement.scrollWidth<=innerWidth+1'));page.set_viewport_size(original_view)
         shot(name)
+        if name=='maintenance':
+            route_status=lambda u:urllib.parse.parse_qs(urllib.parse.urlsplit(u).query).get('route')==['maintenance/status'] or urllib.parse.urlsplit(u).path.endswith('/api/maintenance/status')
+            page.route(route_status,lambda r:r.abort('failed'));page.reload();expect(page.locator('#refresh-health')).to_be_visible();expect(page.locator('#refresh-health')).to_be_enabled();expect(page.locator('#offsite-form')).to_be_hidden();expect(page.locator('#health-result')).to_contain_text('قابل دریافت نیست');shot('maintenance-status-failed');page.unroute(route_status);page.locator('#refresh-health').click();expect(page.locator('#refresh-health')).to_be_hidden();expect(page.locator('#health-result')).to_have_text('وضعیت به‌روز شد.');check(db+' G02 status failure closes attestation and read-only retry restores healthy view',True);shot('maintenance-status-recovered')
     page.goto(urllib.parse.urljoin(url,shortcuts['staff']));expect(page.locator('#work')).to_be_visible();expect(page.locator('#event')).to_have_value(eid);previews=[];admissions=[]
     def scanreq(r):
         route=urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get('route',[''])[0]

@@ -99,6 +99,7 @@ with sync_playwright() as p:
   rr=backup_response.value;check("soft navigation backup request preserves same-origin and succeeds",rr.request.header_value('origin')==origin and rr.status==200)
  archive=Path(os.environ["RUNNER_TEMP"])/"recovery-test.skb";downloaded.value.save_as(archive)
  check("browser streaming encrypted backup downloaded",archive.read_bytes()[:11]==b"SOKNA-SKB1\n")
+ expect(page.locator('#backup [name=password]')).to_have_value('');expect(page.locator('#backup [name=backup_password]')).to_have_value('');expect(page.locator('#refresh-health')).to_be_visible();check("G02 native download clears local secrets only after submission and requests read-only receipt refresh",True)
  d=cfg["/restore-test"]["form"];prefix="/restore-test"
  api(ctx,prefix,"session",status=503)
  params={k:d[k] for k in ["token","db_host","db_port","db_name","db_user","db_password"]};params["backup_password"]=pw
