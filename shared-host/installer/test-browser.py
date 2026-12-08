@@ -91,7 +91,12 @@ with sync_playwright() as p:
  page=ctx.new_page();page.goto(origin+"/events.html?manage=1");expect(page.locator('.product-nav-link[aria-label="نگهداری"]')).to_be_visible();expect(page.locator('#new')).to_be_enabled();page.wait_for_function("window.SoknaPage.current().state()==='ready'")
  page.locator('.product-nav-link[aria-label="نگهداری"]').click();expect(page.locator("#backup")).to_be_visible();expect(page.locator("#health")).not_to_be_empty()
  for k in ["username","password","backup_password"]:page.locator("[name='"+k+"']").fill(fields[k])
- with page.expect_download(timeout=60000) as downloaded:page.locator("#backup button").click()
+ # Verify the original destination policy and the actual native form request; do not log form data.
+ expect(page.locator('meta[name=referrer]')).to_have_attribute('content','same-origin')
+ with page.expect_download(timeout=60000) as downloaded:
+  with page.expect_response(lambda response:response.request.method=='POST' and response.url.endswith('/api/maintenance/backup'),timeout=20000) as backup_response:
+   page.locator("#backup button").click()
+  rr=backup_response.value;check("soft navigation backup request preserves same-origin and succeeds",rr.request.header_value('origin')==origin and rr.status==200)
  archive=Path(os.environ["RUNNER_TEMP"])/"recovery-test.skb";downloaded.value.save_as(archive)
  check("browser streaming encrypted backup downloaded",archive.read_bytes()[:11]==b"SOKNA-SKB1\n")
  d=cfg["/restore-test"]["form"];prefix="/restore-test"

@@ -42,6 +42,8 @@
  const time=make('span','shell-clock');header.append(time);
  const actions=header.querySelector('.actions')||header.appendChild(make('div','actions'));
  const theme=doc.getElementById('theme')||make('button','btn shell-theme');theme.className='btn shell-theme';theme.type='button';theme.replaceChildren(icon('sun'));theme.setAttribute('aria-label','تغییر پوسته');theme.title='تغییر پوسته';actions.prepend(theme);
+ const extraLogout=make('button','btn shell-extra-logout','خروج');extraLogout.type='button';extraLogout.hidden=true;extraLogout.id='shell-extra-logout';actions.append(extraLogout);let shellCsrf='';
+ extraLogout.onclick=async()=>{if(!shellCsrf||switching||!mayLeave())return;const token=shellCsrf;setSwitching(true);lifecycle.dispose();main.hidden=true;session({authenticated:false});try{const r=await fetch('api/logout',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':token},body:'{}'});const d=await r.json();if(!r.ok||d.authenticated!==false||typeof d.csrf!=='string'||!/^[a-f0-9]{64}$/.test(d.csrf))throw Error();location.replace(management);}catch{setSwitching(false);message('خروج تأیید نشد. برای بررسی نشست به صفحه ورود بروید. ');const a=make('a','btn','بررسی نشست');a.href=management;navMessage.append(a);}};
  const storageKey='sokna-ui-theme:'+location.pathname.replace(/[^/]+$/,'');let preference='system';try{preference=localStorage.getItem(storageKey)||'system';}catch{}
  if(!['system','light','dark'].includes(preference))preference='system';const media=matchMedia('(prefers-color-scheme: dark)');
  function applyTheme(){const effective=preference==='system'?(media.matches?'dark':'light'):preference;doc.documentElement.dataset.theme=effective;const msg={system:'پوسته: تنظیم دستگاه',light:'پوسته: روشن',dark:'پوسته: تاریک'}[preference];theme.setAttribute('aria-label',msg+'؛ تغییر');theme.title=msg;}
@@ -53,7 +55,7 @@
  doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&open){e.preventDefault();close(true);}if(e.key==='Tab'&&open){const links=[menuClose,...side.querySelectorAll('a:not([hidden])')].filter(e=>!e.disabled);if(!links.length)return;if(!side.contains(doc.activeElement)){e.preventDefault();links[0].focus();}else if(e.shiftKey&&doc.activeElement===links[0]){e.preventDefault();links.at(-1).focus();}else if(!e.shiftKey&&doc.activeElement===links.at(-1)){e.preventDefault();links[0].focus();}}});
  const syncBrand=()=>{const src=header.querySelector('.context img'),n=header.querySelector('.context b'),pr=header.querySelector('.context .product');if(src&&img.src!==src.src)img.src=src.src;if(n)bn.textContent=n.textContent;if(pr)bp.textContent=pr.textContent;};new MutationObserver(syncBrand).observe(header.querySelector('.context')||header,{attributes:true,childList:true,subtree:true,characterData:true});syncBrand();
  const dt=new Intl.DateTimeFormat('fa-IR-u-ca-persian',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tehran'});const tick=()=>time.textContent=dt.format(new Date());tick();setInterval(tick,60000);
- function session(s){const auth=s?.authenticated===true;body.classList.toggle('product-auth',auth);side.hidden=!auth;toggle.hidden=!auth;for(const {a,cap,url} of navItems)a.hidden=!auth||!!cap&&!(s[cap]===true||(s[cap]===undefined&&url===active));for(const g of nav.querySelectorAll('.nav-group')){let el=g.nextElementSibling,visible=false;while(el&&!el.classList.contains('nav-group')){if(!el.hidden)visible=true;el=el.nextElementSibling;}g.hidden=!visible;}if(!auth)close();side.inert=narrow.matches&&!open;}
+ function session(s){const auth=s?.authenticated===true;shellCsrf=auth&&typeof s.csrf==='string'&&/^[a-f0-9]{64}$/.test(s.csrf)?s.csrf:'';extraLogout.hidden=!(shellCsrf&&['brand.html','maintenance.html'].includes(active));body.classList.toggle('product-auth',auth);side.hidden=!auth;toggle.hidden=!auth;for(const {a,cap,url} of navItems)a.hidden=!auth||!!cap&&!(s[cap]===true||(s[cap]===undefined&&url===active));for(const g of nav.querySelectorAll('.nav-group')){let el=g.nextElementSibling,visible=false;while(el&&!el.classList.contains('nav-group')){if(!el.hidden)visible=true;el=el.nextElementSibling;}g.hidden=!visible;}if(!auth)close();side.inert=narrow.matches&&!open;}
  // A single, release-bound document for the administrative pages. Only page controllers
  // are remounted; the public site and the independent maintenance gateways remain real links.
  function createLifecycle(){
@@ -99,7 +101,8 @@
    const response=await fetch(dest.u.href,{credentials:'same-origin',cache:'no-store',redirect:'error',signal:aborter.signal});
    if(!response.ok||response.headers.get('X-Sokna-UI-Release')!==stamp||!response.headers.get('Content-Type')?.startsWith('text/html'))throw Error('page identity');
    const parsed=new DOMParser().parseFromString(await response.text(),'text/html');
-   const nextMain=parsed.querySelector('main#main-content'),nextActions=parsed.querySelector('.topbar .actions');
+   const nextMain=parsed.querySelector('main#main-content'),nextActions=parsed.querySelector('.topbar .actions'),referrer=parsed.querySelector('meta[name="referrer"]')?.content;
+   if(referrer!==(dest.name==='maintenance.html'?'same-origin':'no-referrer'))throw Error('referrer contract');
    if(parsed.querySelector('meta[name="sokna-ui-release"]')?.content!==stamp||!parsed.body.classList.contains('product-admin')||!nextMain||!nextActions||parsed.querySelectorAll('main').length!==1)throw Error('page structure');
    const css=[...parsed.querySelectorAll('link[rel="stylesheet"]')].map(e=>checkedAsset(e.getAttribute('href'),dest.u,styles));
    if(css[0]?.name!=='tokens.css'||css[1]?.name!=='components.css'||new Set(css.map(a=>a.name)).size!==css.length)throw Error('stylesheet contract');
@@ -116,8 +119,11 @@
    for(const link of staged)link.media='all';
    const previousScripts=[...doc.querySelectorAll('script[src]')].filter(e=>internal.has(resource(new URL(e.src,location.href)).replace(/\.js$/,'.html')));for(const s of previousScripts)s.remove();
    const newMain=doc.importNode(nextMain,true);newMain.inert=true;oldMain.replaceWith(newMain);main=newMain;
-   for(const el of [...actions.children])if(el!==theme)el.remove();
-   for(const el of [...nextActions.children])actions.append(doc.importNode(el,true));
+   for(const el of [...actions.children])if(el!==theme&&el!==extraLogout)el.remove();
+   extraLogout.hidden=true;for(const el of [...nextActions.children])if(el.id!=='theme')actions.append(doc.importNode(el,true));
+   // Native POST downloads require the destination's original same-origin policy.
+   // Preserve the more restrictive no-referrer policy on all other admin pages.
+   doc.querySelector('meta[name="referrer"]').content=referrer;
    // Keep literal fallback links for direct access; normalize the public/management boundary.
    normalizeManagement(actions);
    if(pop)index=targetIndex;else{index++;history.pushState({[key]:historyMark()},'',dest.u.href);for(const n of scrolls.keys())if(n>=index)scrolls.delete(n);}

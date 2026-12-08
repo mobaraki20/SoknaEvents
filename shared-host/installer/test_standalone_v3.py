@@ -190,6 +190,8 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
         p.wait_for_function("!document.querySelector('main').inert && window.SoknaPage.current().state()==='ready'")
         check(db+' G01 same document '+name,p.evaluate("window.__g01.side===document.querySelector('.product-sidebar')&&window.__g01.head===document.querySelector('.topbar')&&window.__g01.origin===performance.timeOrigin&&document.querySelectorAll('.product-nav-link[aria-current=page]').length===1"))
         check(db+' G01 viewport '+name,p.evaluate("document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+1"))
+        expect(p.locator('.shell-theme')).to_have_count(1);expect(p.locator('.topbar button:visible').filter(has_text=re.compile('^خروج$'))).to_have_count(1)
+        check(db+' G01 page referrer policy '+name,p.locator('meta[name=referrer]').get_attribute('content')==('same-origin' if name=='نگهداری' else 'no-referrer'))
     def link(name):
         if p.viewport_size['width']<1024 and p.locator('.shell-toggle').get_attribute('aria-expanded')!='true':p.locator('.shell-toggle').click()
         a=p.locator('.product-nav-link[aria-label="'+name+'"]')
@@ -211,6 +213,8 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
     p.once('dialog',lambda d:d.accept());go('گزارش‌ها','#work')
     p.evaluate('history.back()');ready('رویدادها','#work');expect(p.locator('#editor')).to_be_hidden()
     p.evaluate('history.forward()');ready('گزارش‌ها','#work')
+    # One shared theme button and preferences retained across controller changes.
+    theme=p.locator('.shell-theme');theme.click();mode=p.locator('html').get_attribute('data-theme');go('هویت سامانه','#brand-form');expect(p.locator('html')).to_have_attribute('data-theme',mode);go('گزارش‌ها','#work')
     # Aborted destination fetch cannot replace the old page, history or shell.
     target=link('کاربران و دسترسی').get_attribute('href');target=urllib.parse.urljoin(p.url,target)
     p.route(target,lambda route:route.abort());link('کاربران و دسترسی').click();expect(p.locator('.shell-navigation-message')).to_be_visible();ready('گزارش‌ها','#work');p.unroute(target);go('کاربران و دسترسی','#work')
