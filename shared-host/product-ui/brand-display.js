@@ -94,9 +94,10 @@
  function loadStyle(asset,staged){return new Promise((ok,no)=>{const link=doc.createElement('link');link.rel='stylesheet';link.href=asset.url;link.media='not all';staged.push(link);const timer=setTimeout(()=>{link.remove();no(Error('style timeout'));},12000);link.onload=()=>{clearTimeout(timer);ok();};link.onerror=()=>{clearTimeout(timer);link.remove();no(Error('style load'));};doc.head.append(link);});}
  function historyMark(){return {documentId,index};}
  function restoreHistory(target){if(Number.isSafeInteger(target)&&target!==index){restoring=true;history.go(index-target);}else history.replaceState({...history.state,[key]:historyMark()},'',committedUrl);}
- async function navigate(dest,{pop=false,targetIndex=null}={}){
+ function restoreNavFocus(origin){const candidate=origin&&side.contains(origin)&&narrow.matches?toggle:origin;if(candidate?.isConnected&&!candidate.closest('[hidden],[inert]')&&candidate.getClientRects().length)candidate.focus({preventScroll:true});else main.focus({preventScroll:true});}
+ async function navigate(dest,{pop=false,targetIndex=null,origin=null}={}){
   if(switching||restoring||sessionBlocked){if(pop)restoreHistory(targetIndex);return;}
-  if(dest.u.href===committedUrl&&!pop){close();message('');return;}
+  if(dest.u.href===committedUrl&&!pop){close();message('');restoreNavFocus(origin);return;}
   if(!mayLeave()){if(pop)restoreHistory(targetIndex);return;}
   scrolls.set(index,window.scrollY);message('');setSwitching(true);let committed=false;const staged=[];const aborter=new AbortController();const timeout=setTimeout(()=>aborter.abort(),15000);
   try{
@@ -138,7 +139,7 @@
    void window.SoknaBrand?.refresh();
   }catch(err){
    if(committed){location.replace(dest.u.href);return;}
-   for(const link of staged)link.remove();setSwitching(false);if(pop)restoreHistory(targetIndex);message('دریافت صفحه کامل نشد. دوباره انتخاب کنید؛ اطلاعات فعلی محفوظ است.');
+   for(const link of staged)link.remove();setSwitching(false);if(pop)restoreHistory(targetIndex);message('دریافت صفحه کامل نشد. دوباره انتخاب کنید؛ اطلاعات فعلی محفوظ است.');restoreNavFocus(origin);
   }finally{clearTimeout(timeout);}
  }
  function rememberRoute(){if(!switching)committedUrl=location.href;}
@@ -171,7 +172,7 @@
  // pages and independent control gateways retain their ordinary browser semantics.
  if(stamp&&destination(location.href)){
   history.replaceState({...history.state,[key]:historyMark()},'',location.href);history.scrollRestoration='manual';
-  doc.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;const a=e.target.closest?.('a[href]');if(!a||a.hasAttribute('download')||a.target&&a.target!=='_self')return;if(a.getAttribute('href')==='#main-content'){e.preventDefault();main.focus();return;}const dest=destination(a.href);if(!dest||!body.classList.contains('product-auth'))return;e.preventDefault();void navigate(dest);});
+  doc.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;const a=e.target.closest?.('a[href]');if(!a||a.hasAttribute('download')||a.target&&a.target!=='_self')return;if(a.getAttribute('href')==='#main-content'){e.preventDefault();main.focus();return;}const dest=destination(a.href);if(!dest||!body.classList.contains('product-auth'))return;e.preventDefault();void navigate(dest,{origin:a});});
   window.addEventListener('popstate',e=>{if(restoring){restoring=false;return;}const dest=destination(location.href),mark=e.state?.[key];if(!dest||mark?.documentId!==documentId||!Number.isSafeInteger(mark.index)){location.reload();return;}void navigate(dest,{pop:true,targetIndex:mark.index});});
  }
  window.addEventListener('pagehide',e=>{if(e.persisted){main.inert=true;main.hidden=true;}});

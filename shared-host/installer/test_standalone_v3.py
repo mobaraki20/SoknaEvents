@@ -263,7 +263,15 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
     p.once('dialog',lambda d:d.accept());p.locator('#brand-reload').click();p.wait_for_function("window.SoknaPage.current().state()==='ready'");go('گزارش‌ها','#work')
     # Aborted destination fetch cannot replace the old page, history or shell.
     target=link('کاربران و دسترسی').get_attribute('href');target=urllib.parse.urljoin(p.url,target)
-    p.route(target,lambda route:route.abort());link('کاربران و دسترسی').click();expect(p.locator('.shell-navigation-message')).to_be_visible();ready('گزارش‌ها','#work');p.unroute(target);go('کاربران و دسترسی','#work')
+    p.route(target,lambda route:route.abort())
+    for width,height in [(1440,1000),(390,844)]:
+        p.set_viewport_size({'width':width,'height':height});p.wait_for_function("!document.body.classList.contains('product-menu-open') && document.querySelector('.product-sidebar').inert===matchMedia('(max-width:1023px)').matches")
+        old_url=p.url;p.evaluate("window.__g01.oldMain=document.querySelector('main')")
+        link('کاربران و دسترسی').click();expect(p.locator('.shell-navigation-message')).to_be_visible();ready('گزارش‌ها','#work')
+        focus=p.locator('.shell-toggle') if width<1024 else p.locator('.product-nav-link[aria-label="کاربران و دسترسی"]');expect(focus).to_be_focused()
+        check(db+' G01 failed route retains same context and keyboard retry '+str(width),p.url==old_url and p.evaluate("window.__g01.oldMain===document.querySelector('main')"))
+        if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-route-failed-'+str(width)+'.png')),animations='disabled')
+    p.unroute(target);go('کاربران و دسترسی','#work');p.set_viewport_size({'width':1440,'height':1000});p.wait_for_function("!matchMedia('(max-width:1023px)').matches&&!document.querySelector('.product-sidebar').inert")
     # Camera resource is really acquired from a test canvas and released on exit.
     go('پذیرش','#work');p.evaluate("""()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const g=c.getContext('2d');g.fillRect(0,0,640,480);const stream=c.captureStream(10);window.__g01Track=stream.getVideoTracks()[0];Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>stream,configurable:true});}""")
     p.locator('#camera').click();expect(p.locator('#camera-video')).to_be_visible();go('رویدادها','#work');check(db+' G01 camera track released',p.evaluate("window.__g01Track.readyState==='ended'&& !document.getElementById('camera-video')"))
