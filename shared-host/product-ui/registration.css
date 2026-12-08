@@ -49,3 +49,6 @@
 
 /* Separate read-only recovery, estimated price and the primary ticket delivery path. */
 #registration-read-issue{border-inline-start:4px solid var(--sc-border-strong)}#registration-read-retry{justify-self:start;min-height:44px}.sale-quote{font-weight:600;line-height:1.75;overflow-wrap:anywhere}.sale-quote:empty{display:none}.ticket-main-actions>.btn{flex:1 1 130px;min-height:44px}.ticket-alternative-actions{border-block-start:1px solid var(--sc-border);padding-block-start:8px}.ticket-alternative-actions>.btn{flex:1 1 110px;min-height:44px}.registration #search-result{min-height:1.5em}
+
+/* Payment confirmation is one task: amount first, method and reference below it. */
+.registration #payment-fields{gap:12px}.registration #payment-fields .field{display:grid;gap:6px;min-width:0}.registration #confirm #received-full{justify-self:stretch;width:100%;text-align:center}.registration #confirm-person,.registration #confirm-due{margin:0}.registration #confirm .confirm-check{padding:10px;border:1px solid var(--sc-border);border-radius:var(--sc-radius-sm)}@media(min-width:700px){.registration #payment-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.registration #payment-fields>.field:first-child{grid-column:1/-1}.registration #confirm #received-full{justify-self:start;width:auto}}

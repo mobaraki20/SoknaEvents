@@ -12,3 +12,6 @@
 @media(min-width:1024px){.staff-camera-frame{max-height:520px;aspect-ratio:16/10;min-height:360px}.staff-next{grid-template-columns:1fr auto}}
 
 .staff #admission-history{border-block-start:1px solid var(--sc-border);padding-block-start:12px}.staff #admission-history p{margin:0}.staff #admission-history h3{font-size:var(--sc-text-base,1rem)}
+
+/* Keep the stop control within reach and put the explicit quantity limit beside the input. */
+.staff #camera-stop{justify-self:start;min-height:44px}.staff-quantity-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}.staff-quantity-actions #qty{width:100%;min-width:0}.staff-quantity-actions #admit-all{min-height:44px;white-space:normal}.staff #remaining-help{color:var(--sc-muted-strong)}@media(max-width:350px){.staff-quantity-actions{grid-template-columns:1fr}}
