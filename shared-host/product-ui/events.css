@@ -25,3 +25,8 @@
 
 /* Group identity settings and distinguish catalog navigation from active checkout. */
 #brand-form .brand-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}#brand-form .brand-section-head h2,#brand-form .brand-section-head p{margin:0}#brand-form .brand-settings-section{border-block-start:1px solid var(--sc-border);padding-block-start:12px}#brand-form .brand-settings-section legend{padding-inline-end:8px}#customer-new-hint{margin-block:4px}#customer-new-booking{justify-self:start}#customer-new-booking:focus-visible{outline-offset:3px}
+
+/* One date control, with month/year navigation only inside its opened calendar. */
+.event-workspace .jalali-fields{display:block}.event-workspace .jalali-fields>div[hidden]{display:none!important}.event-workspace .jalali-picker{padding:0 12px;border-color:var(--sc-border-strong);background:var(--sc-surface);border-radius:10px}.event-workspace .jalali-picker summary{font-size:15px;font-weight:600;min-height:44px;color:var(--sc-text)}.event-workspace .jalali-picker[open]{padding-block-end:12px}.event-workspace .jalali-navigation{display:grid;grid-template-columns:1.4fr 1fr;gap:8px;margin-block:8px}.event-workspace .jalali-bar{margin-block:8px}.event-workspace .jalali-grid .btn{min-height:40px}.event-workspace #editor>.actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.event-workspace #editor>.actions .btn{min-height:48px;line-height:1.5;word-break:normal;overflow-wrap:normal}@media(max-width:600px){.event-workspace #editor>.actions{grid-template-columns:1fr 1fr}.event-workspace #editor>.actions #save-publish:not([hidden]){grid-column:1/-1}}
+
+#event-statusbar:has(>#note[hidden]):has(>#refresh[hidden]){display:none!important}

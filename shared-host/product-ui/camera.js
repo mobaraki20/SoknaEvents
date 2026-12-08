@@ -1,5 +1,14 @@
 'use strict';
 function staffTicketToken(value){if(typeof value!=='string')return null;const token=value.trim().toLowerCase();return /^[a-f0-9]{64}$/.test(token)?token:null;}
+// Read a customer ticket image locally. The result uses the same server preview as the camera.
+async function staffTicketImage(file){
+ if(!file||!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size<1||file.size>12*1024*1024)throw Error('image');
+ const bitmap=await createImageBitmap(file);try{
+  if(!bitmap.width||!bitmap.height||bitmap.width*bitmap.height>40000000)throw Error('image');
+  try{if(window.BarcodeDetector&&(await window.BarcodeDetector.getSupportedFormats()).includes('qr_code')){const found=await new window.BarcodeDetector({formats:['qr_code']}).detect(bitmap);const token=found.map(x=>staffTicketToken(x.rawValue)).find(Boolean);if(token)return token;}}catch{}
+  if(typeof window.jsQR!=='function')throw Error('decoder');const scale=Math.min(1,1800/Math.max(bitmap.width,bitmap.height)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)throw Error('canvas');ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);try{return staffTicketToken(window.jsQR(ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height,{inversionAttempts:'attemptBoth'})?.data);}finally{canvas.width=canvas.height=0;}
+ }finally{bitmap.close();}
+}
 // Prefer native detection. The signed, bundled jsQR decoder covers browsers without it.
 // Pixel buffers stay local; no network, remote code or ticket storage.
 class StaffCamera {
