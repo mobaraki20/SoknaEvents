@@ -87,6 +87,33 @@ with sync_playwright() as p:
  check("installed finance worklist does not fabricate online payment for manual sale",page.locator("#external-refund-form").is_hidden())
  control("stage",400,pkg);control("rollback",400)
  check("customer provider remains disabled",ctx.request.get(origin+src+"/api/customer/session").status==404)
+ # Seed only this disposable CI installation via its real core; no live provider call or direct ledger insertion.
+ fixture=r"""
+ if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||$argv[1]!=='/var/lib/sokna-first-payment-clean')throw new RuntimeException('CI only');
+ $root=$argv[1];$core=$root.'/releases/qa-delivery-five/core';
+ require $core.'/TransactionCore.php';require $core.'/Installer.php';require_once $core.'/CustomerRuntime.php';
+ $cfg=json_decode(file_get_contents($root.'/config.json'),true,512,JSON_THROW_ON_ERROR);
+ if($cfg['db']['db_name']!==$argv[2])throw new RuntimeException('fixture database mismatch');
+ [$pdo,$payment]=\SoknaEvents\Install\Installer::installedConnection($cfg,$core.'/schema.sql');
+ $c=new \SoknaEvents\SharedHost\TransactionCore($pdo,$payment);
+ $q=$pdo->prepare('SELECT id,auth_epoch FROM users WHERE username=? AND enabled=1');$q->execute([$argv[3]]);$u=$q->fetch(PDO::FETCH_ASSOC);if(!$u)throw new RuntimeException('fixture manager');
+ $actor=$u['id'];$epoch=(string)$u['auth_epoch'];$ring=new \SoknaEvents\TicketKeyring($cfg['keys'],'initial');
+ $event='00000000-0000-4000-8000-000000000057';$start=(new DateTimeImmutable('now',new DateTimeZone('Asia/Tehran')))->modify('+2 days');
+ $c->saveEvent($actor,$epoch,['id'=>$event,'version'=>0,'title'=>'QA recovery inventory','venue'=>'Synthetic','starts_at'=>$start->format('Y-m-d\TH:i'),'ends_at'=>$start->modify('+2 hours')->format('Y-m-d\TH:i'),'capacity'=>40,'slug'=>'qa-recovery-inventory','summary'=>'Synthetic','price_irr'=>'0']);
+ foreach([1=>'schedule',2=>'open',3=>'publish'] as $v=>$action)$c->eventAction($actor,$epoch,$event,$v,$action);
+ $type=$c->tariffList($actor,$epoch,$event)['tariffs'][0]['id'];$phone='+989120000000';$account=str_repeat('a',64);$template=str_repeat('b',64);
+ for($i=0;$i<31;$i++){
+  $sel=['event'=>$event,'type'=>$type,'quantity'=>1,'code'=>null];$quote=$c->quotePublic($sel);$key=bin2hex(random_bytes(16));
+  $held=$c->holdPublic($phone,$sel+['first'=>'QA','last'=>'Recovery '.$i,'key'=>$key,'event_version'=>$quote['event_version'],'expected_amount_irr'=>$quote['amount_irr']]);$res=$held['reservation_id'];
+  if($held['status']!=='confirmed')$c->confirmManual($actor,$epoch,['event'=>$event,'reservation'=>$res,'amount_irr'=>'0','method'=>'none','reference'=>null,'key'=>bin2hex(random_bytes(16))],$ring->activeCrypto());
+  $claim=$c->claimTicketSms($phone,$res,$key,'kavenegar',$account,$template);if(!$claim['claimed'])throw new RuntimeException('fixture duplicate');
+  $receipt=\SoknaEvents\SmsLab\SmsContract::result('kavenegar','delivered',(string)(900000+$i),'10');
+  if($c->observeTicketSms($claim['id'],$claim['version'],$account,$template,$receipt)['state']!=='delivered')throw new RuntimeException('fixture receipt');
+ }
+ if((int)$pdo->query('SELECT COUNT(*) FROM ticket_sms_attempts')->fetchColumn()!==31)throw new RuntimeException('fixture count');
+ """
+ subprocess.run(["sudo","-u","www-data","env","GITHUB_ACTIONS=true","SOKNA_DISPOSABLE_DB=YES","php8.3","-r",fixture,root,b["db_name"],b["admin_user"]],check=True)
+ check("31 synthetic ticket SMS receipts created through installed core without provider calls",True)
  subprocess.run(["sudo","-u","www-data","php8.3",root+"/control/worker.php"],check=True)
  subprocess.run(["sudo","-u","www-data","python","-c","import json,os;from pathlib import Path;r=Path('/var/lib/sokna-first-payment-clean');d=r/'releases/qa-delivery-five';(d/'core/PortableWeb.php').write_text('<?php // damaged QA core');(d/'engine/Control.php').write_text('<?php // damaged QA engine');p=r/'config.json';c=json.loads(p.read_text());c['db']['db_name']='qa_unavailable_db';t=r/'qa-config-temp';t.write_text(json.dumps(c));t.chmod(0o600);os.replace(t,p)"],check=True)
  check("damaged 28-table runtime closed",ctx.request.get(origin+src+"/api/session").status==503)
@@ -104,7 +131,7 @@ with sync_playwright() as p:
  csrf=api(target,"login",{"username":b["admin_user"],"password":b["admin_password"]},s["csrf"])["csrf"]
  check("28-table emergency restore preserves ticket and financial report",api(target,"ticket/retrieve",{"event":event,"reservation":res},csrf)==ticket and api(target,"report/summary",{"event":event},csrf)["finance"]==report["finance"])
  check("28-table recovery retains report and disabled customer provider",api(target,"sms/report",filt,csrf)==rr and ctx.request.get(origin+target+"/api/customer/session").status==404)
- # Actual installed maintenance UI: no external effects in this manual-only fixture.
+ # Actual installed maintenance UI: independent restore with synthetic SMS evidence, no external effects.
  page.goto(origin+target+"/maintenance.html")
  expect(page.locator("#recovery-panel")).to_be_visible(timeout=15000)
  if not page.locator("#recovery-list").is_visible():page.locator("#recovery-panel > summary").click()
@@ -124,7 +151,28 @@ with sync_playwright() as p:
  with page.expect_download() as downloaded:page.locator("#recovery-copy").click()
  export=Path(downloaded.value.path());assert json.loads(export.read_text())=={"kind":"payment","rows":[],"next":None};check("readable recovery empty state preserves exact JSON export",True)
  review=api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)
- check("installed recovery view exposes authenticated cutoff and empty external inventory",review["counts"]=={"payment":0,"refund":0,"sms":0} and not review["full_history_required"] and len(review["source"]["archive_sha256"])==64)
+ check("installed recovery view exposes authenticated cutoff and populated SMS inventory",review["counts"]=={"payment":0,"refund":0,"sms":31} and review["unresolved_sms"]==0 and not review["full_history_required"] and len(review["source"]["archive_sha256"])==64)
+ # The previous and next actions are read-only and preserve the last exact page on a failed read.
+ def inventory_click(selector):
+  with page.expect_response(lambda r:r.url.split("?")[0].endswith("/api/providers/recovery-review") and r.request.method=="POST" and r.request.post_data_json.get("review",{}).get("action")=="inventory",timeout=15000) as obs:
+   page.locator(selector).click()
+  assert obs.value.ok;expect(page.locator("#recovery-list")).to_be_enabled();return obs.value.json()
+ page.locator("#recovery-kind").select_option("sms");expect(page.locator("#recovery-copy")).to_be_hidden()
+ first=inventory_click("#recovery-list");assert first["kind"]=="sms" and len(first["rows"])==30 and first["next"]==first["rows"][-1]["id"]
+ expect(page.locator("#recovery-inventory details")).to_have_count(30);expect(page.locator("#recovery-prev")).to_be_hidden();expect(page.locator("#recovery-next")).to_be_visible()
+ second=inventory_click("#recovery-next");assert second["kind"]=="sms" and len(second["rows"])==1 and second["next"] is None
+ expect(page.locator("#recovery-inventory details")).to_have_count(1);expect(page.locator("#recovery-next")).to_be_hidden();expect(page.locator("#recovery-prev")).to_be_visible()
+ ids=[row["id"] for row in first["rows"]+second["rows"]];assert len(set(ids))==31 and ids==sorted(ids)
+ page.route("**/api/providers/recovery-review",lambda route:route.abort() if route.request.post_data_json.get("review",{}).get("action")=="inventory" else route.continue_())
+ page.locator("#recovery-prev").click();expect(page.locator("#recovery-inventory-note")).to_contain_text("همچنان نمایش داده می‌شود");expect(page.locator("#recovery-inventory details")).to_have_count(1)
+ with page.expect_download() as downloaded:page.locator("#recovery-copy").click()
+ assert json.loads(Path(downloaded.value.path()).read_text())==second
+ page.unroute("**/api/providers/recovery-review");assert inventory_click("#recovery-prev")==first
+ expect(page.locator("#recovery-inventory details")).to_have_count(30);expect(page.locator("#recovery-prev")).to_be_hidden()
+ page.locator("#recovery-kind").select_option("refund");expect(page.locator("#recovery-copy")).to_be_hidden();assert inventory_click("#recovery-list")=={"kind":"refund","rows":[],"next":None}
+ after_review=api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)
+ check("real populated recovery paging, read failure, exact export and unchanged ledger",after_review==review)
+
  # A mistaken external reference is persisted and keeps the existing gate closed.
  page.locator("#recovery-compare").locator("..").locator("summary").click()
  cmp=page.locator("#recovery-compare");cmp.locator("[name=compare_account]").fill("zarinpal:"+"a"*64)
@@ -143,7 +191,7 @@ with sync_playwright() as p:
  expect(page.locator("#recovery-confirm button")).to_be_enabled()
  form=page.locator("#recovery-confirm")
  form.locator("[name=payment_report]").set_input_files({"name":"qa-payment.json","mimeType":"application/json","buffer":b'{"synthetic":true,"external_payments":[],"refunds":[]}'})
- form.locator("[name=sms_report]").set_input_files({"name":"qa-sms.json","mimeType":"application/json","buffer":b'{"synthetic":true,"sms":[]}'})
+ form.locator("[name=sms_report]").set_input_files({"name":"qa-sms.json","mimeType":"application/json","buffer":json.dumps({'synthetic':True,'sms':[{'message_id':row['message_id'],'state':row['state']} for row in first['rows']+second['rows']]}).encode()})
  from datetime import timezone
  form.locator("[name=covered_through]").fill(datetime.now(timezone.utc).isoformat(timespec="seconds"))
  form.locator("[name=external_unmatched]").fill("0")
