@@ -5,7 +5,7 @@ const form=document.querySelector('#backup'),status=document.querySelector('#sta
 let csrf='',portable=null,offsiteBusy=false,initializing=true,healthBusy=false,inventoryBusy=false,routineReadFailed=false,versionReadFailed=false,healthReadFailed=false,backupRequested=false;
 const date=t=>new Date(t*1000).toLocaleString('fa-IR');
 const refreshButton=document.querySelector('#refresh-health'),healthResult=document.querySelector('#health-result');
-function healthAction(){refreshButton.hidden=!(routineReadFailed||versionReadFailed||healthReadFailed||backupRequested);refreshButton.disabled=!csrf||initializing||healthBusy||offsiteBusy;}
+function healthAction(){refreshButton.hidden=!(routineReadFailed||versionReadFailed||healthReadFailed||backupRequested);refreshButton.disabled=!csrf||initializing||healthBusy||offsiteBusy||inventoryBusy;inventoryControls();}
 function healthNotice(){if(routineReadFailed||versionReadFailed||healthReadFailed)healthResult.textContent='بخشی از وضعیت قابل دریافت نیست. فقط بررسی دوباره را انتخاب کنید.';}
 function healthUnavailable(){
  healthReadFailed=true;healthAction();
@@ -30,12 +30,12 @@ async function refresh(){
  off.hidden=!portable;off.elements.confirmed.checked=false;healthReadFailed=false;backupRequested=false;healthAction();
 }
 (async()=>{try{const r=await fetch('api/session',{cache:'no-store'});const s=await r.json();if(!r.ok||typeof s.authenticated!=='boolean'||typeof s.csrf!=='string'||!/^[a-f0-9]{64}$/.test(s.csrf))throw Error();window.SoknaShell?.session(s);if(!s.authenticated||!s.maintenance)throw Error();csrf=s.csrf;form.elements.csrf.value=csrf;document.querySelectorAll('[data-maintenance-protected]').forEach(e=>e.hidden=false);form.hidden=false;status.textContent='';status.hidden=true;await routineReady();if(s.provider_settings===true){document.querySelector('#provider-panel').hidden=false;try{await providerRefresh();}catch{document.querySelector('#provider-result').textContent='تنظیمات قابل دریافت نیست.';}}try{await refresh();}catch{healthUnavailable();healthResult.textContent='دریافت وضعیت ناموفق بود. دوباره بررسی کنید.';}}catch{window.SoknaShell?.session({authenticated:false});status.hidden=false;status.textContent='ورود مدیر اصلی سامانه یا بررسی دوبارهٔ وضعیت لازم است.';}finally{initializing=false;healthAction();healthNotice();}})();
-form.addEventListener('submit',()=>{backupRequested=true;healthAction();status.hidden=false;status.textContent='درخواست دریافت فایل ارسال شد. پس از پایان دانلود، وضعیت پشتیبان را بررسی کنید و فایل را خارج از هاست نگه دارید.';});
+form.addEventListener('submit',event=>{if(inventoryBusy){event.preventDefault();return;}backupRequested=true;healthAction();status.hidden=false;status.textContent='درخواست دریافت فایل ارسال شد. پس از پایان دانلود، وضعیت پشتیبان را بررسی کنید و فایل را خارج از هاست نگه دارید.';});
 // Native form submission already captured its entry list; clear only the local secrets.
 form.addEventListener('formdata',()=>{if(backupRequested)setTimeout(()=>{form.elements.password.value='';form.elements.backup_password.value='';},0);});
 refreshButton.addEventListener('click',async()=>{if(healthBusy||offsiteBusy||!csrf)return;healthBusy=true;healthAction();healthResult.textContent='در حال بررسی…';try{if(routineReadFailed)await routineReady();await refresh();healthResult.textContent='وضعیت به‌روز شد.';status.hidden=true;status.textContent='';}catch{healthUnavailable();}finally{healthBusy=false;healthAction();healthNotice();if(refreshButton.hidden&&!lifecycle.disposing)healthResult.focus({preventScroll:true});}});
 off.addEventListener('submit',async ev=>{
- ev.preventDefault();if(offsiteBusy||refreshButton.disabled||!portable||!off.elements.confirmed.checked)return;offsiteBusy=true;refreshButton.disabled=true;
+ ev.preventDefault();if(offsiteBusy||refreshButton.disabled||!portable||!off.elements.confirmed.checked)return;offsiteBusy=true;healthAction();
  const button=off.querySelector('button');button.disabled=true;
  const sha=portable.sha256;try{const r=await post('api/maintenance/offsite',{username:off.elements.offsite_username.value,password:off.elements.offsite_password.value,sha256:sha,confirmed:true});if(!r.ok)throw Error();const v=await r.json();if(v.confirmed!==true||v.sha256!==sha||!Number.isSafeInteger(v.confirmed_at))throw Error();result.textContent='اظهار نگهداری این نسخه ثبت شد؛ این تأیید جایگزین آزمون بازیابی نیست.';}
  catch{result.textContent='رسید قطعی این درخواست دریافت نشد؛ قبل از تکرار، وضعیت نگهداری را بررسی کنید.';}
@@ -45,7 +45,7 @@ off.addEventListener('submit',async ev=>{
 const pf=document.querySelector('#provider-form'),pn=document.querySelector('#provider-result');
 let providerState=null,providerBusy=false;
 const providerReadNote=document.querySelector('#provider-read-note'),providerReadButton=document.querySelector('#provider-refresh');
-function providerControls(){pf.querySelector('button').disabled=providerBusy||recoveryBusy||!providerState;providerReadButton.disabled=providerBusy||recoveryBusy;}
+function providerControls(){pf.querySelector('button').disabled=providerBusy||recoveryBusy||inventoryBusy||!providerState;providerReadButton.disabled=providerBusy||recoveryBusy||inventoryBusy;}
 function providerFields(){
  const kind=pf.elements.kind.value,op=pf.elements.action.value,config=op==='configure',sms=config&&kind==='sms',provider=pf.elements.sms_provider.value;
  document.querySelector('#provider-sms-fields').hidden=!(config&&kind==='sms');
@@ -71,10 +71,10 @@ async function providerRefresh(){
  if(s.recovery_review_available===true){const panel=document.querySelector('#recovery-panel');if(panel.hidden&&s.recovery_review_required)panel.open=true;panel.hidden=false;try{await recoveryRefresh();}catch{document.querySelector('#recovery-summary').textContent='وضعیت تطبیق قابل دریافت نیست.';}}
 }
 async function readProvider(){try{await providerRefresh();providerReadNote.textContent='وضعیت بازخوانی شد؛ هیچ تغییر دیگری ارسال نشد.';}catch{providerState=null;providerFields();providerControls();providerReadNote.textContent='بازخوانی ناموفق بود؛ ثبت تغییر تا دریافت وضعیت غیرفعال است.';}}
-providerReadButton.onclick=async()=>{if(providerBusy||recoveryBusy)return;providerBusy=true;providerControls();recoveryControls();try{await readProvider();}finally{providerBusy=false;providerControls();recoveryControls();}};
+providerReadButton.onclick=async()=>{if(providerBusy||recoveryBusy||inventoryBusy)return;providerBusy=true;providerControls();recoveryControls();try{await readProvider();}finally{providerBusy=false;providerControls();recoveryControls();}};
 pf.elements.kind.onchange=providerFields;pf.elements.action.onchange=providerFields;pf.elements.sms_provider.onchange=providerFields;pf.elements.payment_provider.onchange=providerFields;
 pf.addEventListener('submit',async e=>{
- e.preventDefault();if(providerBusy||recoveryBusy||!providerState)return;
+ e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!providerState)return;
  const kind=pf.elements.kind.value,action=pf.elements.action.value;
  if(['clear','enable'].includes(action)&&!window.confirm(action==='clear'?'اطلاعات ذخیره‌شده حذف شود؟':'فعال‌سازی سرویس می‌تواند درخواست واقعی ایجاد کند. تأیید می‌کنید؟'))return;
  let credentials=action==='configure'?(kind==='sms'?{api_key:pf.elements.api_key.value,otp_template:pf.elements.otp_template.value,sender:pf.elements.sender.value}:{merchant_id:pf.elements.merchant_id.value}):{};
@@ -95,7 +95,8 @@ lifecycle.on(window,'pagehide',()=>{for(const k of ['api_key','otp_template','se
 const recoveryForm=document.querySelector('#recovery-confirm'),compareForm=document.querySelector('#recovery-compare'),dismissForm=document.querySelector('#recovery-dismiss');
 let recoveryState=null,recoveryPage=null,recoveryNext=null,recoveryBusy=false;
 const recoveryReadNote=document.querySelector('#recovery-read-note'),recoveryReadButton=document.querySelector('#recovery-refresh');
-function recoveryControls(){const blocked=providerBusy||recoveryBusy||!recoveryState||recoveryState.completed;compareForm.querySelector('button').disabled=blocked;dismissForm.querySelector('button').disabled=blocked;recoveryForm.querySelector('button').disabled=blocked||recoveryState.unresolved_payments!==0||recoveryState.open_findings.length!==0;recoveryReadButton.disabled=providerBusy||recoveryBusy;}
+function inventoryControls(){form.querySelector('button[type=submit],button:not([type])').disabled=inventoryBusy;const blocked=initializing||healthBusy||offsiteBusy||inventoryBusy||providerBusy||recoveryBusy||!recoveryState;for(const id of ['recovery-kind','recovery-list','recovery-next'])document.querySelector('#'+id).disabled=blocked;document.querySelector('#recovery-inventory').setAttribute('aria-busy',String(inventoryBusy));}
+function recoveryControls(){const blocked=providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed;compareForm.querySelector('button').disabled=blocked;dismissForm.querySelector('button').disabled=blocked;recoveryForm.querySelector('button').disabled=blocked||recoveryState.unresolved_payments!==0||recoveryState.open_findings.length!==0;recoveryReadButton.disabled=providerBusy||recoveryBusy||inventoryBusy;inventoryControls();}
 async function recoveryApi(review,username=null,password=null){
  const r=await post('api/providers/recovery-review',{review,username,password});if(!r.ok)throw Error('recovery');return r.json();
 }
@@ -111,7 +112,7 @@ async function recoveryRefresh(){
  recoveryControls();
 }
 async function readRecovery(){try{await recoveryRefresh();recoveryReadNote.textContent='وضعیت بازخوانی شد؛ هیچ تغییر دیگری ارسال نشد.';}catch{recoveryState=null;recoveryControls();recoveryReadNote.textContent='بازخوانی ناموفق بود؛ ثبت تغییر تا دریافت وضعیت غیرفعال است.';}}
-recoveryReadButton.onclick=async()=>{if(providerBusy||recoveryBusy)return;recoveryBusy=true;recoveryControls();providerControls();try{await readRecovery();}finally{recoveryBusy=false;recoveryControls();providerControls();}};
+recoveryReadButton.onclick=async()=>{if(providerBusy||recoveryBusy||inventoryBusy)return;recoveryBusy=true;recoveryControls();providerControls();try{await readRecovery();}finally{recoveryBusy=false;recoveryControls();providerControls();}};
 // Show the exact, bounded local report as readable records; the original JSON remains downloadable.
 const inventoryLabels={id:'شناسه رکورد',event_id:'شناسه رویداد',reservation_id:'شناسه رزرو',provider:'حساب ارائه‌دهنده',authority:'مرجع درگاه',receipt:'رسید',amount_irr:'مبلغ (ریال)',state:'وضعیت',review_required:'نیاز به بررسی',updated_at:'آخرین تغییر',original_receipt:'رسید پرداخت اصلی',method:'روش برگشت',reference_digest:'شناسه هش مرجع',occurred_at:'زمان ثبت',account_revision:'شناسه نسخه حساب',message_id:'شناسه پیام',recipient_mask:'گیرنده (پوشیده)',created_at:'زمان ایجاد',checked_at:'آخرین بررسی',delivered_at:'زمان تحویل'};
 const inventoryFields={payment:['id','event_id','reservation_id','provider','authority','receipt','amount_irr','state','review_required','updated_at'],refund:['id','event_id','reservation_id','provider','original_receipt','method','amount_irr','reference_digest','occurred_at'],sms:['id','event_id','reservation_id','provider','account_revision','message_id','state','recipient_mask','review_required','created_at','checked_at','delivered_at']};
@@ -123,14 +124,14 @@ function showInventory(r){const box=document.querySelector('#recovery-inventory'
  box.replaceChildren(frag);box.hidden=false;document.querySelector('#recovery-inventory-note').textContent=Number(r.rows.length).toLocaleString('fa-IR')+' رکورد در این صفحه'+(r.next?'؛ ادامه دارد.':'.');
 }
 async function recoveryInventory(after=null){
- if(inventoryBusy||providerBusy||recoveryBusy)return;inventoryBusy=true;const kindEl=document.querySelector('#recovery-kind'),list=document.querySelector('#recovery-list'),next=document.querySelector('#recovery-next'),note=document.querySelector('#recovery-inventory-note');kindEl.disabled=list.disabled=next.disabled=true;note.textContent='در حال دریافت فهرست…';try{
+ if(initializing||healthBusy||offsiteBusy||inventoryBusy||providerBusy||recoveryBusy||!recoveryState)return;inventoryBusy=true;const kindEl=document.querySelector('#recovery-kind'),next=document.querySelector('#recovery-next'),note=document.querySelector('#recovery-inventory-note');healthAction();providerControls();recoveryControls();note.textContent='در حال دریافت فهرست…';try{
  const kind=kindEl.value,r=validateInventory(await recoveryApi({action:'inventory',kind,after,limit:30}),kind);showInventory(r);recoveryPage=r;recoveryNext=r.next;next.hidden=!r.next;document.querySelector('#recovery-copy').hidden=false;
- }catch{note.textContent='فهرست قابل دریافت نیست. دوباره دریافت کنید؛ هیچ تغییری ثبت نشده است.';}finally{inventoryBusy=false;kindEl.disabled=list.disabled=next.disabled=false;}
+ }catch{note.textContent='فهرست قابل دریافت نیست. دوباره دریافت کنید؛ هیچ تغییری ثبت نشده است.'+(recoveryPage?' فهرست قبلی همچنان نمایش داده می‌شود.':'');}finally{inventoryBusy=false;healthAction();providerControls();recoveryControls();}
 }
 const recoveryError=()=>{document.querySelector('#recovery-result').textContent='رسید قطعی دریافت نشد؛ قبل از تکرار، پوشش گزارش، موارد باز و وضعیت تطبیق را بررسی کنید.';};
 document.querySelector('#recovery-list').onclick=()=>recoveryInventory().catch(recoveryError);
 document.querySelector('#recovery-next').onclick=()=>recoveryInventory(recoveryNext).catch(recoveryError);
-document.querySelector('#recovery-kind').onchange=()=>{recoveryPage=null;recoveryNext=null;document.querySelector('#recovery-inventory').replaceChildren();document.querySelector('#recovery-inventory-note').textContent='';for(const id of ['recovery-next','recovery-copy','recovery-inventory'])document.querySelector('#'+id).hidden=true;};
+document.querySelector('#recovery-kind').onchange=()=>{if(inventoryBusy)return;recoveryPage=null;recoveryNext=null;document.querySelector('#recovery-inventory').replaceChildren();document.querySelector('#recovery-inventory-note').textContent='';for(const id of ['recovery-next','recovery-copy','recovery-inventory'])document.querySelector('#'+id).hidden=true;};
 document.querySelector('#recovery-copy').onclick=()=>{if(!recoveryPage)return;const u=URL.createObjectURL(new Blob([JSON.stringify(recoveryPage,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='sokna-local-recovery-'+recoveryPage.kind+'.json';a.click();URL.revokeObjectURL(u);};
 const compareStates={payment:[['credited','رسید قطعی'],['failed','ناموفق قطعی'],['pending','در انتظار'],['unknown','نامشخص']],refund:[['completed','برگشت قطعی']],sms:[['accepted','پذیرفته شده'],['sent','ارسال شده'],['delivered','تحویل قطعی'],['failed','ناموفق قطعی'],['unknown','نامشخص']]};
 function compareFields(){
@@ -142,13 +143,13 @@ function compareFields(){
 function compareReceipt(){const k=compareForm.elements.compare_kind.value,need=k==='refund'||k==='payment'&&compareForm.elements.compare_state.value==='credited';document.querySelector('#compare-receipt').hidden=!need;compareForm.elements.compare_receipt.required=need;}
 compareForm.elements.compare_kind.onchange=compareFields;compareForm.elements.compare_state.onchange=compareReceipt;compareFields();
 compareForm.onsubmit=async e=>{
- e.preventDefault();if(providerBusy||recoveryBusy||!recoveryState||recoveryState.completed)return;recoveryBusy=true;recoveryControls();providerControls();const f=compareForm.elements,k=f.compare_kind.value,st=f.compare_state.value;
+ e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed)return;recoveryBusy=true;recoveryControls();providerControls();const f=compareForm.elements,k=f.compare_kind.value,st=f.compare_state.value;
  try{const r=await recoveryApi({action:'compare',kind:k,account:f.compare_account.value.trim(),reference:f.compare_reference.value.trim(),amount_irr:k==='sms'?null:f.compare_amount.value.trim(),state:st,receipt:k==='refund'||k==='payment'&&st==='credited'?f.compare_receipt.value.trim():null,method:k==='refund'?f.compare_method.value:null});
  document.querySelector('#recovery-compare-result').textContent=({matched:'رکورد محلی منطبق است.',missing:'رکورد در نسخه بازیابی‌شده نیست. تطبیق نهایی را ثبت نکنید.',mismatch:'وضعیت یا مبلغ/رسید ناسازگار است؛ مغایرت ثبت شد.',needs_review:'رکورد محلی وجود دارد ولی علامت بررسی آن حفظ می‌شود.'})[r.result]||'نتیجه نامشخص';}
  catch{document.querySelector('#recovery-compare-result').textContent='رسید مقایسه دریافت نشد؛ وضعیت را پیش از تکرار بررسی کنید.';}finally{await readRecovery();recoveryBusy=false;recoveryControls();providerControls();}
 };
 dismissForm.onsubmit=async e=>{
- e.preventDefault();if(providerBusy||recoveryBusy||!recoveryState||recoveryState.completed)return;recoveryBusy=true;recoveryControls();providerControls();const f=dismissForm.elements;
+ e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed)return;recoveryBusy=true;recoveryControls();providerControls();const f=dismissForm.elements;
  try{const r=await recoveryApi({action:'dismiss',finding:f.finding.value,reason:f.dismiss_reason.value.trim(),confirmed:f.dismiss_confirmed.checked},f.dismiss_username.value,f.dismiss_password.value);if(!r.dismissed)throw Error();dismissForm.reset();document.querySelector('#recovery-result').textContent='اصلاح ورودی ثبت شد؛ هیچ تراکنش یا پیامکی تأیید نشد.';}
  catch{recoveryError();}finally{f.dismiss_password.value='';await readRecovery();recoveryBusy=false;recoveryControls();providerControls();}
 };
@@ -157,7 +158,7 @@ async function fileDigest(file){
  const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
 }
 recoveryForm.onsubmit=async e=>{
- e.preventDefault();if(providerBusy||recoveryBusy||!recoveryState||recoveryState.completed)return;const s=recoveryState,f=recoveryForm.elements;recoveryBusy=true;recoveryControls();providerControls();
+ e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed)return;const s=recoveryState,f=recoveryForm.elements;recoveryBusy=true;recoveryControls();providerControls();
  try{
   if(f.external_unmatched.value!=='0'||s.unresolved_payments!==0||s.open_findings.length!==0)throw Error('unresolved');
   const paymentHash=await fileDigest(f.payment_report.files[0]),smsHash=await fileDigest(f.sms_report.files[0]);const r=await recoveryApi({action:'confirm',source_id:s.source_id,ledger_sha256:s.ledger_sha256,payment_statement_sha256:paymentHash,sms_statement_sha256:smsHash,covered_from:s.full_history_required?null:f.covered_from.value.trim(),covered_through:f.covered_through.value.trim(),source_stopped:f.source_stopped.checked,all_accounts:f.all_accounts.checked,external_unmatched:Number(f.external_unmatched.value),retain_unknown_sms:f.retain_unknown_sms.checked,confirmed:f.confirmed.checked},f.review_username.value,f.review_password.value);

@@ -110,7 +110,17 @@ with sync_playwright() as p:
  if not page.locator("#recovery-list").is_visible():page.locator("#recovery-panel > summary").click()
  expect(page.locator("#recovery-list")).to_be_visible()
  expect(page.locator("#recovery-summary")).to_contain_text("فعال‌سازی خدمات خارجی هنوز مسدود")
- page.locator("#recovery-list").click();expect(page.locator("#recovery-inventory")).to_have_text("رکوردی در این فهرست وجود ندارد.");expect(page.locator("#recovery-next")).to_be_hidden();expect(page.locator("#recovery-copy")).to_be_visible()
+ # Wait for the actual initial read to finish, not merely the earlier summary text.
+ expect(page.locator("#recovery-list")).to_be_enabled(timeout=15000)
+ with page.expect_response(lambda r:r.url.split("?")[0].endswith("/api/providers/recovery-review") and r.request.method=="POST" and r.request.post_data_json.get("review",{}).get("action")=="inventory",timeout=15000) as response:
+  page.locator("#recovery-list").click()
+ inventory=response.value
+ try:body=inventory.json()
+ except Exception:body=None
+ # Safe diagnostics: only status and structural counts, never request bodies, account IDs or secrets.
+ print("recovery inventory observation",json.dumps({"http":inventory.status,"kind":body.get("kind") if isinstance(body,dict) else None,"rows":len(body["rows"]) if isinstance(body,dict) and isinstance(body.get("rows"),list) else None,"next_is_null":isinstance(body,dict) and "next" in body and body["next"] is None,"note":page.locator("#recovery-inventory-note").inner_text()}),flush=True)
+ check("recovery inventory exact empty API contract",inventory.ok and body=={"kind":"payment","rows":[],"next":None})
+ expect(page.locator("#recovery-inventory")).to_have_text("رکوردی در این فهرست وجود ندارد.");expect(page.locator("#recovery-next")).to_be_hidden();expect(page.locator("#recovery-copy")).to_be_visible()
  with page.expect_download() as downloaded:page.locator("#recovery-copy").click()
  export=Path(downloaded.value.path());assert json.loads(export.read_text())=={"kind":"payment","rows":[],"next":None};check("readable recovery empty state preserves exact JSON export",True)
  review=api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)
