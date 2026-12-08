@@ -84,3 +84,6 @@ html[data-theme="dark"][data-brand-palette="charcoal"]{--sc-brand:#bbc9da;--sc-b
 @media(prefers-reduced-motion:reduce){.product-admin .product-sidebar,.product-admin .shell-scrim{transition:none!important}}
 
 .shell-session-dialog{max-inline-size:min(440px,calc(100vw - 32px));inline-size:100%;border:1px solid var(--sc-border);border-radius:14px;background:var(--sc-surface);color:var(--sc-text);padding:24px}.shell-session-dialog h2{margin-block:0 12px}.shell-session-dialog .btn{min-height:44px}.shell-session-dialog::backdrop{background:var(--sc-overlay)}.product-session-check main dialog{visibility:hidden!important}
+
+
+@media(max-width:1023px){.product-admin .product-sidebar{transition:transform .18s ease}.product-admin.product-menu-open .product-sidebar{visibility:visible}}
