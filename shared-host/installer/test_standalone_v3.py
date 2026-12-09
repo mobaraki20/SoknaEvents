@@ -276,7 +276,37 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
     go('پذیرش','#work');p.evaluate("""()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const g=c.getContext('2d');g.fillRect(0,0,640,480);const stream=c.captureStream(10);window.__g01Track=stream.getVideoTracks()[0];Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>stream,configurable:true});}""")
     p.locator('#camera').click();expect(p.locator('#camera-video')).to_be_visible();go('رویدادها','#work');check(db+' G01 camera track released',p.evaluate("window.__g01Track.readyState==='ended'&& !document.getElementById('camera-video')"))
     # All previous assertions use the same DOM shell, not a document reload.
-    check(db+' G01 no JavaScript page errors',not errors);p.close()
+    check(db+' G01 no JavaScript page errors',not errors)
+    # These are the remaining common-shell controls, not a second navigation suite.
+    if db=='sz_v3_browser_direct':
+        p.locator('.skip-link').focus();p.keyboard.press('Enter');expect(p.locator('#main-content')).to_be_focused()
+        check(db+' G01 skip link activation reaches main without changing route',True)
+        toggle=p.locator('.shell-toggle');initial_compact=p.evaluate("document.body.classList.contains('product-compact')")
+        if not initial_compact:toggle.click()
+        expect(toggle).to_have_attribute('aria-expanded','false');expect(p.locator('.side-bottom')).to_be_hidden()
+        theme=p.locator('.shell-theme')
+        for _ in range(3):
+            if theme.get_attribute('title')=='پوسته: تاریک':break
+            theme.click()
+        expect(theme).to_have_attribute('title','پوسته: تاریک');expect(p.locator('html')).to_have_attribute('data-theme','dark')
+        p.reload();expect(p.locator('#work')).to_be_visible();p.wait_for_function("window.SoknaPage.current().state()==='ready'")
+        expect(toggle).to_have_attribute('aria-expanded','false');expect(p.locator('html')).to_have_attribute('data-theme','dark');expect(theme).to_have_attribute('title','پوسته: تاریک')
+        check(db+' G01 desktop compact menu and explicit theme survive reload',p.evaluate("document.body.classList.contains('product-compact')"))
+        p.set_viewport_size({'width':390,'height':480});p.wait_for_function("matchMedia('(max-width:1023px)').matches && document.querySelector('.product-sidebar').inert")
+        toggle.click();expect(p.locator('.product-sidebar')).to_have_attribute('aria-modal','true');expect(p.locator('.product-nav-link[aria-current=page]')).to_be_focused()
+        expect(p.locator('.product-nav-link[aria-current=page] .nav-label')).to_be_visible();expect(p.locator('.nav-group').first).to_be_visible();expect(p.locator('.side-brand-text')).to_be_visible();expect(p.locator('.side-bottom')).to_be_visible()
+        p.locator('.side-bottom').scroll_into_view_if_needed();expect(p.locator('.side-bottom')).to_be_in_viewport();expect(p.locator('.side-bottom bdi')).not_to_have_text('')
+        if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-compact-short-mobile.png')),animations='disabled')
+        p.locator('.shell-scrim').click(position={'x':10,'y':230});expect(toggle).to_be_focused();expect(toggle).to_have_attribute('aria-expanded','false');expect(p.locator('.shell-scrim')).to_be_hidden()
+        check(db+' G01 compact preference does not hide mobile menu labels groups or version; backdrop restores focus',p.evaluate("!document.querySelector('main').inert&&document.querySelector('.product-sidebar').inert&&document.documentElement.scrollWidth<=innerWidth+1"))
+        p.set_viewport_size({'width':1440,'height':1000});p.wait_for_function("!matchMedia('(max-width:1023px)').matches&&!document.querySelector('.product-sidebar').inert");expect(toggle).to_have_attribute('aria-expanded','false')
+        if not initial_compact:toggle.click()
+        # Restore system theme via the visible control, not by manipulating storage.
+        for _ in range(3):
+            if theme.get_attribute('title')=='پوسته: تنظیم دستگاه':break
+            theme.click()
+        expect(theme).to_have_attribute('title','پوسته: تنظیم دستگاه');check(db+' G01 shared controls no JavaScript errors after reload',not errors)
+    p.close()
 
 
 def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
@@ -589,8 +619,10 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                     if width<1024:
                         p.locator('.shell-menu-close').focus();p.keyboard.press('Shift+Tab');expect(p.locator('.product-nav-link:not([hidden])').last).to_be_focused();p.keyboard.press('Escape');expect(p.locator('.shell-toggle')).to_be_focused()
                 check(db+' G01 restricted responsive theme and keyboard '+allowed+' '+str(width),True)
-            # The fresh scoped context is closed by its caller; restore the viewport for completeness.
-            p.set_viewport_size(previous_view)
+            # End the already exercised limited session through its ordinary logout control.
+            p.set_viewport_size(previous_view);p.locator('#logout').click();expect(p.locator('#login')).to_be_visible();expect(p.locator('#work')).to_be_hidden();expect(p.locator('.product-sidebar')).to_be_hidden()
+            p.reload();expect(p.locator('#login')).to_be_visible();expect(p.locator('#work')).to_be_hidden();expect(p.locator('.product-sidebar')).to_be_hidden()
+            check(db+' G01 scoped logout and reload remove protected workspace '+allowed,True)
         finally:p.remove_listener('request',record)
     # Fresh browser with a genuine limited role. No manager cookies.
     roles={r['name']:r['id'] for r in api('iam/list',{})['roles']}
