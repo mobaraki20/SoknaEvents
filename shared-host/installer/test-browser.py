@@ -24,6 +24,7 @@ with sync_playwright() as p:
   if prefix in ['/restore-test','/emergency-test']:continue
   b=settings["form"];tag=prefix or "/"
   api(ctx,prefix,"session",status=503)
+  api(ctx,prefix,"release",status=503)
   check(tag+" API closed before install",True)
   page=ctx.new_page();page.goto(origin+prefix+"/")
   expect(page).to_have_url(origin+prefix+"/install.php")
@@ -38,6 +39,12 @@ with sync_playwright() as p:
   # Surface only the bounded safe error code, not form values or credentials.
   if page.locator("#error").count():raise AssertionError("installer: "+page.locator("#error").inner_text())
   expect(page.locator("#installed")).to_be_visible(timeout=12000)
+  # Legacy exact package: expose only the verified installer identity, never an invented anchored sequence.
+  release=ctx.request.get(origin+prefix+"/api/release")
+  assert release.ok and release.headers.get("cache-control")=="no-store" and "x-sokna-ui-release" not in release.headers
+  assert release.json()=={"release":"shared-host-first-use-qa1","product_version":"0.5.8","build_id":"unbound","sequence":None}
+  assert ctx.request.post(origin+prefix+"/api/release",data={}).status!=200
+  check(tag+" legacy release metadata matches installed unanchored build without claiming signed sequence",True)
   check(tag+" browser first-use installed",True)
   check(tag+" repeat installation denied","already_installed" in form(ctx,prefix,b,409))
   s=api(ctx,prefix,"session");check(tag+" initial session unauthenticated",s["authenticated"] is False)

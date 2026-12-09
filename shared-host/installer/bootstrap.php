@@ -114,6 +114,9 @@ try{
  $core=sokna_core($root);$i=sokna_load($root,$core);
  if(!$i->installed())throw new RuntimeException('not_installed');$cfg=$i->readPrivate('config.json');
  if($cfg['release']!==$i::RELEASE||$cfg['origin']!==$origin||$cfg['prefix']!==$prefix||!is_string($cfg['schema']??null)||hash_file('sha256',$core.'/schema.sql')!==$cfg['schema'])throw new RuntimeException('configuration');
+ // Legacy installations have verified installer metadata but no signed release sequence.
+ // Do not infer an anchored baseline or issue an anchored stale-client stamp for them.
+ $releaseView=['release'=>$i::RELEASE,'product_version'=>defined($i::class.'::PRODUCT_VERSION')?constant($i::class.'::PRODUCT_VERSION'):null,'build_id'=>defined($i::class.'::BUILD_ID')?constant($i::class.'::BUILD_ID'):null,'sequence'=>null];
  // The release stamp is a stale-client guard, not an authentication credential.
  if(sokna_has_control($root)){
   $state=(new \SoknaEvents\Update\Slots($root))->state();$current=$state['current'];
@@ -125,9 +128,10 @@ try{
   if($presented!==null&&(!is_string($presented)||$presented!==$current)){
    http_response_code(409);header('X-Sokna-Reload: required');header('Cache-Control: no-store');header('Content-Type: application/json');echo '{"error":"ui_reload_required"}';exit;
   }
-  if($requestPath===$prefix.'/api/release'&&($_SERVER['REQUEST_METHOD']??'')==='GET'){
-   header('Cache-Control: no-store');header('Content-Type: application/json');echo json_encode(['release'=>$current,'product_version'=>defined($i::class.'::PRODUCT_VERSION')?constant($i::class.'::PRODUCT_VERSION'):null,'build_id'=>defined($i::class.'::BUILD_ID')?constant($i::class.'::BUILD_ID'):null,'sequence'=>$state['sequence']],JSON_THROW_ON_ERROR);exit;
-  }
+  $releaseView['release']=$current;$releaseView['sequence']=$state['sequence'];
+ }
+ if($requestPath===$prefix.'/api/release'&&($_SERVER['REQUEST_METHOD']??'')==='GET'){
+  header('Cache-Control: no-store');header('Content-Type: application/json');echo json_encode($releaseView,JSON_THROW_ON_ERROR);exit;
  }
  require_once $core.'/PortableWeb.php';
  require_once $core.'/BackupWorker.php';
