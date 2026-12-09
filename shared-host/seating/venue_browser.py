@@ -115,7 +115,7 @@ def exercise(port,form,out,check,sales_enabled=False):
    findings.append({'label':label,**observation});print('VENUE_VIEWPORT_OBSERVATION',label,json.dumps(observation,ensure_ascii=False),flush=True)
    page.screenshot(path=str(out/('venue-'+label+'.png')),full_page=False,animations='disabled')
    return observation
-  viewport_observation('readonly-open-390','#venue-title')
+  opened=viewport_observation('readonly-open-390','#venue-title');assert opened['visible'] and opened['focus']=='venue-title',opened
   expect(page.locator('#venue-caption')).to_contain_text('نسخه تاریخی');expect(page.locator('#venue-pinned-summary')).to_contain_text('نسخه ثبت‌شده');expect(page.locator('#venue-selected-legend')).to_be_hidden()
   expect(page.locator('#venue-picker')).to_have_value(old['id']+':'+str(old['revision']))
   expect(page.locator('#venue-base')).to_have_value(immutable['base'])
