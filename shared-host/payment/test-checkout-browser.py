@@ -26,6 +26,7 @@ def capture(page,name):
   page.wait_for_function("!document.body.classList.contains('product-menu-open')")
   page.evaluate("Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{})))")
   selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-ticket":"#ticket-card","buyer-ticket-actions":"#ticket-full","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","buyer-payment-recovered":"#customer-result","buyer-payment-chooser":"#customer-return-choices","buyer-uncertain-hold":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
+  if name.startswith("sms-page-two-"):selector="#sms-history [data-sms-rows]"
   if selector: page.locator(selector).scroll_into_view_if_needed()
   fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
  page.set_viewport_size({"width":1440,"height":1000})
