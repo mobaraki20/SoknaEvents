@@ -34,3 +34,6 @@
 .venue-jumps{display:none}#venue-edit-heading{margin:0;scroll-margin-block-start:18px}#venue-map-heading{scroll-margin-block-start:18px}#venue-identity:not([open])>summary{margin-bottom:0}#venue-identity>summary{min-height:36px;align-content:center}
 @media(max-width:850px){.venue-jumps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.venue-jumps .btn{white-space:normal;min-width:0}#venue-return-map{min-height:44px}}
 @media(min-width:851px){#venue-return-map{display:none}}
+
+/* Immutable event maps retain keyboard focus and labels, without suggesting a selectable seat. */
+.venue-map [data-place][aria-disabled=true]{cursor:default}

@@ -122,8 +122,13 @@ def exercise(port,form,out,check,sales_enabled=False):
   for width in (390,1440):
    page.set_viewport_size({'width':width,'height':844 if width==390 else 1000})
    zoom=page.locator('#venue-zoom-in');expect(zoom).to_have_text('+');expect(zoom).to_have_accessible_name('بزرگ‌نمایی');expect(zoom).to_be_enabled()
-   old_width=page.locator('#venue-map').evaluate('e=>e.getBoundingClientRect().width')
-   zoom.focus();zoom.press('Enter');assert page.locator('#venue-map').evaluate('e=>e.getBoundingClientRect().width')>old_width
+   # The map has min-width:100%; on a wide viewport zoom can enlarge seats without increasing the container width.
+   old_width=page.locator('.venue-seat').first.evaluate('e=>e.getBoundingClientRect().width')
+   old_cell=page.locator('#venue-map').evaluate('e=>parseFloat(getComputedStyle(e).getPropertyValue("--cell"))')
+   zoom.focus();zoom.press('Enter')
+   assert page.locator('.venue-seat').first.evaluate('e=>e.getBoundingClientRect().width')>old_width
+   assert page.locator('#venue-map').evaluate('e=>parseFloat(getComputedStyle(e).getPropertyValue("--cell"))')>old_cell
+   expect(page.locator('.venue-seat').first).to_have_css('cursor','default')
    page.locator('#venue-zoom-out').click();expect(page.locator('#venue-picker')).to_be_disabled();expect(page.locator('#venue-base')).to_have_value(immutable['base'])
    assert page.locator('.venue-seat').first.get_attribute('aria-label')==before_label
    check('immutable venue remains accessible with pinned price and zoom '+str(width),page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'))
