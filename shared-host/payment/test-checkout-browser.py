@@ -436,6 +436,34 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      fin=mgr.new_page();fin.goto(base+"/reports.html");expect(fin.locator("#report")).to_be_visible(timeout=15000);fin.locator("#event").select_option(manager["event"])
      expect(fin.locator("#payment-work-note")).to_contain_text("نمایش تراکنش‌ها")
      fin.route("**/api/payment/worklist",lambda route:route.abort("failed"));fin.locator("#payment-load").click();expect(fin.locator("#payment-read-retry")).to_be_visible();expect(fin.locator("#payment-rows .report-metric")).to_have_count(0);fin.unroute("**/api/payment/worklist");fin.locator("#payment-read-retry").click();expect(fin.locator("#payment-read-retry")).to_be_hidden();row=fin.locator("#payment-rows .report-metric").filter(has_text=res);expect(row).to_have_count(1);check("payment worklist retry restores exact filter without mutation",True)
+     # REP-04 actual review-note audit and independent detail read outage on the existing verified payment.
+     before_note=api(mgr,"payment/detail",{"event":manager["event"],"intent":started[0]["intent"]},csrf)
+     money_before=api(mgr,"report/summary",{"event":manager["event"]},csrf)["online_payments"]
+     row.get_by_role("button",name="جزئیات و یادداشت بررسی",exact=True).click()
+     expect(fin.locator("#payment-detail-title")).to_be_focused();expect(fin.locator("#payment-evidence")).to_contain_text("دریافتی قطعی")
+     expect(fin.locator("#payment-review-note")).to_be_visible()
+     # The provider is not qualified in this installation; do not activate or mock the privileged dispatcher.
+     if not api(mgr,"session").get("payment_poll",False):expect(fin.locator("#payment-reconcile-form")).to_be_hidden()
+     note_requests=[]
+     def trace_note(req):
+      if req.method=="POST" and req.url.endswith("/api/payment/review-note"):note_requests.append(req.post_data_json["key"])
+     fin.on("request",trace_note)
+     fin.locator('#payment-review-note [name=review_reason]').fill("QA بررسی رسید بدون تغییر مالی")
+     fin.route("**/api/payment/detail",lambda route:route.abort("failed"))
+     fin.locator("#payment-review-note button[type=submit]").click()
+     expect(fin.locator("#payment-work-note")).to_contain_text("یادداشت ثبت شد؛ وضعیت و مبالغ مالی تغییر نکرد.")
+     expect(fin.locator("#payment-detail-retry")).to_be_visible();expect(fin.locator("#payment-detail-retry")).to_be_focused()
+     expect(fin.locator("#payment-review-note")).to_be_hidden();assert len(note_requests)==1
+     capture(fin,"finance-note-read-outage")
+     fin.unroute("**/api/payment/detail");fin.locator("#payment-detail-retry").click()
+     expect(fin.locator("#payment-detail-retry")).to_be_hidden();expect(fin.locator("#payment-evidence")).to_contain_text("QA بررسی رسید بدون تغییر مالی")
+     expect(fin.locator("#payment-detail-title")).to_be_focused()
+     after_note=api(mgr,"payment/detail",{"event":manager["event"],"intent":started[0]["intent"]},csrf)
+     assert len(note_requests)==1 and len(after_note["notes"])==len(before_note["notes"])+1
+     assert after_note["state"]==before_note["state"] and after_note["review"]==before_note["review"] and after_note["observations"]==before_note["observations"]
+     assert api(mgr,"report/summary",{"event":manager["event"]},csrf)["online_payments"]==money_before
+     check("REP-04 actual confirmed review note survives detail outage; only same read retried; financial evidence unchanged",True)
+     capture(fin,"finance-note-confirmed");fin.remove_listener("request",trace_note)
      row.get_by_role("button",name="ثبت برگشت انجام‌شده",exact=True).click();f=fin.locator("#external-refund-form")
      expect(f).to_be_visible();expect(fin.locator("#external-refund-title")).to_be_focused();expect(f.locator('[name=method]')).to_have_value("");expect(fin.locator("#external-refund-submit")).to_be_disabled()
      check("external refund requires explicit real method and acknowledgement",True)
