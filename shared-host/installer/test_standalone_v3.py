@@ -770,6 +770,30 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     check(db+' actual lost IAM creation response resolves exact receipt without replay or credentials',True)
     entry=page.locator('#rows article').filter(has_text=staff);expect(entry).to_have_count(1)
     check(db+' actual create staff after correction',True)
+    # IAM-01: use the actual directory already populated by official IAM operations.
+    directory=api('iam/lifecycle/list',{})['users'];count=len(directory);before_ids=sorted(u['id'] for u in directory)
+    directory_requests=[]
+    def track_directory(req):
+        route=urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query).get('route',[''])[0]
+        if req.method=='POST' and route.startswith('iam/'):directory_requests.append(route)
+    page.on('request',track_directory)
+    expect(page.locator('#count')).to_have_attribute('role','status')
+    expect(page.locator('#rows article')).to_have_count(count)
+    page.locator('#search').fill(staff.upper());expect(page.locator('#rows article')).to_have_count(1);expect(entry).to_be_visible()
+    page.locator('#status').select_option('inactive');expect(page.locator('#rows article')).to_have_count(0);expect(page.locator('#rows')).to_contain_text('مطابق جست‌وجو و وضعیت')
+    expect(page.locator('#clear-filters')).to_be_visible()
+    if evidence is not None:page.screenshot(path=str(evidence/(db+'-iam-directory-empty-filter.png')),animations='disabled')
+    page.locator('#clear-filters').click();expect(page.locator('#search')).to_be_focused();expect(page.locator('#status')).to_have_value('all');expect(page.locator('#rows article')).to_have_count(count);expect(page.locator('#clear-filters')).to_be_hidden()
+    manager_entry=page.locator('#rows article').filter(has_text='مدیر نصب سامانه');expect(manager_entry).to_have_count(1);expect(manager_entry.locator('button')).to_have_count(0)
+    for width in (390,1440):
+        prior_view=page.viewport_size;page.set_viewport_size({'width':width,'height':844 if width==390 else 1000})
+        expect(page.locator('#count')).to_be_visible();assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+        if evidence is not None:page.screenshot(path=str(evidence/(db+'-iam-directory-'+str(width)+'.png')),animations='disabled')
+        page.set_viewport_size(prior_view)
+    assert not directory_requests
+    page.remove_listener('request',track_directory)
+    assert sorted(u['id'] for u in api('iam/lifecycle/list',{})['users'])==before_ids
+    check(db+' IAM-01 actual directory search and status intersection, empty result, clear focus and manager action protection without mutation',True)
     if db=='sz_v3_browser_direct':
         # A concurrent legitimate change must not let an old disable form act on the new epoch.
         u=next(u for u in api('iam/lifecycle/list',{})['users'] if u['username']==staff)
@@ -781,7 +805,12 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         check(db+' actual stale disable rejected and reconciled, newer role preserved',True)
     else:
         entry.get_by_role('button',name='غیرفعال‌کردن',exact=True).click();manager_confirmation();page.locator('#submit').click();expect(page.locator('#editor')).to_be_hidden();expect(entry).to_contain_text('غیرفعال')
-        entry.get_by_role('button',name='فعال‌سازی مجدد',exact=True).click();page.locator('#new-pass').fill('Synthetic changed staff password 1405!');manager_confirmation();page.locator('#submit').click();expect(page.locator('#editor')).to_be_hidden();expect(entry.get_by_role('button',name='غیرفعال‌کردن',exact=True)).to_be_visible()
+        page.locator('#status').select_option('inactive');expect(entry).to_be_visible();expect(entry.locator('button')).to_have_count(1)
+        expect(entry.get_by_role('button',name='فعال‌سازی مجدد',exact=True)).to_be_visible()
+        page.locator('#status').select_option('active');expect(entry).to_have_count(0)
+        page.locator('#status').select_option('inactive');entry.get_by_role('button',name='فعال‌سازی مجدد',exact=True).click();page.locator('#new-pass').fill('Synthetic changed staff password 1405!');manager_confirmation();page.locator('#submit').click();expect(page.locator('#editor')).to_be_hidden();expect(page.locator('#status')).to_have_value('inactive');expect(entry).to_have_count(0)
+        page.locator('#clear-filters').click();expect(entry.get_by_role('button',name='غیرفعال‌کردن',exact=True)).to_be_visible()
+        check(db+' IAM-01 actual disabled and reenabled account moves between filters while filter survives directory reload',True)
         check(db+' actual staff disable and reenable with expected epoch',True)
     scoped=ctx.browser.new_context(ignore_https_errors=True,viewport=page.viewport_size)
     try:
