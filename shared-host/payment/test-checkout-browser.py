@@ -177,7 +177,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     ep.on("request",expiry_trace)
     ep.locator("#customer-mobile").fill("09160000003");ep.locator("#customer-login button[type=submit]").click()
     expect(ep.locator("#customer-verify")).to_be_visible(timeout=15000)
-    expect(ep.locator("#customer-pending-mobile")).to_contain_text("+98916*****03")
+    expect(ep.locator("#customer-pending-mobile")).to_be_visible();expect(ep.locator("#customer-pending-number")).to_have_text("+98916*****03");expect(ep.locator("#customer-pending-number")).to_have_css("direction","ltr");expect(ep.locator("#customer-pending-number")).to_have_css("unicode-bidi","isolate")
     expect(ep.locator("#customer-otp-time")).to_contain_text("مهلت تقریبی")
     expiry_otp=json.loads((fixture/"otp.json").read_text());assert expiry_otp["mobile"]=="09160000003"
     fresh_session=api(expiryctx,"customer/session");assert fresh_session["pending"] and 0<fresh_session["pending_seconds"]<=180 and not fresh_session["authenticated"]
@@ -471,7 +471,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     expect(ep.locator("#customer-code")).to_be_disabled();assert expiry_writes==["request"]
     ep.unroute("**/api/customer/session");ep.locator("#customer-otp-check").click()
     expect(ep.locator("#customer-login")).to_be_visible();expect(ep.locator("#customer-mobile")).to_be_focused()
-    expect(ep.locator("#customer-verify")).to_be_hidden();expect(ep.locator("#customer-otp-check")).to_be_hidden()
+    expect(ep.locator("#customer-verify")).to_be_hidden();expect(ep.locator("#customer-otp-check")).to_be_hidden();expect(ep.locator("#customer-pending-number")).to_have_text("");expect(ep.locator("#customer-pending-mobile")).to_be_hidden()
     assert expiry_writes==["request"]
     # Explicit direct attempt with the now-expired synthetic code must be refused by the real server.
     denied=expiryctx.request.post(base+"/api/customer/verify",data={"code":expiry_otp["code"]},headers={"Origin":origin,"X-CSRF-Token":expired["csrf"],"Content-Type":"application/json"})
