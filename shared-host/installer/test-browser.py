@@ -39,13 +39,20 @@ with sync_playwright() as p:
   # Surface only the bounded safe error code, not form values or credentials.
   if page.locator("#error").count():raise AssertionError("installer: "+page.locator("#error").inner_text())
   expect(page.locator("#installed")).to_be_visible(timeout=12000)
-  # Legacy exact package: expose only the verified installer identity, never an invented anchored sequence.
+  # The workflow supplies independent expected identity from the exact extracted package and explicit profile.
+  expected=settings["expected_release"];anchored=expected["sequence"] is not None
+  assert set(expected)=={"release","product_version","build_id","sequence"} and (expected["sequence"]==0 if anchored else expected["release"]=="shared-host-first-use-qa1")
   release=ctx.request.get(origin+prefix+"/api/release")
   cache_directives={v.strip().lower() for v in release.headers.get("cache-control","").split(",")}
-  assert release.ok and cache_directives=={"no-store"} and "x-sokna-ui-release" not in release.headers,(release.status,sorted(cache_directives),"x-sokna-ui-release" in release.headers)
-  assert release.json()=={"release":"shared-host-first-use-qa1","product_version":"0.5.8","build_id":"unbound","sequence":None}
+  assert release.ok and cache_directives=={"no-store"},(release.status,sorted(cache_directives))
+  assert release.json()==expected
+  if anchored:
+   assert release.headers.get("x-sokna-ui-release")==expected["release"]
+   stale=ctx.request.get(origin+prefix+"/api/release",headers={"X-Sokna-UI-Release":"qa-stale-release"})
+   assert stale.status==409 and stale.headers.get("x-sokna-reload")=="required"
+  else:assert "x-sokna-ui-release" not in release.headers
   assert ctx.request.post(origin+prefix+"/api/release",data={}).status!=200
-  check(tag+" legacy release metadata matches installed unanchored build without claiming signed sequence",True)
+  check(tag+" exact release metadata matches independently declared "+("anchored" if anchored else "legacy")+" package",True)
   check(tag+" browser first-use installed",True)
   check(tag+" repeat installation denied","already_installed" in form(ctx,prefix,b,409))
   s=api(ctx,prefix,"session");check(tag+" initial session unauthenticated",s["authenticated"] is False)

@@ -78,6 +78,11 @@ jobs:
            package=temp/(tag+"-package");dest=temp/(tag+"-extract")
            with zipfile.ZipFile(package/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip") as z:z.extractall(dest)
            cfg[prefix]={"form":{"token":(package/"install-token.txt").read_text(),"db_host":"127.0.0.1","db_port":os.environ["DB_PORT"],"db_name":db,"db_user":"events_qa","db_password":"disposable-ci-only","admin_user":"manager-"+tag,"admin_password":secrets.token_hex(20),"brand":"QA "+tag}}
+           manifest=json.loads((dest/"MANIFEST.json").read_text())
+           assert manifest["release"]=="shared-host-first-use-qa1"
+           assert manifest["build_id"]==os.environ["GITHUB_SHA"]
+           assert (dest/"private/release-state.json").is_file()==True
+           cfg[prefix]["expected_release"]={"release":"baseline","product_version":manifest["product_version"],"build_id":manifest["build_id"],"sequence":0}
           (temp/"install-browser.json").write_text(json.dumps(cfg));(temp/"install-browser.json").chmod(0o600)
           PY
           sudo install -d /var/www/sokna-first-use/events-test /var/www/sokna-first-use/restore-test /var/www/sokna-first-use/emergency-test
