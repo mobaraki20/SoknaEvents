@@ -213,7 +213,8 @@ with sync_playwright() as p:
    assert account()["epoch"]=="3" and account()["roles"]==["stage-report-reader"] and account()["event_ids"]==[eid]
    revoked(third,"staff/events");fourth=signed(rotated,"reports.html","nav_reports");assert not fourth[2]["nav_admission"]
    assert api(fourth[0],prefix,"report/summary",{"event":eid},fourth[2]["csrf"])["finance"] is None
-   api(fourth[0],prefix,"staff/events",{},fourth[2]["csrf"],status=403)
+   assert api(fourth[0],prefix,"staff/events",{},fourth[2]["csrf"])=={"events":[]}
+   api(fourth[0],prefix,"qr/preview",{"event":eid,"token":"a"*64},fourth[2]["csrf"],status=403)
    check("IAM-03 actual role change revokes old session and grants only report scope",True);shot_iam("role-confirmed")
    row.get_by_role("button",name="غیرفعال‌کردن",exact=True).click();shot_iam("disable-before");submit()
    assert account()["epoch"]=="4" and not account()["enabled"];revoked(fourth,"report/summary");shot_iam("disabled")

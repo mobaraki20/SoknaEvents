@@ -109,7 +109,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: iam-lifecycle-${{ matrix.db }}-${{ github.run_attempt }}
+          name: iam-lifecycle-${{ matrix.engine }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/iam-lifecycle-visual/
           if-no-files-found: ignore
       - name: Check durable install state and independent secrets

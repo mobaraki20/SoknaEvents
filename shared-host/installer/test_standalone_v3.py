@@ -739,6 +739,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     manager_confirmation();page.locator('#submit').click()
     expect(page.locator('#error')).to_contain_text('این نام کاربری قبلاً ثبت شده است.')
     expect(page.locator('#editor')).to_be_visible();expect(page.locator('#new-name')).to_have_value(username);expect(page.locator('#role')).to_have_value(roles['stage-admission']);expect(page.locator('#new-pass')).to_have_value('');expect(page.locator('#manager-pass')).to_have_value('');expect(page.locator('#new-name')).to_be_focused()
+    assert page.evaluate("window.SoknaPage.current().state()")=='draft'
     check(db+' duplicate staff creation retains nonsecret draft, clears credentials and focuses correction',True)
     if evidence is not None:page.screenshot(path=str(evidence/(db+'-iam-duplicate.png')),full_page=True,animations='disabled')
     staff='qa-eux-staff';page.locator('#new-name').fill(staff);page.locator('#new-pass').fill('Synthetic staff password 1405!');manager_confirmation()
