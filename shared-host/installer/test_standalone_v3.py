@@ -569,6 +569,28 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 p.locator('.shell-toggle').click();expect(p.locator('.product-nav-link[aria-label="'+expected+'"]')).to_be_visible()
             p.locator('.product-nav-link[aria-label="'+expected+'"]').click();expect(p.locator('#work')).to_be_visible()
             check(db+' G01 restricted role direct destinations keep shell, no unauthorized reads, and permitted return '+allowed,True)
+            # The prior role test proved authorization, but did not record the responsive
+            # visual/keyboard state of the limited menu. Keep the same real scoped session.
+            previous_view=p.viewport_size
+            for width,height in [(390,844),(1440,1000)]:
+                p.set_viewport_size({'width':width,'height':height});p.wait_for_function("!document.body.classList.contains('product-menu-open')&&document.querySelector('.product-sidebar').inert===matchMedia('(max-width:1023px)').matches")
+                for theme_mode in ('light','dark'):
+                    for _ in range(3):
+                        if p.locator('html').get_attribute('data-theme')==theme_mode:break
+                        p.locator('.shell-theme').click()
+                    expect(p.locator('html')).to_have_attribute('data-theme',theme_mode)
+                    if width<1024:
+                        p.locator('.shell-toggle').click();expect(p.locator('.product-sidebar')).to_have_attribute('aria-modal','true');expect(p.locator('.product-nav-link[aria-label="'+expected+'"]')).to_be_focused()
+                        assert p.evaluate("document.querySelector('main').inert&&document.querySelector('.topbar').inert")
+                    assert visible()==sorted([expected,'سایت رویدادها'])
+                    expect(p.locator('.product-nav-link[aria-label="'+expected+'"]')).to_be_visible();expect(p.locator('.product-nav-link[aria-label="'+expected+'"]')).to_have_attribute('aria-current','page')
+                    assert p.evaluate("document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+1")
+                    if evidence is not None:p.screenshot(path=str(evidence/(db+'-g01-scoped-'+allowed.replace('.html','')+'-'+str(width)+'-'+theme_mode+'.png')),animations='disabled')
+                    if width<1024:
+                        p.locator('.shell-menu-close').focus();p.keyboard.press('Shift+Tab');expect(p.locator('.product-nav-link:not([hidden])').last).to_be_focused();p.keyboard.press('Escape');expect(p.locator('.shell-toggle')).to_be_focused()
+                check(db+' G01 restricted responsive theme and keyboard '+allowed+' '+str(width),True)
+            # The fresh scoped context is closed by its caller; restore the viewport for completeness.
+            p.set_viewport_size(previous_view)
         finally:p.remove_listener('request',record)
     # Fresh browser with a genuine limited role. No manager cookies.
     roles={r['name']:r['id'] for r in api('iam/list',{})['roles']}
@@ -682,7 +704,8 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             h=api('hold',{'event':pid,'type':pt,'first':'صفحه بندی','last':f'نمونه {i:02d}','phone':None,'source':'in_person','quantity':1,'key':uuid.uuid4().hex});ids.append(h['reservation_id'])
         assert len(set(ids))==21
         page.goto(asset('registration.html')+'#event='+pid);expect(page.locator('#event')).to_have_value(pid);expect(page.locator('#rows .reservation-row')).to_have_count(20);first=page.locator('#rows .reservation-head b').all_text_contents();expect(page.locator('#previous-page')).to_be_disabled();expect(page.locator('#next')).to_be_enabled()
-        page.locator('#next').click();expect(page.locator('#rows .reservation-row')).to_have_count(1);expect(page.locator('#search-result')).to_contain_text('صفحه ۲');last=page.locator('#rows .reservation-head b').all_text_contents();assert len(set(first+last))==21;expect(page.locator('#next')).to_be_disabled();expect(page.locator('#previous-page')).to_be_enabled();shot('registration-pagination')
+        page.locator('#jump-sale').click();page.locator('#first').fill('پیش‌نویس محفوظ');expect(page.locator('#sale-panel')).to_have_attribute('open','');page.locator('#next').click();expect(page.locator('#rows .reservation-row')).to_have_count(1);expect(page.locator('#search-result')).to_contain_text('صفحه ۲');last=page.locator('#rows .reservation-head b').all_text_contents();assert len(set(first+last))==21;expect(page.locator('#next')).to_be_disabled();expect(page.locator('#previous-page')).to_be_enabled();expect(page.locator('#sale-panel')).not_to_have_attribute('open','');expect(page.locator('#search-result')).to_be_focused();expect(page.locator('#first')).to_have_value('پیش‌نویس محفوظ');shot('registration-pagination')
+        page.locator('#jump-sale').click();expect(page.locator('#first')).to_have_value('پیش‌نویس محفوظ');page.locator('#first').fill('');page.locator('#jump-search').click()
         page.locator('#previous-page').click();expect(page.locator('#rows .reservation-row')).to_have_count(20);assert page.locator('#rows .reservation-head b').all_text_contents()==first;expect(page.locator('#search-result')).to_contain_text('صفحه ۱')
         page.locator('#search-query').fill('نمونه 20');page.locator('#reservation-search button[type=submit]').click();expect(page.locator('#rows .reservation-row')).to_have_count(1);expect(page.locator('#previous-page')).to_be_disabled();expect(page.locator('#next')).to_be_disabled();expect(page.locator('#search-result')).to_contain_text('صفحه ۱');page.locator('#clear-search').click();expect(page.locator('#rows .reservation-row')).to_have_count(20)
         check(db+' WF-REG-05 actual 21 held reservations browse forward back search and reset without duplicate rows',True)
