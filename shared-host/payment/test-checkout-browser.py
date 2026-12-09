@@ -159,6 +159,15 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     capture(page,"buyer-uncertain-hold")
     page.unroute("**/api/customer/hold");page.locator("#customer-check-hold").click();expect(page.locator("#customer-pay")).to_be_visible()
     check("actual customer hold committed but response lost; read-only lookup recovers same booking",len(committed)==1 and api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"])["reservation_id"]==committed[0])
+    # The committed result itself owns the private proof and a read-only refresh.
+    expect(page.locator("#customer-booking-key")).to_have_value(booking_key);expect(page.locator("#customer-booking-key")).to_have_attribute("readonly", "");expect(page.locator("#customer-copy-booking-key")).to_be_visible()
+    refresh_reads=[]
+    def result_read(req):
+     if "/api/customer/" in req.url:refresh_reads.append(req.url.split("/api/customer/",1)[1].split("?",1)[0])
+    page.on("request",result_read);page.route("**/api/customer/lookup",lambda r:r.abort("failed"));page.locator("#customer-booking-refresh").click();expect(page.locator("#customer-note")).to_contain_text("درخواست انجام نشد");expect(page.locator("#customer-booking-key")).to_have_value(booking_key);expect(page.locator("#customer-result")).to_be_visible()
+    page.unroute("**/api/customer/lookup");page.locator("#customer-booking-refresh").click();expect(page.locator("#customer-note")).to_contain_text("وضعیت همین رزرو بازخوانی شد");expect(page.locator("#customer-pay")).to_be_visible();expect(page.locator("#customer-result-title")).to_be_focused();expect(page.locator("#customer-booking-key")).to_have_value(booking_key)
+    page.remove_listener("request",result_read);check("G03 result preserves private proof through read outage and refreshes exact booking without mutation",refresh_reads==["lookup","lookup","payment-status"] and len(committed)==1 and not external)
+    capture(page,"buyer-booking-refresh")
     page.route("**/api/customer/payment-start",lambda r:r.abort("failed"))
     page.locator("#customer-pay").click();expect(page.locator("#customer-payment-note")).to_contain_text("نتیجه پرداخت قطعی نیست")
     expect(page.locator("#customer-pay")).to_be_hidden();page.unroute("**/api/customer/payment-start")

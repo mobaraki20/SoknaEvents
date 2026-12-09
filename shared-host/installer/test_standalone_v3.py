@@ -672,6 +672,20 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     page.locator('#brand-reload').click();expect(page.locator('#brand-note')).to_contain_text('رسید قطعی درخواست قبلی نیست');expect(page.locator('#brand-name')).to_have_value(original+' آزمایش');expect(page.locator('#brand-save')).to_be_disabled();actual=api('brand/read',{});assert len(brand_writes)==1 and actual==brand_writes[0] and actual['revision']==saved['revision']+1
     check(db+' lost actual brand save response is not inferred as receipt from read; no duplicate revision',True);shot('brand-reconciled')
     page.locator('#brand-name').fill(original);page.locator('#brand-save').click();expect(page.locator('#brand-note')).to_have_text('تنظیمات هویت ذخیره شد.');expect(page.locator('#brand-save')).to_be_disabled();assert api('brand/read',{})['display_name']==original
+    # Bounded ordinary reservation fixture, independent from the recovery-inventory fixture.
+    # Use the same normal manager create/hold path; do not confirm payment or send SMS.
+    if db=='sz_v3_browser_direct':
+        page.goto(asset('events.html',manage='1'));expect(page.locator('#new')).to_be_visible();page.locator('#new').click();page.locator('#title').fill('آزمایش صفحه بندی رزرو');page.locator('#venue').fill('سالن نمونه');page.locator('#capacity').fill('100');page.locator('#price').fill('650000')
+        page.locator('#start-date summary').click();page.locator('#start-date').get_by_role('button',name='ماه بعد').click();page.locator('#start-date .jalali-grid button').first.click();page.locator('#start-time-hour').select_option('17');page.locator('#end-time-hour').select_option('19');page.once('dialog',lambda dialog:dialog.accept());page.locator('#save-publish').click();expect(page.locator('#cards')).to_contain_text('آزمایش صفحه بندی رزرو')
+        pid=next(x['id'] for x in api('manage/list',{})['events'] if x['title']=='آزمایش صفحه بندی رزرو');pt=api('registration/catalog',{'event':pid})['types'][0]['id'];ids=[]
+        for i in range(21):
+            h=api('hold',{'event':pid,'type':pt,'first':'صفحه بندی','last':f'نمونه {i:02d}','phone':None,'source':'in_person','quantity':1,'key':uuid.uuid4().hex});ids.append(h['reservation_id'])
+        assert len(set(ids))==21
+        page.goto(asset('registration.html')+'#event='+pid);expect(page.locator('#event')).to_have_value(pid);expect(page.locator('#rows .reservation-row')).to_have_count(20);first=page.locator('#rows .reservation-head b').all_text_contents();expect(page.locator('#previous-page')).to_be_disabled();expect(page.locator('#next')).to_be_enabled()
+        page.locator('#next').click();expect(page.locator('#rows .reservation-row')).to_have_count(1);expect(page.locator('#search-result')).to_contain_text('صفحه ۲');last=page.locator('#rows .reservation-head b').all_text_contents();assert len(set(first+last))==21;expect(page.locator('#next')).to_be_disabled();expect(page.locator('#previous-page')).to_be_enabled();shot('registration-pagination')
+        page.locator('#previous-page').click();expect(page.locator('#rows .reservation-row')).to_have_count(20);assert page.locator('#rows .reservation-head b').all_text_contents()==first;expect(page.locator('#search-result')).to_contain_text('صفحه ۱')
+        page.locator('#search-query').fill('نمونه 20');page.locator('#reservation-search button[type=submit]').click();expect(page.locator('#rows .reservation-row')).to_have_count(1);expect(page.locator('#previous-page')).to_be_disabled();expect(page.locator('#next')).to_be_disabled();expect(page.locator('#search-result')).to_contain_text('صفحه ۱');page.locator('#clear-search').click();expect(page.locator('#rows .reservation-row')).to_have_count(20)
+        check(db+' WF-REG-05 actual 21 held reservations browse forward back search and reset without duplicate rows',True)
 
 
 def independent_browser(ctx,url,db,check,evidence):
