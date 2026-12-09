@@ -1007,7 +1007,9 @@ final class TransactionCore {
   return $this->atomic(function()use($actor,$epoch,$event,$res){
    $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
    $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);if(!$r)throw new RuntimeException('forbidden');
-   return $this->adjustmentInfo($actor,$ev,$r,$this->moment());
+   $info=$this->adjustmentInfo($actor,$ev,$r,$this->moment());$pending=$this->pendingAdjustment($event,$res);
+   if($pending!==null){$info['can_correct']=$info['can_cancel']=$info['can_refund']=false;if($this->adjustmentPermission($actor,$event,$pending['operation']))$info['pending_adjustment']=$this->publicAdjustmentMarker($pending);else $info['pending_restricted']=true;}
+   return $info;
   });
  }
  /** Read the exact committed adjustment of this actor in the authorized event.
@@ -1028,7 +1030,74 @@ final class TransactionCore {
    return ['recorded'=>true,'id'=>$id,'operation'=>$op,'version'=>$version,'status'=>$status,'recorded_irr'=>$amount];
   });
  }
- public function adjustReservation(string $actor,string $epoch,array $b):array{
+ private function adjustmentPermission(string $actor,string $event,string $op):bool{
+  return $op==='correct'||$op==='cancel'&&$this->hasPermission($actor,$event,'reservations.cancel')||$op==='refund'&&$this->hasPermission($actor,$event,'payments.refund');
+ }
+ private function adjustmentMarker(array $row,string $event,string $res):array{
+  $m=json_decode($row['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+  if(!is_array($m)||count($m)!==9||($m['event']??null)!==$event||($m['reservation']??null)!==$res||($m['key']??null)!==$row['idem_key']||!is_int($m['version']??null)||$m['version']<1||$m['version']>=2147483647||!in_array($m['operation']??null,['correct','cancel','refund'],true)||!in_array($m['status']??null,['held','confirmed','expired','cancelled'],true)||!is_string($m['key'])||!preg_match('/^[a-f0-9]{32}$/D',$m['key'])||!is_string($m['digest']??null)||!preg_match('/^[a-f0-9]{64}$/D',$m['digest'])||!array_key_exists('amount_irr',$m)||($m['operation']==='refund'?(!is_string($m['amount_irr'])||!preg_match('/^[1-9][0-9]{0,17}$/D',$m['amount_irr'])):$m['amount_irr']!==null))throw new RuntimeException('invalid receipt');
+  self::id($m['actor']??null);return $m;
+ }
+ private function pendingAdjustment(string $event,string $res):?array{
+  $rows=$this->q("SELECT idem_key,response_safe_json FROM idempotency_records WHERE scope='reservation-adjustment-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$res])->fetchAll(PDO::FETCH_ASSOC);
+  if(count($rows)>1)throw new RuntimeException('pending management');return $rows?$this->adjustmentMarker($rows[0],$event,$res):null;
+ }
+ private function publicAdjustmentMarker(array $m):array{return ['id'=>$m['reservation'],'version'=>$m['version'],'operation'=>$m['operation'],'status'=>$m['status'],'amount_irr'=>$m['amount_irr'],'key'=>$m['key']];}
+ public function prepareAdjustment(string $actor,string $epoch,array $b):array{
+  [$event,$res,$version,$op,$first,$last,$amount,$method,$reason,$key]=$this->adjustmentCommand($b);
+  $digest=hash('sha256',json_encode([$event,$res,$version,$op,$first,$last,$amount,$method,$reason],JSON_THROW_ON_ERROR));
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$version,$op,$amount,$key,$digest){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');if(!$this->adjustmentPermission($actor,$event,$op))throw new RuntimeException('forbidden');
+   $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);if(!$r)throw new RuntimeException('forbidden');
+   $prior=$this->pendingAdjustment($event,$res);if($prior!==null){if($prior['actor']!==$actor||$prior['key']!==$key||!hash_equals($prior['digest'],$digest))throw new RuntimeException('pending management');return ['pending'=>$this->publicAdjustmentMarker($prior)];}
+   $moment=$this->moment();$info=$this->adjustmentInfo($actor,$ev,$r,$moment);
+   if((int)$r['version']!==$version)throw new RuntimeException('stale reservation');
+   if(!$info['can_'.$op])throw new RuntimeException('adjustment unavailable');
+   if($op==='refund'){
+    if((int)$amount>(int)$info['finance']['remaining_irr'])throw new RuntimeException('refund exceeds balance');
+    $receipt=$this->row("SELECT method FROM payment_entries WHERE reservation_id=? AND kind='receipt' FOR UPDATE",[$res]);if(!$receipt||$receipt['method']==='online')throw new RuntimeException('adjustment unavailable');
+   }
+   if($this->row("SELECT 1 FROM idempotency_records WHERE (scope='reservation-adjustment' AND actor_key=? OR scope='reservation-adjustment-pending' AND actor_key=?) AND idem_key=?",[$actor,$res,$key]))throw new RuntimeException('idempotency mismatch');
+   $m=['event'=>$event,'reservation'=>$res,'version'=>$version,'operation'=>$op,'status'=>$r['status'],'amount_irr'=>$amount,'key'=>$key,'actor'=>$actor,'digest'=>$digest];
+   $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('reservation-adjustment-pending',?,?,?,'in_progress',?,?)",[$res,$key,$digest,$moment,json_encode($m,JSON_THROW_ON_ERROR)]);
+   return ['pending'=>$this->publicAdjustmentMarker($m)];
+  });
+ }
+ /** Review never executes the business command. Only an explicit fence may
+  * resolve a missing receipt; acknowledgement cannot turn absence into success. */
+ public function reviewAdjustment(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','reservation','key','mode']);$event=self::id($b['event']);$res=self::id($b['reservation']);$key=$b['key'];$mode=$b['mode'];
+  if(!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key)||!in_array($mode,['read','ack','fence'],true))throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$key,$mode){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
+   if(!$this->row('SELECT 1 FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]))throw new RuntimeException('forbidden');
+   $row=$this->row("SELECT idem_key,status,response_safe_json FROM idempotency_records WHERE scope='reservation-adjustment-pending' AND actor_key=? AND idem_key=? FOR UPDATE",[$res,$key]);if(!$row)throw new RuntimeException('pending management');
+   $m=$this->adjustmentMarker($row,$event,$res);$op=$m['operation'];$version=$m['version'];if(!$this->adjustmentPermission($actor,$event,$op))throw new RuntimeException('forbidden');
+   $pending=$row['status']==='in_progress';$old=$this->row("SELECT status,request_hash,response_safe_json FROM idempotency_records WHERE scope='reservation-adjustment' AND actor_key=? AND idem_key=? FOR UPDATE",[$m['actor'],$key]);
+   $out=['id'=>$res,'key'=>$key,'original_version'=>$version,'operation'=>$op,'recorded'=>false,'fenced'=>false,'pending'=>$pending];
+   if($old){
+    if(!hash_equals($old['request_hash'],$m['digest']))throw new RuntimeException('invalid receipt');
+    $r=json_decode($old['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+    if($old['status']==='completed'){
+     if(($r['id']??null)!==$res||($r['version']??null)!==$version+1||($r['operation']??null)!==$op||($r['status']??null)!==($op==='cancel'?'cancelled':$m['status'])||($r['recorded_irr']??null)!==$m['amount_irr'])throw new RuntimeException('invalid receipt');
+     $out['recorded']=true;$out['version']=$r['version'];$out['status']=$r['status'];$out['recorded_irr']=$m['amount_irr'];
+    }elseif($old['status']==='review'&&is_array($r)&&count($r)===4&&($r['id']??null)===$res&&($r['original_version']??null)===$version&&($r['operation']??null)===$op&&($r['fenced']??null)===true)$out['fenced']=true;
+    else throw new RuntimeException('pending management');
+   }elseif($mode==='fence'&&$pending){
+    $fence=['id'=>$res,'original_version'=>$version,'operation'=>$op,'fenced'=>true];
+    $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('reservation-adjustment',?,?,?,'review',?,?)",[$m['actor'],$key,$m['digest'],$this->moment(),json_encode($fence,JSON_THROW_ON_ERROR)]);$out['fenced']=true;
+   }
+   if(!$pending&&!$out['recorded']&&!$out['fenced'])throw new RuntimeException('invalid receipt');
+   if($mode==='ack'&&!$out['recorded'])throw new RuntimeException('pending management');
+   if($mode!=='read'&&$pending){
+    if(!$out['recorded']&&!$out['fenced'])throw new RuntimeException('pending management');
+    if($this->q("UPDATE idempotency_records SET status=? WHERE scope='reservation-adjustment-pending' AND actor_key=? AND idem_key=? AND status='in_progress'",[$out['recorded']?'completed':'review',$res,$key])->rowCount()!==1)throw new RuntimeException('pending management');
+    $this->audit($ev,$actor,'reservation.adjustment_reviewed','reservation',$res,$key,$this->moment(),['recorded'=>$out['recorded'],'operation'=>$op,'original_version'=>$version]);$out['pending']=false;
+   }
+   return $out;
+  });
+ }
+ private function adjustmentCommand(array $b):array{
   self::fields($b,['event','reservation','version','operation','first','last','amount_irr','method','reason','key']);
   $event=self::id($b['event']);$res=self::id($b['reservation']);$version=$b['version'];$op=$b['operation'];
   $first=$b['first'];$last=$b['last'];$amount=$b['amount_irr'];$method=$b['method'];$reason=$b['reason'];$key=$b['key'];
@@ -1042,12 +1111,19 @@ final class TransactionCore {
   }else{
    if($first!==null||$last!==null||!is_string($amount)||!preg_match('/^[1-9][0-9]{0,17}$/D',$amount)||(int)$amount>100000000000000000||!in_array($method,['cash','card_to_card','pos'],true))throw new RuntimeException('invalid adjustment fields');
   }
+  return [$event,$res,$version,$op,$first,$last,$amount,$method,$reason,$key];
+ }
+ public function adjustReservation(string $actor,string $epoch,array $b):array{
+  [$event,$res,$version,$op,$first,$last,$amount,$method,$reason,$key]=$this->adjustmentCommand($b);
   return $this->atomic(function()use($actor,$epoch,$event,$res,$version,$op,$first,$last,$amount,$method,$reason,$key){
    $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
    if($op==='cancel')$this->requirePermission($actor,$event,'reservations.cancel');
    if($op==='refund')$this->requirePermission($actor,$event,'payments.refund');
    $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);if(!$r)throw new RuntimeException('forbidden');
-   $moment=$this->moment();$old=$this->idem('reservation-adjustment',$actor,$key,[$event,$res,$version,$op,$first,$last,$amount,$method,$reason],$moment);if($old!==null)return $old;
+   $args=[$event,$res,$version,$op,$first,$last,$amount,$method,$reason];$digest=hash('sha256',json_encode($args,JSON_THROW_ON_ERROR));$pending=$this->pendingAdjustment($event,$res);
+   if($pending===null){$marker=$this->row("SELECT idem_key,response_safe_json FROM idempotency_records WHERE scope='reservation-adjustment-pending' AND actor_key=? AND idem_key=? FOR UPDATE",[$res,$key]);if($marker)$pending=$this->adjustmentMarker($marker,$event,$res);}
+   if($pending!==null&&($pending['actor']!==$actor||$pending['key']!==$key||!hash_equals($pending['digest'],$digest)))throw new RuntimeException('pending management');
+   $moment=$this->moment();$old=$this->idem('reservation-adjustment',$actor,$key,$args,$moment);if($old!==null)return $old;
    if((int)$r['version']!==$version)throw new RuntimeException('stale reservation');
    $info=$this->adjustmentInfo($actor,$ev,$r,$moment);
    if(!$info['can_'.$op])throw new RuntimeException('adjustment unavailable');

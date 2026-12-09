@@ -212,7 +212,9 @@ function key32(int $n):string{return sprintf('%032x',$n);}
 $h=$g->holdStandard(id(1),'1',body(18,30,'adjust-hold',2));$rid=$h['reservation_id'];
 check('held correction available before confirmation',$g->reservationAdjustment(id(1),'1',id(18),$rid)['can_correct']===true);
 $correct=adj($rid,1,'correct',key32(101),'نام تازه','خانوادگی تازه');
-$x=$g->adjustReservation(id(1),'1',$correct);
+$cm=$g->prepareAdjustment(id(1),'1',$correct);$cx=['event'=>id(18),'reservation'=>$rid,'key'=>$correct['key'],'mode'=>'read'];$unknown=$g->reviewAdjustment(id(1),'1',$cx);check('durable correction marker has no false negative receipt',$unknown['pending']&&!$unknown['recorded']&&!$unknown['fenced']&&!$g->reservationAdjustment(id(1),'1',id(18),$rid)['can_correct']);
+ $competing=$correct;$competing['key']=key32(198);reject(fn()=>$g->adjustReservation(id(1),'1',$competing),'pending management');
+ $x=$g->adjustReservation(id(1),'1',$correct);$out=$g->reviewAdjustment(id(1),'1',$cx);check('durable correction returns exact recorded version after lost response',$out['recorded']&&$out['pending']&&$out['version']===$x['version']);$cx['mode']='ack';check('exact correction acknowledgement releases marker',!$g->reviewAdjustment(id(1),'1',$cx)['pending']);
 check('held correction increments version and keeps price',$x['version']===2&&$g->reservationAdjustment(id(1),'1',id(18),$rid)['first']==='نام تازه');
 check('correction replay preserves result',$g->adjustReservation(id(1),'1',$correct)==$x);
 reject(fn()=>$g->adjustReservation(id(1),'1',adj($rid,1,'correct',key32(102),'A','B')),'stale reservation');check('stale correction rejected',true);
@@ -224,12 +226,14 @@ $info=$g->reservationAdjustment(id(42),'1',id(18),$rid);check('adjustment financ
 $cancel=adj($rid,3,'cancel',key32(104));
 reject(fn()=>$g->adjustReservation(id(42),'1',$cancel),'forbidden');check('cancel requires separate permission',true);
 $receiptBefore=$p->query("SELECT * FROM payment_entries WHERE reservation_id='".$rid."' AND kind='receipt'")->fetch(PDO::FETCH_ASSOC);
-$cancelled=$g->adjustReservation(id(1),'1',$cancel);
+$g->prepareAdjustment(id(1),'1',$cancel);$cq=['event'=>id(18),'reservation'=>$rid,'key'=>$cancel['key'],'mode'=>'read'];check('restricted account sees no privileged pending adjustment coordinates',($g->reservationAdjustment(id(42),'1',id(18),$rid)['pending_restricted']??false)===true&&!isset($g->reservationAdjustment(id(42),'1',id(18),$rid)['pending_adjustment']));reject(fn()=>$g->reviewAdjustment(id(42),'1',$cq),'forbidden');
+ $cancelled=$g->adjustReservation(id(1),'1',$cancel);$cq['mode']='ack';check('cancellation marker acknowledged without another cancellation',$g->reviewAdjustment(id(1),'1',$cq)['recorded']);
 check('cancellation revokes ticket and preserves original ledger',$cancelled['status']==='cancelled'&&$g->previewQr(id(1),'1',id(18),$tk['token'])===['status'=>'invalid']&&$p->query("SELECT * FROM payment_entries WHERE id='".$receiptBefore['id']."'")->fetch(PDO::FETCH_ASSOC)===$receiptBefore);
 check('cancel does not automatically refund',$g->reservationAdjustment(id(1),'1',id(18),$rid)['finance']['remaining_irr']==='200000');
 $refund=adj($rid,4,'refund',key32(105),null,null,'75000','cash');
 reject(fn()=>$g->adjustReservation(id(42),'1',$refund),'forbidden');check('refund permission independent',true);
-$rr=$g->adjustReservation(id(1),'1',$refund);
+$fenced=$refund;$fenced['key']=key32(199);$g->prepareAdjustment(id(1),'1',$fenced);$fq=['event'=>id(18),'reservation'=>$rid,'key'=>$fenced['key'],'mode'=>'ack'];reject(fn()=>$g->reviewAdjustment(id(1),'1',$fq),'pending management');$fq['mode']='fence';$fo=$g->reviewAdjustment(id(1),'1',$fq);check('explicit fence is not a recorded refund',$fo['fenced']&&!$fo['recorded']&&!$fo['pending']);reject(fn()=>$g->adjustReservation(id(1),'1',$fenced),'idempotency review required');
+ $g->prepareAdjustment(id(1),'1',$refund);$rr=$g->adjustReservation(id(1),'1',$refund);$rq=['event'=>id(18),'reservation'=>$rid,'key'=>$refund['key'],'mode'=>'read'];$ro=$g->reviewAdjustment(id(1),'1',$rq);check('exact refund receipt retains amount and version',$ro['recorded']&&$ro['pending']&&$ro['recorded_irr']==='75000'&&$ro['version']===$rr['version']);$rq['mode']='ack';check('refund acknowledgement has no second ledger entry',!$g->reviewAdjustment(id(1),'1',$rq)['pending']);
 check('partial refund and receipt relation',$rr['version']===5&&$g->reservationAdjustment(id(1),'1',id(18),$rid)['finance']['remaining_irr']==='125000'&&(int)$p->query("SELECT COUNT(*) FROM refunds WHERE receipt_entry_id='".$receiptBefore['id']."'")->fetchColumn()===1);
 check('refund replay creates no second ledger entry',$g->adjustReservation(id(1),'1',$refund)==$rr&&(int)$p->query("SELECT COUNT(*) FROM refunds WHERE receipt_entry_id='".$receiptBefore['id']."'")->fetchColumn()===1);
 reject(fn()=>$g->adjustReservation(id(1),'1',adj($rid,5,'refund',key32(106),null,null,'125001','cash')),'refund exceeds balance');check('refund cannot exceed remaining receipt',true);

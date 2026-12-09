@@ -560,8 +560,19 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     check(db+' cancellation requires explicit operation, not a preselected destructive action',True);shot('adjustment-choice')
     page.locator('#adjust-operation').select_option('cancel');page.locator('#adjust-reason').fill('آزمایش لغو')
     expect(page.locator('#adjust-submit')).to_be_disabled();page.locator('#adjust-ack').check()
+    def adjustment_change_route(url):
+        u=urllib.parse.urlsplit(url);return u.path.endswith('/api/adjustment/change') or urllib.parse.parse_qs(u.query).get('route')==['adjustment/change']
+    cancel_writes=[]
+    def lose_cancel(route):
+        assert not cancel_writes
+        response=route.fetch(timeout=20000,max_redirects=0);assert response.ok;cancel_writes.append(route.request.post_data_json['key']);route.abort('failed')
+    page.route(adjustment_change_route,lose_cancel)
     page.locator('#adjust-submit').click();expect(row).to_contain_text('لغوشده')
-    expect(page.locator('#adjustment')).to_be_hidden();expect(page.locator('#adjustment-receipt-result')).to_contain_text('رسید قطعی عملیات لغو');expect(page.locator('#adjustment-receipt-key')).to_have_value(re.compile(r'^[a-f0-9]{32}$'))
+    expect(page.locator('#adjustment')).to_be_hidden();expect(page.locator('#adjustment-receipt-result')).to_contain_text('رسید قطعی عملیات لغو');expect(page.locator('#adjustment-receipt-key')).to_have_value(cancel_writes[0])
+    page.reload();expect(page.locator('#event')).to_be_visible(timeout=15000);page.locator('#event').select_option(eid);expect(row).to_contain_text('لغوشده')
+    row.locator('.adjust-open').click();expect(page.locator('#adjustment-receipt-result')).to_contain_text('رسید قطعی عملیات لغو');expect(page.locator('#adjustment-receipt-key')).to_have_value(cancel_writes[0]);expect(page.locator('#adjustment')).to_be_hidden()
+    page.locator('#adjustment-review-release').click();expect(page.locator('#adjustment-review-actions')).to_be_hidden();expect(row).to_contain_text('لغوشده');assert len(cancel_writes)==1;page.unroute(adjustment_change_route,lose_cancel)
+    check(db+' durable cancellation receipt survives lost response and reload without repeated mutation',True)
     row.locator('.adjust-open').click();expect(page.locator('#adjustment')).to_be_visible()
     page.locator('#adjust-operation').select_option('refund');expect(page.locator('#adjust-refund')).to_be_visible()
     page.locator('#adjust-full').click();expect(page.locator('#adjust-amount')).to_have_value('1300000');expect(page.locator('#adjust-ack')).not_to_be_checked();page.locator('#adjust-amount').fill('۱۲۳۴۵۰٫۱');page.locator('#adjust-method').select_option('cash')

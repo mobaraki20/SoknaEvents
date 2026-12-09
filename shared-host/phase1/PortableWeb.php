@@ -197,6 +197,8 @@ GATEWAY;
     '/api/adjustment/detail'=>$this->checked($b,['event','reservation'],fn()=>$c->reservationAdjustment($a,$e,$b['event'],$b['reservation'])),
     '/api/adjustment/receipt'=>$c->adjustmentReceipt($a,$e,$b),
     '/api/adjustment/change'=>$this->adjust($a,$e,$b),
+    '/api/adjustment/prepare'=>$this->adjust($a,$e,$b,true),
+    '/api/adjustment/review'=>$c->reviewAdjustment($a,$e,$b),
     '/api/media/list'=>$this->checked($b,['event'],fn()=>$c->manageMedia($a,$e,$b['event'])),
     '/api/media/upload'=>$this->checked($b,['event','version','role','image',...(array_key_exists('receipt_key',$b)?['receipt_key']:[])],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],$b['role'],null,$b['image'],$this->mediaDir,$b['receipt_key']??null)),
     '/api/media/remove'=>$this->checked($b,['event','version','asset',...(array_key_exists('receipt_key',$b)?['receipt_key']:[])],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],'remove',$b['asset'],null,$this->mediaDir,$b['receipt_key']??null)),
@@ -233,9 +235,9 @@ GATEWAY;
    'cancel'=>$this->checked($b,[...$base,'reason','key'],fn()=>$c->cancelEvent($a,$e,$id,$v,$b['reason'],$b['key'])),
    default=>$this->checked($b,$base,fn()=>$c->eventAction($a,$e,$id,$v,$op,$key))};
  }
- private function adjust(string $a,string $e,array $b):array{
+ private function adjust(string $a,string $e,array $b,bool $prepare=false):array{
   $keys=['event','reservation','version','operation','reason','key'];$extra=match($b['operation']??null){'correct'=>['first','last'],'refund'=>['amount_irr','method'],'cancel'=>[],default=>throw new RuntimeException('invalid fields')};
-  self::fields($b,[...$keys,...$extra]);return $this->core->adjustReservation($a,$e,$b+['first'=>null,'last'=>null,'amount_irr'=>null,'method'=>null]);
+  self::fields($b,[...$keys,...$extra]);$full=$b+['first'=>null,'last'=>null,'amount_irr'=>null,'method'=>null];return $prepare?$this->core->prepareAdjustment($a,$e,$full):$this->core->adjustReservation($a,$e,$full);
  }
  private function iam(string $a,string $e,string $path,array $b):array{
   $op=basename($path);$keys=['manager_username','manager_password'];$c=$this->core;$key=null;if(array_key_exists('key',$b)){if(!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key']))throw new RuntimeException('invalid fields');$key=$b['key'];unset($b['key']);}
