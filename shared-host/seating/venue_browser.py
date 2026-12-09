@@ -102,7 +102,21 @@ def exercise(port,form,out,check,sales_enabled=False):
   assert immutable['venue']==before_cancel['venue'] and immutable['base']==before_cancel['base'] and immutable['rules']==before_cancel['rules'] and immutable['tariffs']==before_cancel['tariffs']
   page.reload();target_card=page.locator('#cards .event-card').filter(has_text='پیش‌نویس مقصد کپی تعرفه')
   target_card.get_by_role('button',name='مشاهده نقشه و تعرفه',exact=True).click()
-  expect(page.locator('#venue-status')).to_contain_text('فقط قابل مشاهده');expect(page.locator('#venue-caption')).to_contain_text('نسخه تاریخی');expect(page.locator('#venue-pinned-summary')).to_contain_text('نسخه ثبت‌شده');expect(page.locator('#venue-selected-legend')).to_be_hidden()
+  expect(page.locator('#venue-status')).to_contain_text('فقط قابل مشاهده')
+  # Viewport evidence, not a full-page screenshot with a sticky header captured mid-scroll.
+  # Record the natural result of opening the panel, before the next locator scrolls it.
+  def viewport_observation(label,selector):
+   observation=page.locator(selector).evaluate("""e=>{
+    const rect=n=>{const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,width:r.width,height:r.height}};
+    const r=rect(e),header=rect(document.querySelector('.topbar')),active=document.activeElement;
+    const hit=document.elementFromPoint(Math.max(0,Math.min(innerWidth-1,(r.left+r.right)/2)),Math.max(0,Math.min(innerHeight-1,(r.top+r.bottom)/2)));
+    return {scrollY,viewport:[innerWidth,innerHeight],target:r,header,visible:r.top>=header.bottom-1&&r.bottom<=innerHeight+1&&!!hit&&(hit===e||e.contains(hit)),focus:active.id||active.tagName,hit:hit?.id||hit?.className||null};
+   }""")
+   findings[label]=observation;print('VENUE_VIEWPORT_OBSERVATION',label,json.dumps(observation,ensure_ascii=False),flush=True)
+   page.screenshot(path=str(out/('venue-'+label+'.png')),full_page=False,animations='disabled')
+   return observation
+  viewport_observation('readonly-open-390','#venue-title')
+  expect(page.locator('#venue-caption')).to_contain_text('نسخه تاریخی');expect(page.locator('#venue-pinned-summary')).to_contain_text('نسخه ثبت‌شده');expect(page.locator('#venue-selected-legend')).to_be_hidden()
   expect(page.locator('#venue-picker')).to_have_value(old['id']+':'+str(old['revision']))
   expect(page.locator('#venue-base')).to_have_value(immutable['base'])
   expect(page.locator('#venue-picker')).to_be_disabled();expect(page.locator('#venue-base')).to_be_disabled()
@@ -125,7 +139,7 @@ def exercise(port,form,out,check,sales_enabled=False):
    # The map has min-width:100%; on a wide viewport zoom can enlarge seats without increasing the container width.
    old_width=page.locator('.venue-seat').first.evaluate('e=>e.getBoundingClientRect().width')
    old_cell=page.locator('#venue-map').evaluate('e=>parseFloat(getComputedStyle(e).getPropertyValue("--cell"))')
-   zoom.focus();zoom.press('Enter')
+   zoom.focus();expect(zoom).to_be_focused();viewport_observation('readonly-focus-zoom-'+str(width),'#venue-zoom-in');zoom.press('Enter')
    assert page.locator('.venue-seat').first.evaluate('e=>e.getBoundingClientRect().width')>old_width
    assert page.locator('#venue-map').evaluate('e=>parseFloat(getComputedStyle(e).getPropertyValue("--cell"))')>old_cell
    expect(page.locator('.venue-seat').first).to_have_css('cursor','default')
@@ -135,6 +149,7 @@ def exercise(port,form,out,check,sales_enabled=False):
    page.screenshot(path=str(out/f'venue-readonly-{width}.png'),full_page=True,animations='disabled')
   assert not read_writes and api('venues/event',{'event':target},csrf)==immutable
   click('close');source_card=page.locator('#cards .event-card').filter(has_text='اجرای آزمایشی تئاتر')
+  expect(source_card).to_be_visible();print('VENUE_VIEWPORT_RETURN_FOCUS',page.evaluate('document.activeElement.id||document.activeElement.tagName'),flush=True)
   source_card.get_by_role('button',name='نقشه و جایگاه',exact=True).click()
   expect(page.locator('#venue-picker')).to_be_enabled();expect(page.locator('#venue-base')).to_be_enabled();expect(page.locator('#venue-pinned-summary')).to_be_hidden();expect(page.locator('#venue-selected-legend')).to_be_visible();expect(page.locator('#venue-save')).to_be_visible();expect(page.locator('#venue-save')).to_be_enabled()
   expect(page.locator('#venue-picker')).to_have_value(old['id']+':'+str(old['revision']));expect(page.locator('.venue-seat[aria-disabled=true]')).to_have_count(0)
