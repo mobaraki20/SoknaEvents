@@ -278,9 +278,10 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
     # All previous assertions use the same DOM shell, not a document reload.
     check(db+' G01 no JavaScript page errors',not errors)
     # These are the remaining common-shell controls, not a second navigation suite.
+    skip=p.locator('.skip-link');expect(skip).to_have_attribute('href','#main-content');before_skip=p.url
+    skip.focus();expect(skip).to_be_focused();p.keyboard.press('Enter');expect(p.locator('#main-content')).to_be_focused()
+    check(db+' G01 skip link activation reaches main without changing route',p.url==before_skip)
     if db=='sz_v3_browser_direct':
-        p.locator('.skip-link').focus();p.keyboard.press('Enter');expect(p.locator('#main-content')).to_be_focused()
-        check(db+' G01 skip link activation reaches main without changing route',True)
         toggle=p.locator('.shell-toggle');initial_compact=p.evaluate("document.body.classList.contains('product-compact')")
         if not initial_compact:toggle.click()
         expect(toggle).to_have_attribute('aria-expanded','false');expect(p.locator('.side-bottom')).to_be_hidden()

@@ -21,7 +21,7 @@
 (()=>{
  const doc=document,body=doc.body;
  const management=window.SoknaRoute?.url('events.html?manage=1')||'events.html?manage=1';
- function normalizeManagement(root){for(const a of root.querySelectorAll('a[href]')){const u=new URL(a.href,location.href);if(u.origin===location.origin&&(u.pathname.endsWith('/events.html')||(u.pathname.endsWith('/asset.php')&&u.searchParams.get('name')==='events.html')))a.href=management;}}normalizeManagement(doc);
+ function normalizeManagement(root){for(const a of root.querySelectorAll('a[href]')){if(a.getAttribute('href')?.startsWith('#'))continue;const u=new URL(a.href,location.href);if(u.origin===location.origin&&(u.pathname.endsWith('/events.html')||(u.pathname.endsWith('/asset.php')&&u.searchParams.get('name')==='events.html')))a.href=management;}}normalizeManagement(doc);
  if(!body.classList.contains('product-admin'))return;
  const header=doc.querySelector('.topbar');let main=doc.querySelector('main');if(!header||!main)return;
  const routes=[['events.html','رویدادها','calendar','nav_events'],['registration.html','ثبت‌نام‌ها','ticket','nav_registration'],['staff.html','پذیرش','scan','nav_admission'],['reports.html','گزارش‌ها','chart','nav_reports'],['users.html','کاربران و دسترسی','users','staff_admin'],['brand.html','هویت سامانه','palette','brand_settings'],['maintenance.html','نگهداری','settings','maintenance'],['events-public.html','سایت رویدادها','globe',null]];
