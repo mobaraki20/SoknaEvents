@@ -563,15 +563,26 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     def adjustment_change_route(url):
         u=urllib.parse.urlsplit(url);return u.path.endswith('/api/adjustment/change') or urllib.parse.parse_qs(u.query).get('route')==['adjustment/change']
     cancel_writes=[]
+    # Chromium's synthetic host resolver is not inherited by Playwright's Node HTTP client.
+    # A separate page in the same authenticated context uses the actual browser transport.
+    cancel_relay=ctx.new_page();cancel_relay.goto(asset('events-public.html'))
     def lose_cancel(route):
-        assert not cancel_writes
-        response=route.fetch(timeout=20000,max_redirects=0);assert response.ok;cancel_writes.append(route.request.post_data_json['key']);route.abort('failed')
+        assert not cancel_writes and route.request.method=='POST'
+        request=route.request
+        headers={k:v for k,v in request.all_headers().items() if k.lower() in ('content-type','x-csrf-token','x-sokna-ui-release')}
+        result=cancel_relay.evaluate("""async ({url,headers,body})=>{
+            if(new URL(url).origin!==location.origin)throw Error('wrong origin');
+            const r=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body});
+            return {status:r.status,body:await r.json()};
+        }""",{'url':request.url,'headers':headers,'body':request.post_data})
+        assert result['status']==200,result
+        cancel_writes.append(request.post_data_json['key']);route.abort('failed')
     page.route(adjustment_change_route,lose_cancel)
     page.locator('#adjust-submit').click();expect(row).to_contain_text('لغوشده')
     expect(page.locator('#adjustment')).to_be_hidden();expect(page.locator('#adjustment-receipt-result')).to_contain_text('رسید قطعی عملیات لغو');expect(page.locator('#adjustment-receipt-key')).to_have_value(cancel_writes[0])
     page.reload();expect(page.locator('#event')).to_be_visible(timeout=15000);page.locator('#event').select_option(eid);expect(row).to_contain_text('لغوشده')
     row.locator('.adjust-open').click();expect(page.locator('#adjustment-receipt-result')).to_contain_text('رسید قطعی عملیات لغو');expect(page.locator('#adjustment-receipt-key')).to_have_value(cancel_writes[0]);expect(page.locator('#adjustment')).to_be_hidden()
-    page.locator('#adjustment-review-release').click();expect(page.locator('#adjustment-review-actions')).to_be_hidden();expect(row).to_contain_text('لغوشده');assert len(cancel_writes)==1;page.unroute(adjustment_change_route,lose_cancel)
+    page.locator('#adjustment-review-release').click();expect(page.locator('#adjustment-review-actions')).to_be_hidden();expect(row).to_contain_text('لغوشده');assert len(cancel_writes)==1;page.unroute(adjustment_change_route,lose_cancel);cancel_relay.close()
     check(db+' durable cancellation receipt survives lost response and reload without repeated mutation',True)
     row.locator('.adjust-open').click();expect(page.locator('#adjustment')).to_be_visible()
     page.locator('#adjust-operation').select_option('refund');expect(page.locator('#adjust-refund')).to_be_visible()
