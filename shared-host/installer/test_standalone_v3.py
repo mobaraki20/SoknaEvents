@@ -353,7 +353,33 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     def mutation(r):
         route=urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get('route',[''])[0]
         if r.method=='POST' and route in ('manage/save','manage/action'):changes.append(route)
-    page.on('request',mutation);page.once('dialog',lambda dialog:dialog.accept());page.locator('#save-publish').click();expect(page.locator('#cards')).to_contain_text('رویداد آزمایشی ساده');check(db+' UI creates publishes opens in one request',changes==['manage/save']);shot('events')
+    page.on('request',mutation)
+    # EVT-01: an invalid chronological order must not open the publication confirmation
+    # or submit any command. The actual generated time control must get visible focus.
+    previous_view=page.viewport_size
+    invalid_dialogs=[]
+    def record_invalid_dialog(dialog):
+        invalid_dialogs.append(dialog.message);dialog.dismiss()
+    page.on('dialog',record_invalid_dialog)
+    page.set_viewport_size({'width':390,'height':844})
+    assert all(page.locator('#start-date-'+part).input_value()==page.locator('#end-date-'+part).input_value() for part in ('year','month','day'))
+    page.locator('#end-time-hour').select_option('17');page.locator('#end-time-minute').select_option('00')
+    page.locator('#save-publish').click()
+    expect(page.locator('#event-editor-validation')).to_have_text('پایان باید بعد از شروع باشد.')
+    expect(page.locator('#end-time-hour')).to_be_focused();expect(page.locator('#end-time-hour')).to_have_attribute('aria-invalid','true')
+    assert 'event-editor-validation' in page.locator('#end-time-hour').get_attribute('aria-describedby').split()
+    assert page.locator('#end-time-hour').evaluate("e=>{const r=e.getBoundingClientRect(),h=document.querySelector('.topbar').getBoundingClientRect();return r.top>=h.bottom-1&&r.bottom<=innerHeight+1}")
+    assert not changes and not invalid_dialogs
+    shot('event-invalid-end-time-mobile')
+    page.set_viewport_size({'width':1440,'height':1000});page.locator('#save').click()
+    expect(page.locator('#end-time-hour')).to_be_focused();expect(page.locator('#event-editor-validation')).to_have_count(1)
+    assert not changes and not invalid_dialogs;shot('event-invalid-end-time-desktop')
+    page.locator('#end-time-hour').select_option('19');page.locator('#end-time-minute').select_option('45')
+    expect(page.locator('#event-editor-validation')).to_have_count(0);expect(page.locator('#end-time-hour')).not_to_have_attribute('aria-invalid','true')
+    expect(page.locator('#title')).to_have_value('رویداد آزمایشی ساده');expect(page.locator('#capacity')).to_have_value('30');expect(page.locator('#price')).to_have_value('650000')
+    page.remove_listener('dialog',record_invalid_dialog);page.set_viewport_size(previous_view)
+    check(db+' EVT-01 invalid chronology focuses actual time control before confirmation, no write, draft preserved',True)
+    page.once('dialog',lambda dialog:dialog.accept());page.locator('#save-publish').click();expect(page.locator('#cards')).to_contain_text('رویداد آزمایشی ساده');check(db+' UI creates publishes opens in one request',changes==['manage/save']);shot('events')
     def api(name,body=None):
         r=page.evaluate('''async ({name,body})=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/'+name,body===null?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)});return [r.status,await r.json()]}''',{'name':name,'body':body});assert r[0]==200,(name,r[0]);return r[1]
     if db=='sz_v3_browser_direct':
