@@ -868,6 +868,14 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         assert api('public/brand')==changed_brand
         guest.reload();expect(guest.locator('html')).to_have_attribute('data-brand-palette',palette)
         expect(guest.locator('#brand-contacts')).to_contain_text(phone);expect(guest.locator('#brand-contacts')).to_contain_text(email)
+        contacts=guest.locator('#brand-contacts bdi')
+        expect(contacts).to_have_count(2)
+        expect(contacts.nth(0)).to_have_text(phone)
+        expect(contacts.nth(1)).to_have_text(email)
+        for contact in [contacts.nth(0),contacts.nth(1)]:
+            expect(contact).to_have_attribute('dir','ltr')
+            expect(contact).to_have_css('direction','ltr')
+            expect(contact).to_have_css('unicode-bidi','isolate')
         guest.wait_for_function("""id=>{const img=document.querySelector('.topbar .context img');return img.complete&&img.naturalWidth>0&&img.src.includes(id)}""",arg=changed_brand['logo_id'])
         # Public derivative is an actual JPEG, served by the installed route, not the local preview.
         image_result=guest.evaluate("""async()=>{const r=await fetch(document.querySelector('.topbar .context img').src);const b=new Uint8Array(await r.arrayBuffer());return {status:r.status,mime:r.headers.get('content-type'),jpeg:b[0]===255&&b[1]===216}}""")
