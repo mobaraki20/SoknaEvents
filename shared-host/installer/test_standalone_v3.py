@@ -374,7 +374,20 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     page.set_viewport_size({'width':1440,'height':1000});page.locator('#save').click()
     expect(page.locator('#end-time-hour')).to_be_focused();expect(page.locator('#event-editor-validation')).to_have_count(1)
     assert not changes and not invalid_dialogs;shot('event-invalid-end-time-desktop')
+    # Editing unrelated fields or an insufficient time correction must not conceal a current error.
+    page.locator('#title').fill('ویرایش آزمایشی عنوان');expect(page.locator('#event-editor-validation')).to_have_text('پایان باید بعد از شروع باشد.')
+    page.locator('#title').fill('رویداد آزمایشی ساده');page.locator('#end-time-minute').select_option('15')
+    expect(page.locator('#event-editor-validation')).to_have_count(1);expect(page.locator('#end-time-hour')).to_have_attribute('aria-invalid','true')
+    assert not changes and not invalid_dialogs
+    shot('event-invalid-after-unrelated-edit')
+    # A real calendar choice resolves the same chronology error without another submit.
+    end_picker=page.locator('#end-date');end_picker.locator('summary').click();end_picker.locator('.jalali-grid button').nth(1).click()
+    expect(page.locator('#event-editor-validation')).to_have_count(0);expect(page.locator('#end-time-hour')).not_to_have_attribute('aria-invalid','true')
+    assert not changes and not invalid_dialogs
     page.locator('#end-time-hour').select_option('19');page.locator('#end-time-minute').select_option('45')
+    end_picker.locator('summary').click();end_picker.locator('.jalali-grid button').first.click()
+    assert all(page.locator('#start-date-'+part).input_value()==page.locator('#end-date-'+part).input_value() for part in ('year','month','day'))
+    check(db+' EVT-01 outstanding validation remains until actual correction without mutation',not changes and not invalid_dialogs)
     expect(page.locator('#event-editor-validation')).to_have_count(0);expect(page.locator('#end-time-hour')).not_to_have_attribute('aria-invalid','true')
     expect(page.locator('#title')).to_have_value('رویداد آزمایشی ساده');expect(page.locator('#capacity')).to_have_value('30');expect(page.locator('#price')).to_have_value('650000')
     page.remove_listener('dialog',record_invalid_dialog);page.set_viewport_size(previous_view)
