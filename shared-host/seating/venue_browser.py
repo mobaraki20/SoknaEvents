@@ -102,7 +102,7 @@ def exercise(port,form,out,check,sales_enabled=False):
   assert immutable['venue']==before_cancel['venue'] and immutable['base']==before_cancel['base'] and immutable['rules']==before_cancel['rules'] and immutable['tariffs']==before_cancel['tariffs']
   page.reload();target_card=page.locator('#cards .event-card').filter(has_text='پیش‌نویس مقصد کپی تعرفه')
   target_card.get_by_role('button',name='مشاهده نقشه و تعرفه',exact=True).click()
-  expect(page.locator('#venue-status')).to_contain_text('فقط قابل مشاهده')
+  expect(page.locator('#venue-status')).to_contain_text('فقط قابل مشاهده');expect(page.locator('#venue-caption')).to_contain_text('نسخه تاریخی');expect(page.locator('#venue-pinned-summary')).to_contain_text('نسخه ثبت‌شده');expect(page.locator('#venue-selected-legend')).to_be_hidden()
   expect(page.locator('#venue-picker')).to_have_value(old['id']+':'+str(old['revision']))
   expect(page.locator('#venue-base')).to_have_value(immutable['base'])
   expect(page.locator('#venue-picker')).to_be_disabled();expect(page.locator('#venue-base')).to_be_disabled()
@@ -136,7 +136,7 @@ def exercise(port,form,out,check,sales_enabled=False):
   assert not read_writes and api('venues/event',{'event':target},csrf)==immutable
   click('close');source_card=page.locator('#cards .event-card').filter(has_text='اجرای آزمایشی تئاتر')
   source_card.get_by_role('button',name='نقشه و جایگاه',exact=True).click()
-  expect(page.locator('#venue-picker')).to_be_enabled();expect(page.locator('#venue-base')).to_be_enabled();expect(page.locator('#venue-save')).to_be_visible();expect(page.locator('#venue-save')).to_be_enabled()
+  expect(page.locator('#venue-picker')).to_be_enabled();expect(page.locator('#venue-base')).to_be_enabled();expect(page.locator('#venue-pinned-summary')).to_be_hidden();expect(page.locator('#venue-selected-legend')).to_be_visible();expect(page.locator('#venue-save')).to_be_visible();expect(page.locator('#venue-save')).to_be_enabled()
   expect(page.locator('#venue-picker')).to_have_value(old['id']+':'+str(old['revision']));expect(page.locator('.venue-seat[aria-disabled=true]')).to_have_count(0)
   expect(page.locator('.venue-seat').first).to_have_attribute('aria-pressed','false')
   assert not read_writes and api('venues/event',{'event':event},csrf)==src
