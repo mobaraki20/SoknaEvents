@@ -374,7 +374,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
         if financial:assert rows[prefix+"فروش قطعی"]==(x["sales_irr"],"ریال")
         else:assert prefix+"فروش قطعی" not in rows
       if not financial:assert all(unit!="ریال" for value,unit in rows.values())
-      rp.evaluate("window.print=()=>{const s=document.getElementById('report-print-snapshot');window.__densePrint={groups:[...s.querySelectorAll('details')].filter(e=>e.open).length,text:s.textContent};window.dispatchEvent(new Event('afterprint'));}")
+      rp.evaluate("()=>{window.print=()=>{const s=document.getElementById('report-print-snapshot');window.__densePrint={groups:[...s.querySelectorAll('details')].filter(e=>e.open).length,text:s.textContent};window.dispatchEvent(new Event('afterprint'));};}")
       rp.locator("#report-print").click();rp.wait_for_function("window.__densePrint!==undefined");snapshot=rp.evaluate("window.__densePrint")
       assert snapshot["groups"]>=3 and groups["row"][-1]["label"] in snapshot["text"] and ((("دریافتی خالص" in snapshot["text"])==financial))
       check("actual dense report, full CSV and print groups with finance="+str(financial),True);capture(rp,"dense-report-manager" if financial else "dense-report-reader")
