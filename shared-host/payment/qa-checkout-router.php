@@ -39,6 +39,17 @@ try{
    if(getenv('SOKNA_QA_SEAT_CHECKOUT')==='1'&&(!str_contains($v['message'],'جایگاه:')||!str_contains($v['message'],'A / 1')||!str_contains($v['message'],'A / 2')))throw new RuntimeException('fixture seat delivery');$record('send.json',['link'=>$m[0],'seat_labels'=>str_contains($v['message'],'جایگاه:')]);
    return [200,json_encode(['return'=>['status'=>200],'entries'=>[['messageid'=>22222,'status'=>1]]])];
   }
+  // Separate bounded response adapter for the ordinary free-event history fixture.
+  // Existing one-attempt paid-purchase assertions above remain unchanged.
+  if(getenv('SOKNA_QA_SEAT_CHECKOUT')==='1'&&$url===$base.'sms/send.json'&&$method==='POST'&&$v['sender']===$sms['sender']&&$v['receptor']==='09160000003'){
+   $pattern='~^'.preg_quote($origin.$prefix.'/events-public.html#ticket=','~').'[a-f0-9]{32}$~D';
+   if(!preg_match($pattern,$v['message']))throw new RuntimeException('fixture link');
+   $files=glob($fixture.'/history-receipt-*.json');$n=count($files);
+   $name='history-receipt-'.hash('sha256',$v['message']).'.json';
+   if($n>=21||is_file($fixture.'/'.$name))throw new RuntimeException('unexpected synthetic history dispatch');
+   $record($name,['ordinal'=>$n+1]);
+   return [200,json_encode(['return'=>['status'=>200],'entries'=>[['messageid'=>33000+$n,'status'=>1]]])];
+  }
   if($url===$base.'sms/status.json'&&$method==='GET'&&$v===['messageid'=>'22222']){
    $record('status.json',['checked'=>true]);return [200,json_encode(['return'=>['status'=>200],'entries'=>[['messageid'=>22222,'status'=>10]]])];
   }

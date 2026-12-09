@@ -24,7 +24,7 @@ if($seatMode){
  $c->venueAttach($actor,'1',['event'=>$event,'version'=>$v++,'venue'=>$id(100),'revision'=>1,'base'=>$base,'rules'=>[['target'=>'seat:'.$id(103),'type'=>$low]],'key'=>$key()]);$places=['seat:'.$id(103),'seat:'.$id(104),'seat:'.$id(105),'seat:'.$id(108),'seat:'.$id(109)];
 }
 foreach(['schedule','open','publish'] as $action)$c->eventAction($actor,'1',$event,$v++,$action);
-$large=null;$largePlaces=[];$reader=null;
+$large=null;$largePlaces=[];$reader=null;$smsEvent=null;$smsType=null;
 if($seatMode){
  $large=$id(200);$rows=[];
  for($r=0;$r<30;$r++){$ss=[];for($j=0;$j<40;$j++){$sid=$id(1000+$r*40+$j);$ss[]=['id'=>$sid,'number'=>(string)($j+1),'offset'=>$j+intdiv($j,10),'state'=>'available'];$largePlaces[]=['place'=>'seat:'.$sid,'quantity'=>1];}$rows[]=['id'=>$id(300+$r),'label'=>'R'.($r+1),'x'=>1,'y'=>$r+2,'seats'=>$ss];}
@@ -32,7 +32,12 @@ if($seatMode){
  $c->venueSave($actor,'1',['id'=>$id(202),'revision'=>0,'name'=>'سالن ۱۲۰۰ صندلی آزمایشی','location'=>'مرکز','layout'=>$layout,'key'=>$key()]);
  $c->saveEvent($actor,'1',['id'=>$large,'version'=>0,'title'=>'رویداد آزمایشی سالن بزرگ','venue'=>'سالن بزرگ','starts_at'=>$start->format('Y-m-d\TH:i'),'ends_at'=>$start->modify('+2 hours')->format('Y-m-d\TH:i'),'capacity'=>1200,'slug'=>'qa-large-hall','summary'=>'Synthetic','price_irr'=>'1000']);
  $base=$c->tariffList($actor,'1',$large)['tariffs'][0]['id'];$c->venueAttach($actor,'1',['event'=>$large,'version'=>1,'venue'=>$id(202),'revision'=>1,'base'=>$base,'rules'=>[],'key'=>$key()]);$lv=2;foreach(['schedule','open','publish'] as $action)$c->eventAction($actor,'1',$large,$lv++,$action);
+ // Separate ordinary public free event for read-only SMS history browser acceptance.
+ $smsEvent=$id(9000);
+ $c->saveEvent($actor,'1',['id'=>$smsEvent,'version'=>0,'title'=>'سوابق پیامک آزمایشی','venue'=>'سالن آزمایشی','starts_at'=>$start->format('Y-m-d\TH:i'),'ends_at'=>$start->modify('+2 hours')->format('Y-m-d\TH:i'),'capacity'=>25,'slug'=>'qa-sms-history-pages','summary'=>'Synthetic','price_irr'=>'0']);
+ foreach([1=>'schedule',2=>'open',3=>'publish'] as $sv=>$sa)$c->eventAction($actor,'1',$smsEvent,$sv,$sa);
+ $smsType=$c->tariffList($actor,'1',$smsEvent)['tariffs'][0]['id'];
  $role=$db->query("SELECT id FROM roles WHERE name='stage-report-reader'")->fetchColumn();if(!is_string($role))throw new RuntimeException('fixture role missing');
- $reader=['username'=>'qa-checkout-report','password'=>bin2hex(random_bytes(24))];$c->createStaff($actor,'1',$b['admin_user'],$password,$reader['username'],$reader['password'],$role,[$event,$large],$key());
+ $reader=['username'=>'qa-checkout-report','password'=>bin2hex(random_bytes(24))];$c->createStaff($actor,'1',$b['admin_user'],$password,$reader['username'],$reader['password'],$role,[$event,$large,$smsEvent],$key());
 }
-echo json_encode(['large_event'=>$large,'large_places'=>$largePlaces,'reader'=>$reader,'username' =>$b['admin_user'],'password'=>$password,'event'=>$event,'places'=>$places],JSON_THROW_ON_ERROR);
+echo json_encode(['sms_event'=>$smsEvent,'sms_type'=>$smsType,'large_event'=>$large,'large_places'=>$largePlaces,'reader'=>$reader,'username' =>$b['admin_user'],'password'=>$password,'event'=>$event,'places'=>$places],JSON_THROW_ON_ERROR);

@@ -511,6 +511,67 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     ep.locator("#customer-code").fill(new_code["code"]);ep.locator("#customer-verify button[type=submit]").click()
     expect(ep.locator("#customer-private")).to_be_visible();assert expiry_writes==["request","request","verify"] and api(expiryctx,"customer/session")["authenticated"]
     check("expired customer challenge requires explicit new OTP and authenticates only after new verification",True)
+    # REP-05: populate ordinary confirmed reservations via the actual installed
+    # customer and staff routes. The separate fake transport cannot contact a provider.
+    if seat_mode:
+     import uuid
+     history_event=manager["sms_event"];history_type=manager["sms_type"]
+     history_body={"event":history_event,"reservation":None,"before":None,"before_id":None,"limit":20}
+     customer=api(expiryctx,"customer/session");assert customer["authenticated"]
+     for n in range(21):
+      selection={"event":history_event,"type":history_type,"quantity":1,"code":None}
+      quote=api(expiryctx,"customer/quote",selection,customer["csrf"]);assert quote["amount_irr"]=="0"
+      key=uuid.uuid4().hex
+      held=api(expiryctx,"customer/hold",dict(selection,first="آزمایش",last="سوابق "+str(n),key=key,event_version=quote["event_version"],expected_amount_irr="0"),customer["csrf"])
+      rid=held["reservation_id"]
+      if held["status"]!="confirmed":
+       api(mgr,"confirm",{"event":history_event,"reservation":rid,"amount_irr":"0","method":"none","reference":None,"key":uuid.uuid4().hex},csrf)
+      sms=api(expiryctx,"customer/sms-send",{"reservation":rid,"key":key},customer["csrf"])
+      assert sms["state"]=="accepted" and not sms["review"]
+     head=api(mgr,"sms/report",history_body,csrf);assert head["counts"]["attempts"]==21 and head["counts"]["accepted"]==21 and len(head["rows"])==20
+     tail_body=dict(history_body,before=head["rows"][-1]["created_at"],before_id=head["rows"][-1]["id"])
+     tail=api(mgr,"sms/report",tail_body,csrf);assert len(tail["rows"])==1 and tail["rows"][0]["id"] not in {x["id"] for x in head["rows"]}
+     assert len(list(fixture.glob("history-receipt-*.json")))==21
+     before_finance=api(mgr,"report/summary",{"event":history_event},csrf)["online_payments"]
+     def sms_pages(context,token,role):
+      assert api(context,"sms/report",history_body,token)==head and api(context,"sms/report",tail_body,token)==tail
+      rp=context.new_page();rp.goto(base+"/reports.html")
+      expect(rp.locator("#event")).to_be_visible(timeout=15000);rp.locator("#event").select_option(history_event)
+      rp.locator("#sms-open").click();root=rp.locator("#sms-history");rows=root.locator("[data-sms-rows] .reservation-row")
+      expect(rows).to_have_count(20);expect(rows.first).to_contain_text("0916*****03")
+      requested=[];fail=[True];mutations=[]
+      def trace(req):
+       if req.method=="POST" and req.url.endswith(("/api/sms/refresh","/api/customer/sms-send","/api/customer/sms-refresh")):mutations.append(req.url)
+      rp.on("request",trace)
+      def report_route(route):
+       payload=route.request.post_data_json;requested.append(payload)
+       if payload==tail_body and fail[0]:fail[0]=False;route.abort("failed");return
+       route.continue_()
+      rp.route("**/api/sms/report",report_route)
+      root.locator("[data-sms-next]").click();expect(root.locator("[data-sms-refresh]")).to_be_focused()
+      expect(root.locator("[data-sms-note]")).to_contain_text("فقط همین صفحه")
+      expect(rows).to_have_count(0);expect(root.locator("[data-sms-summary] .report-metric")).to_have_count(0)
+      root.locator("[data-sms-refresh]").click();expect(rows).to_have_count(1)
+      assert requested==[tail_body,tail_body]
+      expect(rows.first).to_contain_text("0916*****03");expect(root.locator("[data-sms-first]")).to_be_visible()
+      capture(rp,"sms-page-two-"+role)
+      root.locator("[data-sms-refresh]").click();expect(rows).to_have_count(1);assert requested[-1]==tail_body
+      root.locator("[data-sms-first]").click();expect(rows).to_have_count(20);assert requested[-1]==history_body
+      root.locator("[data-sms-next]").click();expect(rows).to_have_count(1)
+      rp.locator("#event").select_option(manager["event"]);expect(root).to_be_hidden();expect(rows).to_have_count(0)
+      rp.locator("#sms-open").click();expect(rows).to_have_count(1)
+      assert requested[-1]==dict(history_body,event=manager["event"])
+      expect(rows.first).to_contain_text("0912*****00")
+      assert "09160000003" not in root.inner_text() and not mutations
+      check("REP-05 installed exact SMS page retry and event isolation with "+role,True)
+      rp.close()
+     sms_pages(mgr,csrf,"manager")
+     sc=browser.new_context(ignore_https_errors=True,accept_downloads=True);ss=api(sc,"session");ss=api(sc,"login",manager["reader"],ss["csrf"])
+     try:sms_pages(sc,ss["csrf"],"report-reader")
+     finally:sc.close()
+     assert api(mgr,"sms/report",history_body,csrf)==head and api(mgr,"sms/report",tail_body,csrf)==tail
+     assert api(mgr,"report/summary",{"event":history_event},csrf)["online_payments"]==before_finance and len(list(fixture.glob("history-receipt-*.json")))==21
+     check("REP-05 reads preserve actual SMS counts and finance without provider mutation",True)
     expiryctx.close()
     pkg=Path(os.environ["CHECKOUT_TOKEN_FILE"]).parent/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
     (evidence/"buyer-receipt.json").write_text(json.dumps({"source_commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"zip_sha256":hashlib.sha256(pkg.read_bytes()).hexdigest(),"synthetic_data":True,"provider_calls":"in-process synthetic only","jpeg":"PASS","php_version":php_version,"seat_profile":seat_mode,"checks":checks,"outputs":{n:hashlib.sha256((evidence/n).read_bytes()).hexdigest() for n in outputs},"production_authorized":False},indent=2))
