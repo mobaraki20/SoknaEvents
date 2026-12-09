@@ -93,4 +93,48 @@ def exercise(port,form,out,check,sales_enabled=False):
   check('pricing copy requires explicit source, preserves assigned immutable revision and independent tariff ids, excludes discounts',True)
   page.screenshot(path=str(out/'venue-pricing-copy-390.png'),full_page=True,animations='disabled')
   page.remove_listener('request',copy_trace)
+  # Official cancellation creates a genuinely immutable event in both planning and sales profiles.
+  # The source draft remains independently editable, even though its historical hall revision is pinned.
+  before_cancel=api('venues/event',{'event':target},csrf)
+  cancelled=api('manage/action',{'id':target,'version':before_cancel['version'],'action':'cancel','reason':'پایان آزمایش نقشه','key':uuid.uuid4().hex},csrf)
+  immutable=api('venues/event',{'event':target},csrf)
+  assert cancelled['status']=='cancelled' and not immutable['editable'] and immutable['version']==before_cancel['version']+1
+  assert immutable['venue']==before_cancel['venue'] and immutable['base']==before_cancel['base'] and immutable['rules']==before_cancel['rules'] and immutable['tariffs']==before_cancel['tariffs']
+  page.reload();target_card=page.locator('#cards .event-card').filter(has_text='پیش‌نویس مقصد کپی تعرفه')
+  target_card.get_by_role('button',name='مشاهده نقشه و تعرفه',exact=True).click()
+  expect(page.locator('#venue-status')).to_contain_text('فقط قابل مشاهده')
+  expect(page.locator('#venue-picker')).to_have_value(old['id']+':'+str(old['revision']))
+  expect(page.locator('#venue-base')).to_have_value(immutable['base'])
+  expect(page.locator('#venue-picker')).to_be_disabled();expect(page.locator('#venue-base')).to_be_disabled()
+  expect(page.locator('#venue-save-tools')).to_be_hidden();expect(page.locator('#venue-rule-edit')).to_be_hidden()
+  expect(page.locator('#venue-clear-select')).to_be_hidden();expect(page.locator('#venue-detach')).to_be_hidden()
+  page.locator('#venue-price-extra summary').click()
+  expect(page.locator('#venue-rule-list')).to_contain_text('ردیف ویژه')
+  expect(page.locator('.venue-seat')).to_have_count(40)
+  expect(page.locator('.venue-seat[aria-disabled=true]')).to_have_count(40)
+  seat=page.locator('.venue-seat').first;before_label=seat.get_attribute('aria-label')
+  assert before_label and 'ردیف' in before_label and 'صندلی' in before_label and 'تومان' in before_label
+  seat.focus();expect(seat).to_be_focused();seat.press('Space');assert seat.get_attribute('aria-pressed') is None
+  read_writes=[]
+  def view_trace(req):
+   if req.method=='POST' and any(is_route(req.url,n) for n in ('venues/save','venues/attach','venues/detach','venues/copy-pricing','manage/action')):read_writes.append(req.url)
+  page.on('request',view_trace)
+  for width in (390,1440):
+   page.set_viewport_size({'width':width,'height':844 if width==390 else 1000})
+   zoom=page.locator('#venue-zoom-in');expect(zoom).to_have_text('+');expect(zoom).to_have_accessible_name('بزرگ‌نمایی');expect(zoom).to_be_enabled()
+   old_width=page.locator('#venue-map').evaluate('e=>e.getBoundingClientRect().width')
+   zoom.focus();zoom.press('Enter');assert page.locator('#venue-map').evaluate('e=>e.getBoundingClientRect().width')>old_width
+   page.locator('#venue-zoom-out').click();expect(page.locator('#venue-picker')).to_be_disabled();expect(page.locator('#venue-base')).to_have_value(immutable['base'])
+   assert page.locator('.venue-seat').first.get_attribute('aria-label')==before_label
+   check('immutable venue remains accessible with pinned price and zoom '+str(width),page.evaluate('document.documentElement.scrollWidth<=innerWidth+1'))
+   page.screenshot(path=str(out/f'venue-readonly-{width}.png'),full_page=True,animations='disabled')
+  assert not read_writes and api('venues/event',{'event':target},csrf)==immutable
+  click('close');source_card=page.locator('#cards .event-card').filter(has_text='اجرای آزمایشی تئاتر')
+  source_card.get_by_role('button',name='نقشه و جایگاه',exact=True).click()
+  expect(page.locator('#venue-picker')).to_be_enabled();expect(page.locator('#venue-base')).to_be_enabled();expect(page.locator('#venue-save')).to_be_visible();expect(page.locator('#venue-save')).to_be_enabled()
+  expect(page.locator('#venue-picker')).to_have_value(old['id']+':'+str(old['revision']));expect(page.locator('.venue-seat[aria-disabled=true]')).to_have_count(0)
+  expect(page.locator('.venue-seat').first).to_have_attribute('aria-pressed','false')
+  assert not read_writes and api('venues/event',{'event':event},csrf)==src
+  check('actual immutable map has no writes; returning to editable draft restores controls without altering either event',True)
+  page.remove_listener('request',view_trace)
   check('browser no script errors',not errors);(out/'venue-visual-metrics.json').write_text(json.dumps({'measurements':findings,'errors':errors,'synthetic':True,'seat_sales_enabled':sales_enabled},indent=2));browser.close()
