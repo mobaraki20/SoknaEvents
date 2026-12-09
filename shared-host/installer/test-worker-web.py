@@ -48,7 +48,24 @@ with sync_playwright() as p:
  assert post("status",{}).json()["offsite_confirmation"] is None
  print("PASS offsite confirmation requires explicit consent, CSRF, matching receipt and manager reauthentication",flush=True)
  # Use the actual Persian management form.
- page.reload();expect(page.locator("#portable-info")).to_contain_text(sha);expect(page.locator("#refresh-health")).to_be_hidden()
+ # Observe the actual responses of this installed reload, not a second health request.
+ health_paths={"/api/release","/api/maintenance/routine-bootstrap","/api/maintenance/status"}
+ health_trace=[]
+ def health_response(response):
+  from urllib.parse import urlsplit
+  path=urlsplit(response.url).path
+  if path in health_paths:health_trace.append({"path":path,"method":response.request.method,"status":response.status})
+ def health_failed(request):
+  from urllib.parse import urlsplit
+  path=urlsplit(request.url).path
+  if path in health_paths:health_trace.append({"path":path,"method":request.method,"status":"transport_failure"})
+ page.on("response",health_response);page.on("requestfailed",health_failed)
+ try:
+  page.reload();expect(page.locator("#portable-info")).to_contain_text(sha);expect(page.locator("#refresh-health")).to_be_hidden()
+ finally:
+  # No response body, cookie, credential, CSRF, identifier, or filesystem path in diagnostics.
+  print("worker reload health observation",json.dumps({"responses":health_trace,"retry_visible":page.locator("#refresh-health").is_visible(),"routine_visible":page.locator("#routine-link").is_visible(),"release_details_visible":page.locator("#build-details").is_visible()}),flush=True)
+  page.remove_listener("response",health_response);page.remove_listener("requestfailed",health_failed)
  page.locator("#offsite-form [name='offsite_username']").fill(cfg["admin_user"])
  page.locator("#offsite-form [name='offsite_password']").fill(cfg["admin_password"])
  page.locator("#offsite-form [name='confirmed']").check()
