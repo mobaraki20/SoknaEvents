@@ -328,6 +328,23 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             check(db+' '+name+' tablet viewport without page overflow',g['scroll']<=g['width']+1)
             if evidence is not None:page.screenshot(path=str(evidence/(db+'-eux-tablet-'+name+'.png')),full_page=True,animations='disabled')
             page.set_viewport_size(original)
+    def report_exports(p,financial):
+        reads=[]
+        def record(req):
+            if req.method=='POST' and (urllib.parse.urlsplit(req.url).path.endswith('/api/report/summary') or urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query).get('route')==['report/summary']):reads.append(req.post_data_json['event'])
+        p.on('request',record)
+        try:
+            with p.expect_download() as downloaded:p.locator('#report-csv').click()
+            csv_text=Path(downloaded.value.path()).read_text(encoding='utf-8-sig')
+            assert 'ظرفیت کل' in csv_text and 'رویداد آزمایشی ساده' in csv_text and ('دریافتی خالص' in csv_text)==financial and ('مبالغ برگشتی' in csv_text)==financial and 'نمونه آزمایشی' not in csv_text
+            p.evaluate("""()=>{window.__euxOriginalPrint=window.print;window.__euxPrint=null;window.print=()=>{const s=document.querySelector('#report-print-snapshot');window.__euxPrint={text:s?.textContent||'',interactive:s?.querySelectorAll('button,input,select,textarea,form').length,finance:!!s?.querySelector('.report-net')};};}""")
+            try:
+                p.locator('#report-print').click();p.wait_for_function('window.__euxPrint!==null')
+                out=p.evaluate('window.__euxPrint');assert 'ظرفیت کل' in out['text'] and 'رویداد آزمایشی ساده' in out['text'] and out['finance']==financial and out['interactive']==0 and 'نمونه آزمایشی' not in out['text']
+            finally:p.evaluate("()=>{window.print=window.__euxOriginalPrint;delete window.__euxOriginalPrint;delete window.__euxPrint;window.dispatchEvent(new Event('afterprint'));}")
+            expect(p.locator('#report-print-snapshot')).to_have_count(0)
+            check(db+' freshly authorized CSV and print snapshot '+('financial' if financial else 'restricted reader'),reads==[eid,eid])
+        finally:p.remove_listener('request',record)
     page.goto(url);expect(page.locator('#public-status')).to_have_text('فعلاً رویدادی منتشر نشده است.');expect(page.locator('#manage-entry')).to_be_visible();check(db+' root public even with manager session',page.locator('#login').count()==0);page.locator('#manage-entry').click();expect(page.locator('#new')).to_be_visible()
     page.locator('#new').click();expect(page.locator('#editor')).to_be_visible();expect(page.locator('#overview')).to_be_hidden();page.locator('#title').fill('رویداد آزمایشی ساده');page.locator('#venue').fill('سالن نمونه');page.locator('#capacity').fill('30');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('افزایش')).click();expect(page.locator('#capacity')).to_have_value('31');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('کاهش')).click();expect(page.locator('#capacity')).to_have_value('30')
     # Browse a future month without accidentally committing a date, then choose a day.
@@ -403,7 +420,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         if name in ('registration','reports'):
             expect(page.locator('#event')).to_have_value(eid)
             if name=='reports':
-                expect(page.locator('#report')).to_be_visible();expect(page.locator('#refresh')).to_be_hidden();expect(page.locator('#event-title')).to_have_text('رویداد آزمایشی ساده · برنامه‌ریزی‌شده');expect(page.locator('.quantity-control')).to_have_count(0);expect(page.locator('#finance .report-net')).to_be_visible()
+                expect(page.locator('#report')).to_be_visible();expect(page.locator('#refresh')).to_be_hidden();expect(page.locator('#event-title')).to_have_text('رویداد آزمایشی ساده · برنامه‌ریزی‌شده');expect(page.locator('.quantity-control')).to_have_count(0);expect(page.locator('#finance .report-net')).to_be_visible();report_exports(page,True)
             else:
                 expect(page.locator('#hold')).to_be_visible();expect(page.locator('#reservations')).to_be_visible()
                 page.locator('#first').fill('رزرو');page.locator('#last').fill('میان‌بر');page.locator('#quantity').fill('2');page.locator('#source').select_option('in_person');page.locator('#submit-hold').click();expect(page.locator('#quantity')).to_have_value('۱');expect(page.locator('#recent-reservation-action')).to_have_text('ادامه برای تأیید همین رزرو');page.locator('#recent-reservation-action').click();expect(page.locator('#confirm')).to_be_visible();expect(page.locator('#confirm-person')).to_contain_text('رزرو میان‌بر');expect(page.locator('#received')).to_have_value('');expect(page.locator('#submit-confirm')).to_be_disabled();page.locator('#received-full').click();expect(page.locator('#received')).to_have_value('1300000');expect(page.locator('#ack')).not_to_be_checked();expect(page.locator('#submit-confirm')).to_be_disabled();page.locator('#method').select_option('cash');page.locator('#ack').check();page.locator('#received').fill('1300000.1');expect(page.locator('#ack')).not_to_be_checked();expect(page.locator('#submit-confirm')).to_be_disabled();page.locator('#received-full').click();page.locator('#ack').check();shot('payment-confirm')
@@ -544,22 +561,25 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     page.locator('#adjust-operation').select_option('cancel');page.locator('#adjust-reason').fill('آزمایش لغو')
     expect(page.locator('#adjust-submit')).to_be_disabled();page.locator('#adjust-ack').check()
     page.locator('#adjust-submit').click();expect(row).to_contain_text('لغوشده')
-    expect(page.locator('#adjustment')).to_be_hidden()
+    expect(page.locator('#adjustment')).to_be_hidden();expect(page.locator('#adjustment-receipt-result')).to_contain_text('رسید قطعی عملیات لغو');expect(page.locator('#adjustment-receipt-key')).to_have_value(re.compile(r'^[a-f0-9]{32}$'))
     row.locator('.adjust-open').click();expect(page.locator('#adjustment')).to_be_visible()
     page.locator('#adjust-operation').select_option('refund');expect(page.locator('#adjust-refund')).to_be_visible()
     page.locator('#adjust-full').click();expect(page.locator('#adjust-amount')).to_have_value('1300000');expect(page.locator('#adjust-ack')).not_to_be_checked();page.locator('#adjust-amount').fill('۱۲۳۴۵۰٫۱');page.locator('#adjust-method').select_option('cash')
     page.locator('#adjust-reason').fill('آزمایش ثبت برگشت وجه');expect(page.locator('#adjust-submit')).to_be_disabled()
     changes=[]
     def adjustment_request(r):
-        if r.method=='POST' and urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get('route')==['adjustment/change']:changes.append(1)
+        if r.method=='POST' and (urllib.parse.urlsplit(r.url).path.endswith('/api/adjustment/change') or urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get('route')==['adjustment/change']):changes.append(r.post_data_json['key'])
     page.on('request',adjustment_request)
     page.locator('#adjust-amount').fill('0');page.locator('#adjust-ack').check();page.locator('#adjust-submit').click()
     expect(page.locator('#adjust-feedback')).to_contain_text('مبلغ یا روش برگشت وجه معتبر نیست');expect(page.locator('#adjust-amount')).to_be_focused();expect(page.locator('#adjust-amount')).to_have_attribute('aria-invalid','true');expect(page.locator('#adjust-reason')).to_have_value('آزمایش ثبت برگشت وجه')
     check(db+' invalid refund preserves form and focuses correction without sending mutation',not changes);shot('refund-invalid')
     page.locator('#adjust-amount').fill('۱۲۳۴۵۰٫۱');expect(page.locator('#adjust-feedback')).to_be_empty();expect(page.locator('#adjust-ack')).not_to_be_checked()
     shot('refund')
+    page.route(registration_page_route,lambda route:route.abort('failed'))
     page.locator('#adjust-ack').check();page.locator('#adjust-submit').click()
-    expect(page.locator('#adjustment')).to_be_hidden();expect(page.locator('#note')).to_contain_text('ثبت برگشت وجه انجام شد')
+    expect(page.locator('#adjustment')).to_be_hidden();expect(page.locator('#note')).to_contain_text('ثبت برگشت وجه انجام شد');expect(page.locator('#registration-read-issue')).to_be_visible();expect(page.locator('#adjustment-receipt-result')).to_contain_text('رسید قطعی عملیات ثبت برگشت وجه');expect(page.locator('#adjustment-receipt-result')).to_contain_text('۱۲۳٬۴۵۰ تومان و ۱ ریال');assert len(changes)==1;expect(page.locator('#adjustment-receipt-key')).to_have_value(changes[0]);shot('adjustment-committed-read-outage')
+    page.unroute(registration_page_route);page.locator('#registration-read-retry').click();expect(page.locator('#registration-read-issue')).to_be_hidden();expect(row).to_contain_text('لغوشده');expect(page.locator('#adjustment-receipt-result')).to_contain_text('رسید قطعی عملیات ثبت برگشت وجه');assert len(changes)==1
+    check(db+' exact adjustment receipt survives independent list outage without repeated mutation',True);page.remove_listener('request',adjustment_request)
     d=api('adjustment/detail',{'event':eid,'reservation':res})
     check(db+' actual cancellation and Persian decimal-toman refund exactly 1234501 rial',d['finance']['refunded_irr']=='1234501' and d['status']=='cancelled')
     # Contrast and focus on real loaded UI; change presentation only, not saved brand settings.
@@ -655,7 +675,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         p.locator('#username').fill(username);p.locator('#password').fill(password);p.locator('#login button').click()
         expect(p.locator('#report')).to_be_visible();expect(p.locator('#finance-note')).to_have_text('مشاهده مبالغ نیازمند مجوز مالی گزارش است.');expect(p.locator('#finance-panel h2')).to_be_hidden();expect(p.locator('#finance')).to_be_hidden();check(db+' restricted report replaces empty finance card with explanatory line',True)
         expect(p.locator('#finance .report-metric')).to_have_count(0);expect(p.locator('#online-payments')).to_be_hidden()
-        check(db+' real restricted report reader has no finance or external refund controls',True)
+        check(db+' real restricted report reader has no finance or external refund controls',True);report_exports(p,False)
         if evidence is not None:p.screenshot(path=str(evidence/(db+'-eux-report-reader.png')),full_page=True,animations='disabled')
         restricted_navigation(p,'reports.html')
     finally:reader.close()
