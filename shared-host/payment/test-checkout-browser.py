@@ -317,6 +317,20 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
       check("large map local pan and bounded document "+str(width),geo['x']>0 and geo['y']>0 and geo['sw']>geo['cw'] and geo['sh']>geo['ch'] and geo['doc']<=geo['w']+1);zoom.select_option('36');zoom.select_option('48')
       if width in (1440,390):fn=f'large-map-{width}.png';viewport.screenshot(path=str(evidence/fn));outputs.append(fn)
      viewport.focus();check("large map keyboard focus",viewport.evaluate("e=>document.activeElement===e"));manager_page.set_viewport_size({"width":1440,"height":1000})
+     # The same persisted published 1,200-seat map in the real public purchase UI, before staff allocation.
+     densectx=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844});densectx.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
+     dp=densectx.new_page();dp.goto(base+"/events-public.html#qa-large-hall");expect(dp.locator("[data-checkout-action]")).to_be_visible(timeout=15000);dp.locator("[data-checkout-action]").click();login_customer(dp,"09150000002")
+     expect(dp.locator("#customer-seat-selection .seat-place")).to_have_count(1200,timeout=20000)
+     dview=dp.locator("#customer-seat-selection .seat-viewport");dzoom=dp.locator('#customer-seat-selection select[aria-label="بزرگ‌نمایی نقشه"]')
+     for width in (320,390,430,1440):
+      dp.set_viewport_size({"width":width,"height":844});dview.scroll_into_view_if_needed();dzoom.select_option('64');geo=dview.evaluate("e=>{e.scrollLeft=500;e.scrollTop=500;return {x:e.scrollLeft,y:e.scrollTop,sw:e.scrollWidth,cw:e.clientWidth,sh:e.scrollHeight,ch:e.clientHeight,doc:document.documentElement.scrollWidth,w:innerWidth}}")
+      check("public dense map scroll stays local "+str(width),geo['x']>0 and geo['y']>0 and geo['sw']>geo['cw'] and geo['sh']>geo['ch'] and geo['doc']<=geo['w']+1);dzoom.select_option('36');dzoom.select_option('48')
+     dp.set_viewport_size({"width":390,"height":844})
+     for choice in (manager["large_places"][0],manager["large_places"][-1]):
+      seat=dp.locator(f'#customer-seat-selection [data-place="{choice["place"]}"]');seat.scroll_into_view_if_needed();seat.focus();expect(seat).to_be_focused();seat.press("Space")
+     expect(dp.locator("#customer-seat-selection .seat-summary")).to_contain_text("۲۰۰")
+     dp.locator("#customer-first").fill("آزمون");dp.locator("#customer-last").fill("نقشه بزرگ");dp.locator("#customer-quote button[type=submit]").click();expect(dp.locator("#customer-consent")).to_be_visible();expect(dp.locator("#customer-price")).to_contain_text("R1 / 1");expect(dp.locator("#customer-price")).to_contain_text("R30 / 40");expect(dp.locator("#customer-price .customer-price-total")).to_contain_text("۲۰۰")
+     check("public keyboard selects first and last dense seats with exact real quote and no reservation",api(mgr,"report/summary",{"event":manager["large_event"]},csrf)["held_people"]==0);capture(dp,"buyer-dense-selection");densectx.close()
      # Staff bulk booking at the full supported maximum. Public online purchase limit remains ten.
      import uuid
      key=lambda:uuid.uuid4().hex
@@ -336,6 +350,39 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      with manager_page.expect_download() as dl:manager_page.locator('#ticket-text-file').click()
      txt=Path(dl.value.path()).read_text(encoding='utf-8-sig');check("complete group text contains every seat and same QR",dl.value.suggested_filename=='sokna-ticket-complete.txt' and all(x['label'] in txt for x in material['display']['seats']) and material['token'] in txt)
      # Do not publish the text with the token. Synthetic PNG/JPG already contain QR by design.
+     # Actual dense report and CSV after allocating all 1,200 seats. Role is an officially delegated report-reader, not a second manager.
+     import csv as csvlib,io
+     def dense_report(context,token,financial):
+      sr=api(context,"report/summary",{"event":manager["large_event"]},token)
+      groups=sr["seating"]["groups"];assert len(groups["section"])==1 and len(groups["row"])==30 and len(groups["tariff"])==1
+      for dim in ("section","row","tariff"):
+       assert sum(x["capacity"] for x in groups[dim])==sum(x["confirmed"] for x in groups[dim])==sum(x["occupied"] for x in groups[dim])==1200
+       if financial:assert sum(int(x["sales_irr"]) for x in groups[dim])==1200000
+       else:assert all("sales_irr" not in x for x in groups[dim])
+      assert (sr["finance"] is not None)==financial
+      rp=context.new_page();rp.goto(base+"/reports.html");expect(rp.locator("#event")).to_be_visible(timeout=15000);rp.locator("#event").select_option(manager["large_event"]);expect(rp.locator("#seat-report-map .seat-place")).to_have_count(1200,timeout=20000)
+      section=rp.locator("#seat-report-groups > details");expect(section).to_have_count(3);expect(section.nth(1)).not_to_have_attribute("open","")
+      section.nth(1).locator("summary").click();expect(section.nth(1).locator(".report-metric")).to_have_count(30)
+      if financial:expect(section.nth(1)).to_contain_text("فروش")
+      else:expect(section.nth(1)).not_to_contain_text("فروش ");expect(rp.locator("#finance")).to_be_hidden()
+      with rp.expect_download() as dl:rp.locator("#report-csv").click()
+      rows={a:(b,c) for a,b,c in list(csvlib.reader(io.StringIO(Path(dl.value.path()).read_text(encoding="utf-8-sig"))))[1:]}
+      for dim,title in (("section","جایگاه"),("row","ردیف"),("tariff","تعرفه")):
+       for x in groups[dim]:
+        prefix=title+" / "+x["label"]+" / "
+        for name,k in (("ظرفیت","capacity"),("قطعی","confirmed"),("اشغال","occupied"),("آزاد فیزیکی","physical_free"),("غیرقابل فروش","blocked")):assert rows[prefix+name]==(str(x[k]),"نفر")
+        if financial:assert rows[prefix+"فروش قطعی"]==(x["sales_irr"],"ریال")
+        else:assert prefix+"فروش قطعی" not in rows
+      if not financial:assert all(unit!="ریال" for value,unit in rows.values())
+      rp.evaluate("window.print=()=>{const s=document.getElementById('report-print-snapshot');window.__densePrint={groups:[...s.querySelectorAll('details')].filter(e=>e.open).length,text:s.textContent};window.dispatchEvent(new Event('afterprint'));}")
+      rp.locator("#report-print").click();rp.wait_for_function("window.__densePrint!==undefined");snapshot=rp.evaluate("window.__densePrint")
+      assert snapshot["groups"]>=3 and groups["row"][-1]["label"] in snapshot["text"] and ((("دریافتی خالص" in snapshot["text"])==financial))
+      check("actual dense report, full CSV and print groups with finance="+str(financial),True);capture(rp,"dense-report-manager" if financial else "dense-report-reader")
+      # Actual accepted (not delivered yet) ticket SMS attempt on the smaller event; no provider call through report.
+      rp.locator("#event").select_option(manager["event"]);rp.locator("#sms-open").click();expect(rp.locator("#sms-history")).to_be_visible();expect(rp.locator("#sms-history [data-sms-rows]")).to_contain_text("پذیرفته‌شده");expect(rp.locator("#sms-history [data-sms-rows]")).to_contain_text("0912*****00")
+      assert "09120000000" not in rp.locator("#sms-history").inner_text();check("actual SMS history masks recipient and distinguishes accepted status with finance="+str(financial),True);rp.close()
+     dense_report(mgr,csrf,True)
+     rctx=browser.new_context(ignore_https_errors=True,accept_downloads=True);rs=api(rctx,"session");rs=api(rctx,"login",manager["reader"],rs["csrf"]);dense_report(rctx,rs["csrf"],False);rctx.close()
      manager_page.close()
     other=browser.new_context(ignore_https_errors=True);other.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
     op=other.new_page();op.goto(link);login_customer(op,"09120000001")
