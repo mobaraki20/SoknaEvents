@@ -271,8 +271,28 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      old=api(mgr,"ticket/retrieve",{"event":manager["event"],"reservation":staff_row["id"]},csrf)
      manager_page.locator("#ticket-close").click();row.locator(".reissue-open").click();expect(manager_page.locator("#reissue-seat-map")).to_be_visible(timeout=15000)
      manager_page.locator(f'#reissue-seat-map [data-place="{manager["places"][2]}"]').click();manager_page.locator(f'#reissue-seat-map [data-place="{manager["places"][3]}"]').click();capture(manager_page,"staff-seat-change")
+     # Forward the actual replacement once, then discard only the committed HTTP response.
+     replacements=[];requests=[]
+     def track_reissue(req):
+      if req.method=="POST" and req.url.endswith("/api/ticket/reissue-authorized"):requests.append(req.post_data_json["key"])
+     def lose_reissue(route):
+      assert not replacements
+      response=route.fetch(timeout=20000,max_redirects=0);assert response.ok;replacements.append(response.json());route.abort("failed")
+     manager_page.on("request",track_reissue);manager_page.route("**/api/ticket/reissue-authorized",lose_reissue)
      manager_page.locator("#reissue-reason").fill("آزمون تغییر صندلی هم‌تعرفه");manager_page.locator("#reissue-user").fill(manager["username"]);manager_page.locator("#reissue-password").fill(manager["password"]);manager_page.locator("#reissue-ack").check();manager_page.locator("#reissue-submit").click()
-     expect(manager_page.locator("#note")).to_contain_text("بلیت جدید صادر",timeout=15000)
+     expect(manager_page.locator("#reissue-review")).to_be_visible(timeout=20000);expect(manager_page.locator("#reissue-fields")).to_be_hidden();expect(manager_page.locator("#reissue-password")).to_have_value("");expect(manager_page.locator("#reissue-user")).to_have_value("");assert len(replacements)==len(requests)==1
+     key=requests[0];expect(manager_page.locator("#reissue-state")).to_contain_text(key);capture(manager_page,"staff-reissue-uncertain")
+     manager_page.unroute("**/api/ticket/reissue-authorized");manager_page.locator("#reissue-close").click();row.locator(".reissue-open").click();expect(manager_page.locator("#reissue-state")).to_contain_text(key);expect(manager_page.locator("#reissue-fields")).to_be_hidden();manager_page.locator("#reissue-close").click()
+     manager_page.reload();expect(manager_page.locator("#event")).to_be_visible(timeout=15000);manager_page.locator("#event").select_option(manager["event"]);expect(row).to_be_visible(timeout=15000)
+     row.locator(".reissue-open").click();expect(manager_page.locator("#reissue-state")).to_contain_text(key);expect(manager_page.locator("#reissue-fields")).to_be_hidden()
+     # Independent tab, no browser-side pending data shared by the product.
+     other=mgr.new_page()
+     try:
+      other.goto(base+"/registration.html");expect(other.locator("#event")).to_be_visible(timeout=15000);other.locator("#event").select_option(manager["event"]);other.locator('.reservation-row').filter(has_text='مهمان آزمایش').locator('.reissue-open').click();expect(other.locator("#reissue-state")).to_contain_text(key);expect(other.locator("#reissue-fields")).to_be_hidden();other.locator("#reissue-check").click();expect(other.locator("#reissue-result")).to_contain_text(replacements[0]["ticket_id"]);expect(other.locator("#reissue-result")).to_contain_text("رسید قطعی صدور مجدد")
+     finally:other.close()
+     manager_page.locator("#reissue-check").click();expect(manager_page.locator("#reissue-result")).to_contain_text(replacements[0]["ticket_id"]);expect(manager_page.locator("#reissue-result")).to_contain_text("رسید قطعی صدور مجدد");capture(manager_page,"staff-reissue-exact-receipt")
+     manager_page.locator("#reissue-release").click();expect(manager_page.locator("#ticket-management")).to_be_hidden();expect(manager_page.locator("#note")).to_contain_text("رسید قطعی صدور مجدد",timeout=15000);assert requests==[key];manager_page.remove_listener("request",track_reissue)
+     check("REG-07 committed replacement survives close reopen reload and another tab; exact read and acknowledgement never repeat replacement",True)
      fresh=api(mgr,"ticket/retrieve",{"event":manager["event"],"reservation":staff_row["id"]},csrf)
      check("actual browser seat change reissues and invalidates prior QR",fresh["token"]!=old["token"] and fresh["display"]["seats"][0]["label"].endswith("B / 1") and api(mgr,"qr/preview",{"event":manager["event"],"token":old["token"]},csrf)=={"status":"invalid"})
      valid=api(mgr,"qr/preview",{"event":manager["event"],"token":fresh["token"]},csrf);check("replacement QR resolves new seat and same group size",valid["quantity"]==1 and valid["seats"]==fresh["display"]["seats"])

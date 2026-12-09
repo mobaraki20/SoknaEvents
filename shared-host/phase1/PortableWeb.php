@@ -109,7 +109,7 @@ GATEWAY;
    if(!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))$this->json(403,['error'=>'csrf']);
    if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json')$this->json(415,['error'=>'content_type']);
    $large=in_array($path,['/api/brand/save','/api/media/upload'],true);if($large&&!$auth)$this->json(401,['error'=>'unauthorized']);
-   $limit=$large?5596800:(in_array($path,['/api/venues/save','/api/venues/attach'],true)&&$auth?600000:($auth&&in_array($path,['/api/hold','/api/guest-hold','/api/discount-hold','/api/code-hold','/api/ticket/reissue-authorized'],true)?150000:16384));$raw=file_get_contents('php://input',false,null,0,$limit+1);if($raw===false||strlen($raw)>$limit)$this->json(413,['error'=>'body_size']);
+   $limit=$large?5596800:(in_array($path,['/api/venues/save','/api/venues/attach'],true)&&$auth?600000:($auth&&in_array($path,['/api/hold','/api/guest-hold','/api/discount-hold','/api/code-hold','/api/ticket/reissue-authorized','/api/ticket/reissue-prepare'],true)?150000:16384));$raw=file_get_contents('php://input',false,null,0,$limit+1);if($raw===false||strlen($raw)>$limit)$this->json(413,['error'=>'body_size']);
    try{$b=json_decode($raw,true,32,JSON_THROW_ON_ERROR);}catch(Throwable){$this->json(400,['error'=>'json']);}
    if(!is_array($b)||array_is_list($b)&&$b!==[])$this->json(400,['error'=>'fields']);
    if($path==='/api/login'){
@@ -188,6 +188,8 @@ GATEWAY;
     '/api/ticket/reissue'=>$this->reissueEnabled?$c->reissueTicket($a,$e,$b,$this->ring->activeCrypto()):null,
     '/api/ticket/manage'=>$this->managerReissueEnabled?$this->checked($b,['event','reservation'],fn()=>$c->ticketManagement($a,$e,$b['event'],$b['reservation'])):null,
     '/api/ticket/reissue-authorized'=>$this->managerReissueEnabled?$c->reissueAuthorized($a,$e,$b,$this->ring->activeCrypto()):null,
+    '/api/ticket/reissue-prepare'=>$this->managerReissueEnabled?$c->prepareTicketReissue($a,$e,$b):null,
+    '/api/ticket/reissue-review'=>$this->managerReissueEnabled?$c->reviewTicketReissue($a,$e,$b):null,
     '/api/ticket/retrieve'=>$this->checked($b,['event','reservation'],fn()=>$c->retrieveTicket($a,$e,$b['event'],$b['reservation'],$this->ring,null,$this->mediaDir)),
     '/api/qr/preview'=>$this->checked($b,['event','token'],fn()=>$c->previewQr($a,$e,$b['event'],$b['token'])),
     '/api/qr/admit'=>$this->checked($b,array_key_exists('expected_admitted',$b)?['event','token','quantity','key','expected_admitted']:['event','token','quantity','key'],function()use($c,$a,$e,$b){if(array_key_exists('expected_admitted',$b)&&!is_int($b['expected_admitted']))throw new RuntimeException('invalid fields');return $c->admitQr($a,$e,$b['event'],$b['token'],$b['quantity'],$b['key'],$b['expected_admitted']??null);}),

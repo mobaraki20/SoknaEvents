@@ -795,6 +795,70 @@ final class TransactionCore {
   return ['before'=>$ctx['current'],'after'=>$after];
  }
  /** Safe, event-scoped management detail. No token, key or financial data. */
+ /** Durable per-reservation replacement marker in the existing transactional ledger.
+  * The pending scope uses the reservation UUID as actor_key; the initiating actor is
+  * retained inside the marker. No credentials, reason text, or seat selection stored. */
+ private function reissueMarker(array $row,string $event,string $res):array{
+  $m=json_decode($row['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+  if(!is_array($m)||($m['event']??null)!==$event||($m['reservation']??null)!==$res||($m['key']??null)!==$row['idem_key']||!is_int($m['ticket_version']??null)||$m['ticket_version']<1||$m['ticket_version']>=2147483647||!is_string($m['key'])||!preg_match('/^[a-f0-9]{32}$/D',$m['key'])||!is_string($m['digest']??null)||!preg_match('/^[a-f0-9]{64}$/D',$m['digest']))throw new RuntimeException('invalid receipt');
+  self::id($m['actor']??null);return $m;
+ }
+ private function pendingReissue(string $event,string $res):?array{
+  $rows=$this->q("SELECT idem_key,response_safe_json FROM idempotency_records WHERE scope='ticket-reissue-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$res])->fetchAll(PDO::FETCH_ASSOC);
+  if(count($rows)>1)throw new RuntimeException('pending management');return $rows?$this->reissueMarker($rows[0],$event,$res):null;
+ }
+ private function publicReissueMarker(array $m):array{return ['reservation'=>$m['reservation'],'ticket_version'=>$m['ticket_version'],'key'=>$m['key']];}
+ public function prepareTicketReissue(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','reservation','ticket_version','reason','key',...(array_key_exists('places',$b)?['places']:[])]);
+  $event=self::id($b['event']);$res=self::id($b['reservation']);$version=$b['ticket_version'];$reason=$b['reason'];$key=$b['key'];$move=null;
+  if(!is_int($version)||$version<1||$version>=2147483647||!is_string($reason)||!self::privateNote($reason,250)||trim($reason)===''||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
+  if(array_key_exists('places',$b)){if(!is_array($b['places']))throw new RuntimeException('invalid fields');$move=VenueLayout::normalizeSelection($b['places']);}
+  $digest=hash('sha256',json_encode([$event,$res,$version,$reason,...($move===null?[]:[$move])],JSON_THROW_ON_ERROR));$m=['event'=>$event,'reservation'=>$res,'ticket_version'=>$version,'key'=>$key,'actor'=>$actor,'digest'=>$digest];
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$version,$key,$m,$digest){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'tickets.distribute');$this->requirePermission($actor,$event,'iam.manage');
+   $r=$this->row('SELECT status,admitted_count FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);if(!$r)throw new RuntimeException('reissue unavailable');
+   $prior=$this->pendingReissue($event,$res);if($prior!==null){if($prior['actor']!==$actor||$prior['key']!==$key||$prior['ticket_version']!==$version||!hash_equals($prior['digest'],$digest))throw new RuntimeException('pending management');return ['pending'=>$this->publicReissueMarker($m)];}
+   $moment=$this->moment();$t=$this->row("SELECT version FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);
+   if($r['status']!=='confirmed'||(int)$r['admitted_count']!==0||!$t||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$moment)throw new RuntimeException('reissue unavailable');
+   if((int)$t['version']!==$version)throw new RuntimeException('stale ticket');
+   if($this->row("SELECT 1 FROM idempotency_records WHERE (scope='ticket-reissue' AND actor_key=? OR scope='ticket-reissue-pending' AND actor_key=?) AND idem_key=?",[$actor,$res,$key]))throw new RuntimeException('idempotency mismatch');
+   $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('ticket-reissue-pending',?,?,?,'in_progress',?,?)",[$res,$key,$digest,$moment,json_encode($m,JSON_THROW_ON_ERROR)]);
+   return ['pending'=>$this->publicReissueMarker($m)];
+  });
+ }
+ /** Review an exact key under the event mutex. A missing receipt is UNKNOWN.
+  * Explicit release fences an uncommitted key before another replacement can start.
+  * A completed receipt wins over a fence, including a delayed original request. */
+ public function reviewTicketReissue(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','reservation','key','release']);$event=self::id($b['event']);$res=self::id($b['reservation']);$key=$b['key'];$release=$b['release'];
+  if(!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key)||!is_bool($release))throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$key,$release){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'tickets.distribute');$this->requirePermission($actor,$event,'iam.manage');
+   if(!$this->row('SELECT 1 FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]))throw new RuntimeException('reissue unavailable');
+   $row=$this->row("SELECT idem_key,status,response_safe_json FROM idempotency_records WHERE scope='ticket-reissue-pending' AND actor_key=? AND idem_key=? FOR UPDATE",[$res,$key]);if(!$row)throw new RuntimeException('pending management');
+   $m=$this->reissueMarker($row,$event,$res);$version=$m['ticket_version'];$pending=$row['status']==='in_progress';
+   $old=$this->row("SELECT status,request_hash,response_safe_json FROM idempotency_records WHERE scope='ticket-reissue' AND actor_key=? AND idem_key=? FOR UPDATE",[$m['actor'],$key]);
+   $out=['reservation_id'=>$res,'key'=>$key,'original_version'=>$version,'recorded'=>false,'fenced'=>false,'pending'=>$pending];
+   if($old){
+    if(!hash_equals($m['digest'],$old['request_hash']))throw new RuntimeException('invalid receipt');
+    $r=json_decode($old['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+    if($old['status']==='completed'){
+     $tid=self::id($r['ticket_id']??null);if(($r['reservation_id']??null)!==$res||($r['ticket_version']??null)!==$version+1||($r['status']??null)!=='reissued'||!$this->row('SELECT 1 FROM tickets WHERE id=? AND reservation_id=? AND event_id=? AND version=?',[$tid,$res,$event,$version+1]))throw new RuntimeException('invalid receipt');
+     $out['recorded']=true;$out['ticket_id']=$tid;$out['ticket_version']=$version+1;$out['status']='reissued';
+    }elseif($old['status']==='review'&&is_array($r)&&count($r)===3&&($r['reservation_id']??null)===$res&&($r['original_version']??null)===$version&&($r['fenced']??null)===true)$out['fenced']=true;
+    else throw new RuntimeException('pending management');
+   }elseif($release&&$pending){
+    $fence=['reservation_id'=>$res,'original_version'=>$version,'fenced'=>true];$this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('ticket-reissue',?,?,?,'review',?,?)",[$m['actor'],$key,$m['digest'],$this->moment(),json_encode($fence,JSON_THROW_ON_ERROR)]);$out['fenced']=true;
+   }
+   if(!$pending&&!$out['recorded']&&!$out['fenced'])throw new RuntimeException('invalid receipt');
+   if($release&&$pending){
+    $state=$out['recorded']?'completed':'review';if(!$out['recorded']&&!$out['fenced'])throw new RuntimeException('pending management');
+    if($this->q("UPDATE idempotency_records SET status=? WHERE scope='ticket-reissue-pending' AND actor_key=? AND idem_key=? AND status='in_progress'",[$state,$res,$key])->rowCount()!==1)throw new RuntimeException('pending management');
+    $this->audit($ev,$actor,'ticket.reissue_reviewed','reservation',$res,$key,$this->moment(),['recorded'=>$out['recorded'],'original_version'=>$version]);$out['pending']=false;
+   }
+   return $out;
+  });
+ }
  public function ticketManagement(string $actor,string $epoch,string $event,string $res):array{
   self::id($res);
   return $this->atomic(function()use($actor,$epoch,$event,$res){
@@ -804,6 +868,7 @@ final class TransactionCore {
    $r=$this->row('SELECT status,admitted_count FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
    $t=$this->row("SELECT version FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);
    if(!$r)throw new RuntimeException('reissue unavailable');
+   $pending=$this->pendingReissue($event,$res);if($pending!==null)return ['reservation'=>$res,'ticket_version'=>$t===null?null:(int)$t['version'],'can_reissue'=>false,'pending_reissue'=>$this->publicReissueMarker($pending)];
    $ok=$r['status']==='confirmed'&&(int)$r['admitted_count']===0&&$t!==null&&in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']>$this->moment();
    return ['reservation'=>$res,'ticket_version'=>$t===null?null:(int)$t['version'],'can_reissue'=>$ok]+($ok&&($move=$this->seatMoveContext($ev,$res,$this->moment()))?['seat_move'=>$this->moveMap($move)]:[]);
   });
@@ -828,7 +893,9 @@ final class TransactionCore {
     $this->requirePermission($actor,$event,'iam.manage');$u=$this->row('SELECT password_hash FROM users WHERE id=?',[$actor]);
     if(!$u||!hash_equals($u['password_hash'],$verifiedHash))throw new RuntimeException('invalid reauthentication');
    }
-   $moment=$this->moment();$old=$this->idem('ticket-reissue',$actor,$key,[$event,$res,$version,$reason,...($move===null?[]:[$move])],$moment);if($old!==null)return $old;
+   $args=[$event,$res,$version,$reason,...($move===null?[]:[$move])];$pending=$this->pendingReissue($event,$res);
+   if($pending!==null&&($verifiedHash===null||$pending['actor']!==$actor||$pending['key']!==$key||$pending['ticket_version']!==$version||!hash_equals($pending['digest'],hash('sha256',json_encode($args,JSON_THROW_ON_ERROR)))))throw new RuntimeException('pending management');
+   $moment=$this->moment();$old=$this->idem('ticket-reissue',$actor,$key,$args,$moment);if($old!==null)return $old;
    $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
    if(!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']!==0||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$moment)throw new RuntimeException('reissue unavailable');
    $t=$this->row("SELECT * FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);if(!$t)throw new RuntimeException('reissue unavailable');
