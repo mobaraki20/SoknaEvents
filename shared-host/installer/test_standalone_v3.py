@@ -844,6 +844,50 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     page.locator('#brand-reload').click();expect(page.locator('#brand-note')).to_contain_text('رسید قطعی درخواست قبلی نیست');expect(page.locator('#brand-name')).to_have_value(original+' آزمایش');expect(page.locator('#brand-save')).to_be_disabled();actual=api('brand/read',{});assert len(brand_writes)==1 and actual==brand_writes[0] and actual['revision']==saved['revision']+1
     check(db+' lost actual brand save response is not inferred as receipt from read; no duplicate revision',True);shot('brand-reconciled')
     page.locator('#brand-name').fill(original);page.locator('#brand-save').click();expect(page.locator('#brand-note')).to_have_text('تنظیمات هویت ذخیره شد.');expect(page.locator('#brand-save')).to_be_disabled();assert api('brand/read',{})['display_name']==original
+    # BRD-01: actual valid logo, palette and public contact lifecycle, without changing unrelated data.
+    import base64
+    initial_brand=api('brand/read',{});assert initial_brand['logo_id'] is None
+    guestctx=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':844})
+    try:
+        guest=guestctx.new_page();guest.goto(asset('events-public.html'))
+        expect(guest.locator('.topbar .context b')).to_have_text(initial_brand['display_name'])
+        phone='+989000000001';email='qa-contact@example.invalid'
+        page.locator('#brand-palette').select_option('navy' if initial_brand['palette']!='navy' else 'plum')
+        palette=page.locator('#brand-palette').input_value()
+        page.locator('#brand-phone').fill(phone);page.locator('#brand-email').fill(email)
+        page.locator('#brand-logo-action').select_option('replace')
+        valid_logo=page.evaluate("""()=>{const c=document.createElement('canvas');c.width=192;c.height=128;const x=c.getContext('2d');x.fillStyle='#267b75';x.fillRect(0,0,192,128);x.fillStyle='#ffffff';x.fillRect(32,32,128,64);return c.toDataURL('image/png').split(',')[1]}""")
+        page.locator('#brand-logo').set_input_files({'name':'synthetic-brand.png','mimeType':'image/png','buffer':base64.b64decode(valid_logo)})
+        page.wait_for_function("document.getElementById('brand-preview').src.startsWith('blob:')&&document.getElementById('brand-preview').complete&&document.getElementById('brand-preview').naturalWidth===192")
+        assert api('public/brand')==initial_brand
+        expect(page.locator('#brand-save')).to_be_enabled();page.locator('#brand-save').click()
+        expect(page.locator('#brand-note')).to_have_text('تنظیمات هویت ذخیره شد.');expect(page.locator('#brand-save')).to_be_disabled()
+        changed_brand=api('brand/read',{})
+        assert changed_brand['revision']==initial_brand['revision']+1 and changed_brand['logo_id'] and changed_brand['palette']==palette and changed_brand['phone']==phone and changed_brand['email']==email
+        assert api('public/brand')==changed_brand
+        guest.reload();expect(guest.locator('html')).to_have_attribute('data-brand-palette',palette)
+        expect(guest.locator('#brand-contacts')).to_contain_text(phone);expect(guest.locator('#brand-contacts')).to_contain_text(email)
+        guest.wait_for_function("""id=>{const img=document.querySelector('.topbar .context img');return img.complete&&img.naturalWidth>0&&img.src.includes(id)}""",arg=changed_brand['logo_id'])
+        # Public derivative is an actual JPEG, served by the installed route, not the local preview.
+        image_result=guest.evaluate("""async()=>{const r=await fetch(document.querySelector('.topbar .context img').src);const b=new Uint8Array(await r.arrayBuffer());return {status:r.status,mime:r.headers.get('content-type'),jpeg:b[0]===255&&b[1]===216}}""")
+        assert image_result['status']==200 and image_result['mime'].startswith('image/jpeg') and image_result['jpeg']
+        for width in (390,1440):
+            guest.set_viewport_size({'width':width,'height':844 if width==390 else 1000})
+            guest.locator('#brand-contacts').scroll_into_view_if_needed()
+            assert guest.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+            if evidence is not None:guest.screenshot(path=str(evidence/(db+'-brand-public-'+str(width)+'.png')),animations='disabled')
+        check(db+' BRD-01 valid logo and contacts published atomically from exact installed brand revision',True)
+        page.locator('#brand-palette').select_option(initial_brand['palette'])
+        page.locator('#brand-phone').fill(initial_brand['phone']);page.locator('#brand-email').fill(initial_brand['email'])
+        page.locator('#brand-logo-action').select_option('remove');page.locator('#brand-save').click()
+        expect(page.locator('#brand-note')).to_have_text('تنظیمات هویت ذخیره شد.')
+        restored_brand=api('brand/read',{})
+        assert restored_brand==dict(initial_brand,revision=changed_brand['revision']+1) and api('public/brand')==restored_brand
+        guest.reload();expect(guest.locator('html')).to_have_attribute('data-brand-palette',initial_brand['palette'])
+        if not initial_brand['phone'] and not initial_brand['email']:expect(guest.locator('#brand-contacts')).to_be_hidden()
+        guest.wait_for_function("document.querySelector('.topbar .context img').complete&&document.querySelector('.topbar .context img').src.includes('brand-icon.png')")
+        check(db+' BRD-01 explicit removal restores default mark and prior public settings in fresh view',True)
+    finally:guestctx.close()
     # Bounded ordinary reservation fixture, independent from the recovery-inventory fixture.
     # Use the same normal manager create/hold path; do not confirm payment or send SMS.
     if db=='sz_v3_browser_direct':
