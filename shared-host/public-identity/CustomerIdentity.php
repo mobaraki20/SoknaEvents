@@ -23,11 +23,11 @@ final class CustomerIdentity {
  private function csrf(array $s,string $token):void{$this->validate($s);if(!self::token($token)||!hash_equals($s['csrf'],$token))throw new RuntimeException('csrf');}
  private function current(array $s):?string{$this->validate($s);$p=$s['identity'];$n=$this->now();return $p!==null&&$p['issued']<=$n&&$p['until']>$n?$p['mobile']:null;}
  public function status(array $s):array{
-  $m=$this->current($s);return ['authenticated'=>$m!==null,'csrf'=>$s['csrf'],'pending'=>$s['pending']!==null&&$s['pending']['until']>$this->now(),'mobile_mask'=>$m===null?null:substr($m,0,6).'*****'.substr($m,-2)];
+  $m=$this->current($s);$p=$s['pending'];$seconds=$p===null?0:max(0,min(180,$p['until']-$this->now()));return ['authenticated'=>$m!==null,'csrf'=>$s['csrf'],'pending'=>$seconds>0,'mobile_mask'=>$m===null?null:substr($m,0,6).'*****'.substr($m,-2),'pending_seconds'=>$seconds,'pending_mobile_mask'=>$seconds===0?null:substr($p['mobile'],0,6).'*****'.substr($p['mobile'],-2)];
  }
  public function request(array &$s,string $csrf,string $mobile,string $address,callable $sender):array{
   $this->csrf($s,$csrf);if($s['identity']!==null)throw new RuntimeException('logout required');
-  $s['pending']=null;$m=OtpLab::phone($mobile);$now=$this->now();$id=$this->otp->request($m,$address,$s['nonce'],$sender);
+  $m=OtpLab::phone($mobile);$s['pending']=null;$now=$this->now();$id=$this->otp->request($m,$address,$s['nonce'],$sender);
   if($id!==null)$s['pending']=['id'=>$id,'mobile'=>$m,'until'=>$now+180];
   // No code, proof, full mobile, provider response or challenge ID is returned.
   return ['pending'=>$id!==null];

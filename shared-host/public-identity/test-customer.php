@@ -38,5 +38,15 @@ try{
  $id->logout($s,$s['csrf']);check('logout rotates and drops identity',$rotations===2&&!$id->status($s)['authenticated']&&$s['payment_return']===null);
  $now+=901;$id->request($s,$s['csrf'],$phone,$ip,$sink);$rotationOk=false;
  reject(function()use(&$s,$id,$code){$id->verify($s,$s['csrf'],$code);},'failed session rotation fails closed');check('failed rotation leaves no verified identity',!$id->status($s)['authenticated']&&$s['pending']===null);
+ // Separate synthetic phone/browser and injected time: exercise the exact expiry and replacement boundaries.
+ $rotationOk=true;$now+=901;$switch=$id->fresh();$codes=[];$send=function($m,$c)use(&$codes){$codes[$m]=$c;};
+ check('first pending phone has masked identity and full remaining time',$id->request($switch,$switch['csrf'],'09130000000',$ip,$send)===['pending'=>true]&&$id->status($switch)['pending_seconds']===180&&$id->status($switch)['pending_mobile_mask']==='+98913*****00');
+ $copy=$switch;$before=$switch;$invalidPhone=false;try{$id->request($switch,$switch['csrf'],'invalid',$ip,$send);}catch(RuntimeException $e){$invalidPhone=$e->getMessage()==='invalid mobile';}check('invalid replacement number does not silently discard existing challenge',$invalidPhone&&$switch===$before);
+ $now+=10;check('remaining pending lifetime follows server clock',$id->status($switch)['pending_seconds']===170);
+ check('valid phone switch establishes new challenge',$id->request($switch,$switch['csrf'],'09140000001',$ip,$send)===['pending'=>true]&&$id->status($switch)['pending_mobile_mask']==='+98914*****01'&&$id->status($switch)['pending_seconds']===180);
+ check('old phone challenge cannot authenticate even a copied old pending state',!$id->verify($copy,$copy['csrf'],$codes['+989130000000']));
+ $now+=179;check('pending lifetime one second before expiry',$id->status($switch)['pending_seconds']===1&&$id->status($switch)['pending']);
+ $now++;$view=$id->status($switch);check('pending expires exactly at boundary and code cannot authenticate',!$view['pending']&&$view['pending_seconds']===0&&$view['pending_mobile_mask']===null&&!$id->verify($switch,$switch['csrf'],$codes['+989140000001']));
+ $now+=901;check('fresh challenge after expiry requires new explicit request',$id->request($switch,$switch['csrf'],'09140000001',$ip,$send)===['pending'=>true]&&$id->verify($switch,$switch['csrf'],$codes['+989140000001'])&&$id->purchasePhone($switch)==='+989140000001');
  echo "LOCAL_CUSTOMER_IDENTITY_QA_PASS\n";
 }finally{foreach(glob($dir.'/*') as $p)unlink($p);rmdir($dir);}

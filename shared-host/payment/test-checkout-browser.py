@@ -126,6 +126,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.locator("#customer-mobile").fill("09120000000");page.locator("#customer-login button[type=submit]").click()
     expect(page.locator("#customer-verify")).to_be_visible(timeout=15000)
     expect(page.locator("#customer-code")).to_be_focused();assert otp_calls==[1]
+    expect(page.locator('#customer-pending-mobile')).to_contain_text('+98912*****00');expect(page.locator('#customer-otp-time')).to_contain_text('مهلت تقریبی')
     page.unroute("**/api/customer/request")
     check("lost OTP request response recovered by session read without duplicate provider send",True)
     # Returning from an abandoned number edit must not consume or resend the pending challenge.
@@ -155,6 +156,16 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     check("lost OTP verification JSON with rotated cookie recovered by authoritative authenticated session",True)
     cs=api(ctx,"customer/session");check("exact package UI authenticates customer through fake provider",cs["authenticated"] and cs["payment_ready"] and cs["sms_ready"])
     expect(page.locator("#customer-quote")).to_be_visible();expect(page.locator("#customer-lookup")).to_be_hidden()
+    # Independent actual installed session, two unused synthetic phone numbers. No real SMS.
+    switchctx=browser.new_context(ignore_https_errors=True);sp=switchctx.new_page();sp.goto(base+'/events-public.html#qa-checkout-browser');sp.locator('[data-checkout-action]').click()
+    sp.locator('#customer-mobile').fill('09130000000');sp.locator('#customer-login button[type=submit]').click();expect(sp.locator('#customer-pending-mobile')).to_contain_text('+98913*****00')
+    first_otp=json.loads((fixture/'otp.json').read_text());assert first_otp['mobile']=='09130000000'
+    sp.locator('#customer-change-mobile').click();sp.locator('#customer-mobile').fill('09140000001');sp.locator('#customer-login button[type=submit]').click();expect(sp.locator('#customer-pending-mobile')).to_contain_text('+98914*****01')
+    changed_otp=json.loads((fixture/'otp.json').read_text());assert changed_otp['mobile']=='09140000001'
+    switch_session=api(switchctx,'customer/session');check('installed customer changes pending phone with server mask and bounded lifetime',switch_session['pending'] and 0<switch_session['pending_seconds']<=180 and not switch_session['authenticated'])
+    if first_otp['code']!=changed_otp['code']:
+     sp.locator('#customer-code').fill(first_otp['code']);sp.locator('#customer-verify button[type=submit]').click();expect(sp.locator('#customer-note')).to_contain_text('کد نادرست است')
+    sp.locator('#customer-code').fill(changed_otp['code']);sp.locator('#customer-verify button[type=submit]').click();expect(sp.locator('#customer-private')).to_be_visible();expect(sp.locator('#customer-mobile-mask')).to_have_text('+98914*****01');check('replacement OTP authenticates only the new mobile',api(switchctx,'customer/session')['mobile_mask']=='+98914*****01');switchctx.close()
     check("G03 authenticated purchase excludes unrelated lookup form",True)
     page.locator("#customer-first").fill("مریم");page.locator("#customer-last").fill("آزمایشی")
     if seat_mode:

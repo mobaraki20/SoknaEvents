@@ -61,7 +61,8 @@ final class FileOtpStore implements OtpStore {
     if($r['ip']===$ip&&$r['issued']>$n-900)$ipCount++;
    }
    if($phoneCount>=3||$ipCount>=10||$fail>=5)return false;
-   foreach($rows as &$r)if($r['phone']===$phone&&$r['state']==='open')$r['state']='invalid';unset($r);
+   // A successfully issued replacement also invalidates the previous challenge in this browser, even for a different phone.
+   foreach($rows as &$r)if(($r['phone']===$phone||$r['browser']===$browser)&&$r['state']==='open')$r['state']='invalid';unset($r);
    $rows[$id]=['phone'=>$phone,'ip'=>$ip,'browser'=>$browser,'verifier'=>$verifier,'issued'=>$n,'failures'=>0,'last_failure'=>0,'state'=>'open'];return true;
   });
  }
