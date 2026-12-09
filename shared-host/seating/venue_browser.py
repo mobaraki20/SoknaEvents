@@ -64,7 +64,8 @@ def exercise(port,form,out,check,sales_enabled=False):
   page.route(venues_url,lambda route:route.abort('failed'));click('save');expect(page.locator('#event-write-receipt')).to_be_visible();expect(page.locator('#event-write-message')).to_contain_text('نقشه ذخیره شد');expect(page.locator('#event-write-retry')).to_be_focused();expect(page.locator('#venue-save')).to_be_disabled();assert writes==[1]
   page.screenshot(path=str(out/'venue-revision-read-outage-390.png'),full_page=True,animations='disabled');page.unroute(venues_url);page.locator('#event-write-retry').click();expect(page.locator('#event-write-receipt')).to_be_hidden();current=api('venues/list',{},csrf)['venues'][0];assert current['id']==old['id'] and current['revision']==old['revision']+1 and writes==[1];retained=api('venues/event',{'event':event},csrf);assert retained['venue']['revision']==old['revision'];check('committed hall revision preserved, read-only recovery, assigned event stays on immutable original revision',True)
   # Copy actual source pricing to a fresh draft after the hall gains a newer revision.
-  click('close');target=str(uuid.uuid4())
+  # Successful receipt recovery returns to the event list.
+  expect(page.locator('#cards')).to_be_visible();target=str(uuid.uuid4())
   api('manage/save',{'id':target,'version':0,'title':'پیش‌نویس مقصد کپی تعرفه','venue':'سالن مقصد','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':30,'slug':'synthetic-venue-pricing-copy','summary':'مقصد آزمایشی','price_irr':'1000000'},csrf)
   page.reload();target_card=page.locator('#cards .event-card').filter(has_text='پیش‌نویس مقصد کپی تعرفه')
   expect(target_card).to_be_visible();target_card.get_by_role('button',name='نقشه و جایگاه',exact=True).click()
