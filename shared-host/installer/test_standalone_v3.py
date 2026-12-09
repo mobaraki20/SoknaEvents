@@ -529,6 +529,47 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     check(db+' keyboard skip-link visible on focus',page.evaluate("document.activeElement.classList.contains('skip-link') && getComputedStyle(document.activeElement).clipPath==='none'"))
     page.locator('.skip-link').blur()
     if evidence is not None:(evidence/(db+'-eux-contrast.json')).write_text(json.dumps(contrast,indent=2))
+    # Same existing scoped identities, no extra accounts or provider operations.
+    def restricted_navigation(p,allowed):
+        expected={'reports.html':'گزارش‌ها','staff.html':'پذیرش','registration.html':'ثبت‌نام‌ها'}[allowed]
+        visible=lambda: p.locator('.product-nav-link:not([hidden])').evaluate_all("els=>els.map(e=>e.getAttribute('aria-label')).sort()")
+        expect(p.locator('.product-sidebar')).not_to_have_attribute('hidden','')
+        assert visible()==sorted([expected,'سایت رویدادها'])
+        # Direct URLs must preserve the signed-in role's shell, but not mount an unauthorized workspace.
+        checks={'registration.html':('#work','#note','مجوز ثبت‌نام و فروش ندارید.','registration/events'),
+                'staff.html':('#work','#status','مجوز پذیرش بلیت ندارید.','staff/events'),
+                'reports.html':('#work','#note','مجوز مشاهده گزارش ندارید.','report/events'),
+                'users.html':('#work','#note','مجوز مدیریت حساب ندارید.','iam/lifecycle/list'),
+                'brand.html':('#brand-form','#brand-note','برای دسترسی به تنظیمات هویت','brand/read'),
+                'maintenance.html':('[data-maintenance-protected]','#status','مجوز نگهداری ندارید.','maintenance/health'),
+                'events.html':('#work','#session-status','', 'manage/list')}
+        requests=[]
+        def record(req):
+            u=urllib.parse.urlsplit(req.url);route=urllib.parse.parse_qs(u.query).get('route',[''])[0]
+            if not route and '/api/' in u.path:route=u.path.split('/api/',1)[1]
+            if route:requests.append(route)
+        p.on('request',record)
+        try:
+            for name,(workspace,status,message,read) in checks.items():
+                if name==allowed:continue
+                requests.clear();p.goto(asset(name,**({'manage':'1'} if name=='events.html' else {})))
+                expect(p.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
+                expect(p.locator(workspace)).not_to_be_visible() if p.locator(workspace).count()==1 else expect(p.locator(workspace+':visible')).to_have_count(0)
+                expect(p.locator(status)).to_be_visible()
+                if message:expect(p.locator(status)).to_contain_text(message)
+                p.wait_for_function("window.SoknaPage.current().state()==='ready'")
+                assert read not in requests,(name,requests)
+                assert visible()==sorted([expected,'سایت رویدادها']),(name,visible())
+                # Neither logout nor return to the permitted workspace requires a fresh login.
+                expect(p.locator('.product-sidebar')).not_to_have_attribute('hidden','')
+                if name in ('registration.html','staff.html','reports.html','users.html','events.html'):
+                    expect(p.locator('#login')).to_be_hidden();expect(p.locator('#logout')).to_be_visible()
+                if name in ('brand.html','maintenance.html'):expect(p.locator('#shell-extra-logout')).to_be_visible()
+            if p.viewport_size['width']<1024:
+                p.locator('.shell-toggle').click();expect(p.locator('.product-nav-link[aria-label="'+expected+'"]')).to_be_visible()
+            p.locator('.product-nav-link[aria-label="'+expected+'"]').click();expect(p.locator('#work')).to_be_visible()
+            check(db+' G01 restricted role direct destinations keep shell, no unauthorized reads, and permitted return '+allowed,True)
+        finally:p.remove_listener('request',record)
     # Fresh browser with a genuine limited role. No manager cookies.
     roles={r['name']:r['id'] for r in api('iam/list',{})['roles']}
     username='qa-report-reader';password='Disposable browser report reader 054!'
@@ -541,6 +582,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         expect(p.locator('#finance .report-metric')).to_have_count(0);expect(p.locator('#online-payments')).to_be_hidden()
         check(db+' real restricted report reader has no finance or external refund controls',True)
         if evidence is not None:p.screenshot(path=str(evidence/(db+'-eux-report-reader.png')),full_page=True,animations='disabled')
+        restricted_navigation(p,'reports.html')
     finally:reader.close()
     # Independent account lifecycle and brand draft usability. All identities are disposable.
     page.goto(asset('users.html'));expect(page.locator('#work')).to_be_visible();expect(page.locator('#rows')).to_contain_text('مدیر نصب سامانه');expect(page.locator('#note')).to_be_hidden()
@@ -598,6 +640,13 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         entry.get_by_role('button',name='غیرفعال‌کردن',exact=True).click();manager_confirmation();page.locator('#submit').click();expect(page.locator('#editor')).to_be_hidden();expect(entry).to_contain_text('غیرفعال')
         entry.get_by_role('button',name='فعال‌سازی مجدد',exact=True).click();page.locator('#new-pass').fill('Synthetic changed staff password 1405!');manager_confirmation();page.locator('#submit').click();expect(page.locator('#editor')).to_be_hidden();expect(entry.get_by_role('button',name='غیرفعال‌کردن',exact=True)).to_be_visible()
         check(db+' actual staff disable and reenable with expected epoch',True)
+    scoped=ctx.browser.new_context(ignore_https_errors=True,viewport=page.viewport_size)
+    try:
+        allowed='registration.html' if db=='sz_v3_browser_direct' else 'staff.html'
+        p=scoped.new_page();p.goto(asset(allowed));expect(p.locator('#login')).to_be_visible()
+        p.locator('#username').fill(staff);p.locator('#password').fill('Synthetic staff password 1405!' if db=='sz_v3_browser_direct' else 'Synthetic changed staff password 1405!');p.locator('#login button').click()
+        expect(p.locator('#work')).to_be_visible();restricted_navigation(p,allowed)
+    finally:scoped.close()
     page.goto(asset('brand.html'));expect(page.locator('#brand-form')).to_be_visible();original=page.locator('#brand-name').input_value()
     page.locator('#brand-name').fill('پیش‌نویس آزمایشی');page.once('dialog',lambda d:d.dismiss());page.locator('#brand-reload').click();expect(page.locator('#brand-name')).to_have_value('پیش‌نویس آزمایشی')
     page.once('dialog',lambda d:d.accept());page.locator('#brand-reload').click();expect(page.locator('#brand-name')).to_have_value(original)
