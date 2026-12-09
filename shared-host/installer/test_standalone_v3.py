@@ -369,7 +369,33 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         page.on('request',media_trace);page.route(media_list_url,lambda route:route.abort('failed'));media_card.get_by_role('button',name='تصاویر',exact=True).click();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-read-retry')).to_be_enabled();expect(page.locator('#media-upload')).to_be_disabled();expect(page.locator('#media-file')).to_be_disabled();expect(page.locator('#media-images .media-item')).to_have_count(0);assert not media_writes;shot('event-media-read-outage')
         page.unroute(media_list_url);page.locator('#media-read-retry').click();expect(page.locator('#media-read-retry')).to_be_hidden();expect(page.locator('#media-upload')).to_be_enabled();assert api('media/list',{'event':media_id})==media_before and not media_writes;check(db+' EVT-03 media list retry is read-only and writes stay locked until authoritative list',True)
         image=page.evaluate("""()=>{const c=document.createElement('canvas');c.width=128;c.height=128;const x=c.getContext('2d');x.fillStyle='#267b75';x.fillRect(0,0,128,128);return c.toDataURL('image/png').split(',')[1]}""");page.locator('#media-file').set_input_files({'name':'synthetic-cover.png','mimeType':'image/png','buffer':base64.b64decode(image)});page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click();expect(page.locator('#media-images .media-item')).to_have_count(1);expect(page.locator('#media-upload')).to_be_enabled();stored=api('media/list',{'event':media_id});assert stored['version']==media_before['version']+1 and len(stored['images'])==1 and stored['images'][0]['role']=='cover' and media_writes==['media/upload'];shot('event-media-cover')
-        page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-images').get_by_role('button',name='حذف تصویر',exact=True).click();expect(page.locator('#media-images .media-item')).to_have_count(0);expect(page.locator('#media-upload')).to_be_enabled();removed=api('media/list',{'event':media_id});assert removed['version']==stored['version']+1 and not removed['images'] and media_writes==['media/upload','media/remove'];page.remove_listener('request',media_trace);check(db+' EVT-03 actual cover upload and removal preserve exact event versions',True);page.locator('#media-close').click();expect(page.locator('#cards')).to_be_visible()
+        # A cover replacement is explicit and cancellation performs no mutation.
+        expect(page.locator('#media-upload')).to_have_text('جایگزینی تصویر شاخص')
+        page.locator('#media-file').set_input_files({'name':'replacement.png','mimeType':'image/png','buffer':base64.b64decode(image)})
+        page.once('dialog',lambda dialog:dialog.dismiss());page.locator('#media-upload').click()
+        assert api('media/list',{'event':media_id})==stored and media_writes==['media/upload']
+        page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
+        expect(page.locator('#media-file')).to_have_value('');replacement=api('media/list',{'event':media_id})
+        assert replacement['version']==stored['version']+1 and len(replacement['images'])==1 and replacement['images'][0]['id']!=stored['images'][0]['id']
+        check(db+' EVT-03 confirmed cover replacement is atomic and declined replacement is not sent',True)
+        stored=replacement
+        page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-images').get_by_role('button',name='حذف تصویر',exact=True).click();expect(page.locator('#media-images .media-item')).to_have_count(0);expect(page.locator('#media-upload')).to_be_enabled();removed=api('media/list',{'event':media_id});assert removed['version']==stored['version']+1 and not removed['images'] and media_writes==['media/upload','media/upload','media/remove'];check(db+' EVT-03 actual cover upload and removal preserve exact event versions',True)
+        page.locator('#media-role').select_option('gallery')
+        for idx in range(8):
+            page.locator('#media-file').set_input_files({'name':f'gallery-{idx}.png','mimeType':'image/png','buffer':base64.b64decode(image)})
+            page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
+            expect(page.locator('#media-images .media-item')).to_have_count(idx+1)
+            if idx<7:expect(page.locator('#media-upload')).to_be_enabled()
+        expect(page.locator('#media-operation-hint')).to_contain_text('آلبوم تکمیل است')
+        expect(page.locator('#media-file')).to_be_disabled();expect(page.locator('#media-upload')).to_be_disabled()
+        full=api('media/list',{'event':media_id});assert full['version']==removed['version']+8 and len(full['images'])==8 and all(x['role']=='gallery' for x in full['images'])
+        assert media_writes==['media/upload','media/upload','media/remove']+['media/upload']*8
+        shot('event-gallery-full')
+        page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-images .media-item').first.get_by_role('button',name='حذف تصویر',exact=True).click()
+        expect(page.locator('#media-images .media-item')).to_have_count(7);expect(page.locator('#media-upload')).to_be_enabled();expect(page.locator('#media-file')).to_be_enabled()
+        assert api('media/list',{'event':media_id})['version']==full['version']+1
+        check(db+' EVT-03 eight real gallery items stop upload until removal without extra mutation',True)
+        page.remove_listener('request',media_trace);page.locator('#media-close').click();expect(page.locator('#cards')).to_be_visible()
     # A committed lifecycle mutation followed by a failed read must never look like an uncommitted write.
     e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id']
     card=page.locator('#cards .event-card').filter(has_text='رویداد آزمایشی ساده')
