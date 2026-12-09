@@ -163,5 +163,67 @@ with sync_playwright() as p:
  brand_page.bring_to_front();brand_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))");expect(brand_page.locator('#brand-form')).to_have_count(0);expect(brand_page.locator('.product-nav-link[aria-label="هویت سامانه"]')).to_be_hidden();expect(brand_page.locator('.product-nav-link[aria-label="نگهداری"]')).to_be_hidden();check("G01 account switch removes prior manager DOM and navigation",brand_page.get_by_text('Synthetic private draft').count()==0)
  brand_page.goto(origin+"/brand.html");expect(brand_page.locator('#brand-form')).to_be_hidden();check("G01 restricted direct brand access remains denied",not api(ctx,"","session")['brand_settings']);brand_page.close()
  archive.unlink()
+ # IAM-03: use the already installed independent Legacy subdirectory only.
+ # The Anchored subdirectory is reserved for its existing payment-migration fixture.
+ # Exactly five manager reauthentications (create, password, role, disable, reenable).
+ if cfg["/events-test"]["expected_release"]["sequence"] is None:
+  prefix="/events-test";sub=cfg[prefix]["form"];sc=api(ctx,prefix,"session")["csrf"]
+  eid=str(uuid.uuid4());start=datetime.now(ZoneInfo("Asia/Tehran"))+timedelta(days=3)
+  api(ctx,prefix,"manage/save",dict(e,id=eid,title="QA lifecycle",slug="qa-lifecycle",starts_at=start.strftime("%Y-%m-%dT%H:%M"),ends_at=(start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")),sc)
+  for version,action in [(1,"schedule"),(2,"open")]:api(ctx,prefix,"manage/action",{"id":eid,"version":version,"action":action},sc)
+  roles={r["name"]:r["id"] for r in api(ctx,prefix,"iam/lifecycle/list",{},sc)["roles"]}
+  username="qa-lifecycle-browser";initial=secrets.token_hex(20);rotated=secrets.token_hex(20);renewed=secrets.token_hex(20)
+  manager=ctx.new_page();manager.goto(origin+prefix+"/users.html");expect(manager.locator("#work")).to_be_visible()
+  evidence=Path(os.environ["RUNNER_TEMP"])/"iam-lifecycle-visual";evidence.mkdir(exist_ok=True)
+  def shot_iam(label):
+   for width in (390,1440):
+    manager.set_viewport_size({"width":width,"height":844 if width==390 else 1000})
+    assert manager.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+    manager.screenshot(path=str(evidence/(label+"-"+str(width)+".png")),animations="disabled")
+   manager.set_viewport_size({"width":390,"height":844})
+  def submit():
+   manager.locator("#manager-name").fill(sub["admin_user"]);manager.locator("#manager-pass").fill(sub["admin_password"]);manager.locator("#submit").click()
+   expect(manager.locator("#editor")).to_be_hidden();expect(manager.locator("#note")).to_contain_text("تغییر ثبت شد")
+   expect(manager.locator("#new-pass")).to_have_value("");expect(manager.locator("#manager-pass")).to_have_value("")
+  def account():
+   return next(u for u in api(ctx,prefix,"iam/lifecycle/list",{},sc)["users"] if u["username"]==username)
+  contexts=[]
+  def signed(password,screen,cap):
+   child=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844});contexts.append(child)
+   cp=child.new_page();cp.goto(origin+prefix+"/"+screen);expect(cp.locator("#login")).to_be_visible()
+   cp.locator("#username").fill(username);cp.locator("#password").fill(password);cp.locator("#login button").click();expect(cp.locator("#work")).to_be_visible()
+   session=api(child,prefix,"session");assert session["authenticated"] and session[cap] and not session["staff_lifecycle"];return child,cp,session
+  def revoked(prior,route):
+   child,cp,s=prior
+   api(child,prefix,route,{},s["csrf"],status=401)
+   assert not api(child,prefix,"session")["authenticated"]
+   cp.reload();expect(cp.locator("#login")).to_be_visible();expect(cp.locator("#work")).to_be_hidden()
+  try:
+   manager.locator("#add").click();manager.locator("#new-name").fill(username);manager.locator("#new-pass").fill(initial)
+   manager.locator("#role").select_option(roles["stage-admission"]);manager.locator("#scopes input").check();submit()
+   row=manager.locator("#rows article").filter(has_text=username);expect(row).to_have_count(1);assert account()["epoch"]=="1"
+   first=signed(initial,"staff.html","nav_admission");second=signed(initial,"staff.html","nav_admission")
+   row.get_by_role("button",name="تغییر رمز",exact=True).click();shot_iam("password-before")
+   manager.locator("#new-pass").fill(rotated);submit();assert account()["epoch"]=="2";shot_iam("password-confirmed")
+   revoked(first,"staff/events");revoked(second,"staff/events")
+   third=signed(rotated,"staff.html","nav_admission")
+   check("IAM-03 actual password change revokes two independent previous browser sessions",True)
+   row.get_by_role("button",name="نقش و رویدادها",exact=True).click();shot_iam("role-before")
+   manager.locator("#role").select_option(roles["stage-report-reader"]);submit()
+   assert account()["epoch"]=="3" and account()["roles"]==["stage-report-reader"] and account()["event_ids"]==[eid]
+   revoked(third,"staff/events");fourth=signed(rotated,"reports.html","nav_reports");assert not fourth[2]["nav_admission"]
+   assert api(fourth[0],prefix,"report/summary",{"event":eid},fourth[2]["csrf"])["finance"] is None
+   api(fourth[0],prefix,"staff/events",{},fourth[2]["csrf"],status=403)
+   check("IAM-03 actual role change revokes old session and grants only report scope",True);shot_iam("role-confirmed")
+   row.get_by_role("button",name="غیرفعال‌کردن",exact=True).click();shot_iam("disable-before");submit()
+   assert account()["epoch"]=="4" and not account()["enabled"];revoked(fourth,"report/summary");shot_iam("disabled")
+   row.get_by_role("button",name="فعال‌سازی مجدد",exact=True).click();shot_iam("reenable-before")
+   manager.locator("#new-pass").fill(renewed);submit()
+   assert account()["epoch"]=="5" and account()["enabled"];fifth=signed(renewed,"reports.html","nav_reports")
+   assert all(not api(old[0],prefix,"session")["authenticated"] for old in (first,second,third,fourth))
+   check("IAM-03 actual disable and reenable never revive previous sessions",True);shot_iam("reenabled")
+  finally:
+   for child in contexts:child.close()
+   manager.close()
  browser.close()
 print("FIRST_USE_WEB_QA_PASS; NOT PRODUCTION")

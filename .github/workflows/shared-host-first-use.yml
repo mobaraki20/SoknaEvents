@@ -106,6 +106,12 @@ jobs:
         env:
           INSTALL_QA_CONFIG: ${{ runner.temp }}/install-browser.json
         run: python shared-host/installer/test-browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iam-lifecycle-${{ matrix.db }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/iam-lifecycle-visual/
+          if-no-files-found: ignore
       - name: Check durable install state and independent secrets
         env:
           DB_CONTAINER: ${{ job.services.db.id }}
