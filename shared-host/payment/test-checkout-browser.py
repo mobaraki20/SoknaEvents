@@ -26,7 +26,8 @@ def capture(page,name):
   page.wait_for_function("!document.body.classList.contains('product-menu-open')")
   page.evaluate("Promise.all(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished.catch(()=>{})))")
   selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-ticket":"#ticket-card","buyer-ticket-actions":"#ticket-full","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","buyer-payment-recovered":"#customer-result","buyer-payment-chooser":"#customer-return-choices","buyer-uncertain-hold":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
-  if name.startswith("sms-page-two-"):selector="#sms-history [data-sms-rows]"
+  if name.startswith("sms-page-two-error-"):selector="#sms-history [data-sms-note]"
+  elif name.startswith("sms-page-two-"):selector="#sms-history [data-sms-rows]"
   if selector: page.locator(selector).scroll_into_view_if_needed()
   fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
  page.set_viewport_size({"width":1440,"height":1000})
@@ -539,7 +540,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
       rp=context.new_page();rp.goto(base+"/reports.html")
       expect(rp.locator("#event")).to_be_visible(timeout=15000);rp.locator("#event").select_option(history_event)
       rp.locator("#sms-open").click();root=rp.locator("#sms-history");rows=root.locator("[data-sms-rows] .reservation-row")
-      expect(rows).to_have_count(20);expect(rows.first).to_contain_text("0916*****03")
+      expect(rows).to_have_count(20);expect(rows.first).to_contain_text("0916*****03");expect(root.locator("h2")).to_contain_text("صفحه ۱")
       requested=[];fail=[True];mutations=[]
       def trace(req):
        if req.method=="POST" and req.url.endswith(("/api/sms/refresh","/api/customer/sms-send","/api/customer/sms-refresh")):mutations.append(req.url)
@@ -551,20 +552,24 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
       rp.route("**/api/sms/report",report_route)
       root.locator("[data-sms-next]").click();expect(root.locator("[data-sms-refresh]")).to_be_focused()
       expect(root.locator("[data-sms-note]")).to_contain_text("فقط همین صفحه")
-      expect(rows).to_have_count(0);expect(root.locator("[data-sms-summary] .report-metric")).to_have_count(0)
-      root.locator("[data-sms-refresh]").click();expect(rows).to_have_count(1)
+      expect(rows).to_have_count(0);expect(root.locator("[data-sms-summary] .report-metric")).to_have_count(0);expect(root.locator("h2")).to_contain_text("صفحه ۲")
+      capture(rp,"sms-page-two-error-"+role)
+      root.locator("[data-sms-refresh]").click();expect(rows).to_have_count(1);expect(root.locator("h2")).to_contain_text("صفحه ۲")
       assert requested==[tail_body,tail_body]
       expect(rows.first).to_contain_text("0916*****03");expect(root.locator("[data-sms-first]")).to_be_visible()
       capture(rp,"sms-page-two-"+role)
       root.locator("[data-sms-refresh]").click();expect(rows).to_have_count(1);assert requested[-1]==tail_body
       root.locator("[data-sms-first]").click();expect(rows).to_have_count(20);assert requested[-1]==history_body
+      expect(root.locator("h2")).to_contain_text("صفحه ۱");expect(root.locator("h2")).to_be_focused()
       root.locator("[data-sms-next]").click();expect(rows).to_have_count(1)
+      expect(root.locator("h2")).to_contain_text("صفحه ۲");expect(root.locator("h2")).to_be_focused();expect(root.locator("[data-sms-next]")).to_be_hidden()
       rp.locator("#event").select_option(manager["event"]);expect(root).to_be_hidden();expect(rows).to_have_count(0)
-      rp.locator("#sms-open").click();expect(rows).to_have_count(1)
+      rp.locator("#sms-open").click();expect(rows).to_have_count(1);expect(root.locator("h2")).to_contain_text("صفحه ۱")
       assert requested[-1]==dict(history_body,event=manager["event"])
       expect(rows.first).to_contain_text("0912*****00")
       assert "09160000003" not in root.inner_text() and not mutations
       check("REP-05 installed exact SMS page retry and event isolation with "+role,True)
+      check("REP-05 visible page number and successful keyboard focus across exact pages with "+role,True)
       rp.close()
      sms_pages(mgr,csrf,"manager")
      sc=browser.new_context(ignore_https_errors=True,accept_downloads=True);ss=api(sc,"session");ss=api(sc,"login",manager["reader"],ss["csrf"])

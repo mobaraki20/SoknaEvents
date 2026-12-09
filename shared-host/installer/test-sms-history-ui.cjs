@@ -21,17 +21,23 @@ async function click(k){task=null;await els[k].onclick();await task;while(frames
 (async()=>{
  await report.open(event,null);
  check('initial first page actual renderer shows 20 and next',()=>{assert.equal(els.rows.children.length,20);assert.equal(els.next.hidden,false);assert.equal(els.first.hidden,true);});
+ check('visible first-page heading and programmatic focus target',()=>{assert.equal(els.h2.textContent,'سوابق پیامک بلیت · صفحه ۱');assert.equal(els.h2.tabIndex,-1);});
  const first={event,reservation:null,before:null,before_id:null,limit:20},second={...first,before:data[19].created_at,before_id:data[19].id};
  check('initial exact scope and cursor',()=>eq(calls.at(-1),first));
  fault=Error('read outage');await click('next');
  check('second-page failure clears rows and totals, retains first action and exact retry',()=>{eq(calls.at(-1),second);assert.equal(els.rows.children.length,0);assert.equal(els.summary.children.length,0);assert.equal(els.next.hidden,true);assert.equal(els.first.hidden,false);assert.equal(els.refresh.textContent,'فقط بازخوانی همین صفحه');});
+ check('failed page preserves visible target page number',()=>assert.equal(els.h2.textContent,'سوابق پیامک بلیت · صفحه ۲'));
  check('failed next page moves focus to visible read retry',()=>assert.equal(focused,els.refresh));
  await click('refresh');check('retry reads exactly same second-page coordinates',()=>{eq(calls.at(-1),second);assert.equal(els.rows.children.length,1);assert.equal(els.next.hidden,true);assert.equal(els.refresh.textContent,'به‌روزرسانی همین صفحه');});
  await click('refresh');check('ordinary refresh stays on second page',()=>eq(calls.at(-1),second));
+ check('successful retry and refresh keep page two heading',()=>assert.equal(els.h2.textContent,'سوابق پیامک بلیت · صفحه ۲'));
+
  fault=Object.assign(Error('forbidden'),{status:403});await click('refresh');check('permission denial exposes no prior rows or totals',()=>{assert.equal(els.rows.children.length,0);assert.equal(els.summary.children.length,0);assert.equal(els.note.textContent,'مجوز مشاهده سوابق پیامک را ندارید.');});
  await click('first');check('explicit first-page action resets coordinates and label',()=>{eq(calls.at(-1),first);assert.equal(els.refresh.textContent,'به‌روزرسانی سوابق');});
- await click('next');await click('close');const beforeClose=calls.length;await click('refresh');check('closed scope cannot trigger a request and clears data',()=>{assert.equal(calls.length,beforeClose);assert.equal(root.hidden,true);assert.equal(els.rows.children.length,0);});
+ check('explicit first page focuses current heading and resets label',()=>{assert.equal(focused,els.h2);assert.equal(els.h2.textContent,'سوابق پیامک بلیت · صفحه ۱');});
+ await click('next');check('last page focuses visible heading after next button disappears',()=>{assert.equal(els.next.hidden,true);assert.equal(focused,els.h2);assert.equal(els.h2.textContent,'سوابق پیامک بلیت · صفحه ۲');});await click('close');const beforeClose=calls.length;await click('refresh');check('closed scope cannot trigger a request and clears data',()=>{assert.equal(calls.length,beforeClose);assert.equal(root.hidden,true);assert.equal(els.rows.children.length,0);});
  await report.open(other,reservation,'رزرو دیگر');check('new scope starts fresh and never carries prior page cursor',()=>{eq(calls.at(-1),{...first,event:other,reservation});assert.equal(els.refresh.textContent,'به‌روزرسانی سوابق');});
+ check('new scope resets heading ordinal and preserves label',()=>assert.equal(els.h2.textContent,'سوابق پیامک بلیت · رزرو دیگر · صفحه ۱'));
  let release;defer=new Promise(r=>release=r);const old=report.open(event,null);await report.open(other,reservation);const count=els.rows.children.length;release();await old;check('late response from old scope ignored',()=>{assert.equal(els.rows.children.length,count);assert.equal(root.hidden,false);eq(calls.at(-1),{...first,event:other,reservation});});
  check('all operations remain reads with scoped cursor and no provider calls',()=>assert.ok(calls.every(b=>Object.keys(b).sort().join(',')==='before,before_id,event,limit,reservation')));
  console.log(`SMS_HISTORY_LOCAL_UI_PASS ${checks}`);
