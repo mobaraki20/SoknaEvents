@@ -116,6 +116,7 @@ def exercise(port,form,out,check,sales_enabled=False):
    page.screenshot(path=str(out/('venue-'+label+'.png')),full_page=False,animations='disabled')
    return observation
   opened=viewport_observation('readonly-open-390','#venue-title');assert opened['visible'] and opened['focus']=='venue-title',opened
+  head=viewport_observation('readonly-header-390','#venue-panel > .panelhead');assert head['visible'] and head['target']['top']>=head['header']['bottom']+8,head
   expect(page.locator('#venue-caption')).to_contain_text('نسخه تاریخی');expect(page.locator('#venue-pinned-summary')).to_contain_text('نسخه ثبت‌شده');expect(page.locator('#venue-selected-legend')).to_be_hidden()
   expect(page.locator('#venue-picker')).to_have_value(old['id']+':'+str(old['revision']))
   expect(page.locator('#venue-base')).to_have_value(immutable['base'])
@@ -149,7 +150,7 @@ def exercise(port,form,out,check,sales_enabled=False):
    page.screenshot(path=str(out/f'venue-readonly-{width}.png'),full_page=True,animations='disabled')
   assert not read_writes and api('venues/event',{'event':target},csrf)==immutable
   click('close');source_card=page.locator('#cards .event-card').filter(has_text='اجرای آزمایشی تئاتر')
-  expect(source_card).to_be_visible();print('VENUE_VIEWPORT_RETURN_FOCUS',page.evaluate('document.activeElement.id||document.activeElement.tagName'),flush=True)
+  expect(source_card).to_be_visible();return_button=target_card.get_by_role('button',name='مشاهده نقشه و تعرفه',exact=True);expect(return_button).to_be_focused();assert return_button.evaluate("e=>{const r=e.getBoundingClientRect(),h=document.querySelector('.topbar').getBoundingClientRect();return r.top>=h.bottom-1&&r.bottom<=innerHeight+1&&e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))}");print('VENUE_VIEWPORT_RETURN_FOCUS actual originating button visible',flush=True)
   source_card.get_by_role('button',name='نقشه و جایگاه',exact=True).click()
   expect(page.locator('#venue-picker')).to_be_enabled();expect(page.locator('#venue-base')).to_be_enabled();expect(page.locator('#venue-pinned-summary')).to_be_hidden();expect(page.locator('#venue-selected-legend')).to_be_visible();expect(page.locator('#venue-save')).to_be_visible();expect(page.locator('#venue-save')).to_be_enabled()
   expect(page.locator('#venue-picker')).to_have_value(old['id']+':'+str(old['revision']));expect(page.locator('.venue-seat[aria-disabled=true]')).to_have_count(0)
