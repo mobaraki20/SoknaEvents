@@ -86,6 +86,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     # Empty catalog and media failures are response fixtures only; checkout is installed product.
     page.route("**/api/public/events",lambda r:r.fulfill(status=200,content_type="application/json",body='{"events":[]}'))
     page.goto(base+"/events-public.html");expect(page.locator("#public-status")).to_contain_text("فعلاً رویدادی منتشر نشده است");expect(page.locator("#public-events article")).to_have_count(0);expect(page.locator("#catalog-retry")).to_have_text("بررسی دوباره رویدادها");expect(page.locator("#catalog-retry")).to_be_visible();capture(page,"buyer-empty-catalog");page.unroute("**/api/public/events");page.locator("#catalog-retry").click();expect(page.locator("#public-events article")).not_to_have_count(0);check("G03 empty catalog has read-only retry and recovers actual events",True)
+    # Independent session-outage scenario must start a fresh document, not a hash-only navigation.
+    page.close();page=ctx.new_page()
     page.route("**/api/public/media",lambda r:r.fulfill(status=503,content_type="application/json",body='{"error":"temporary"}'))
     # Transient outage is recoverable without a silently empty checkout.
     page.route("**/api/customer/session",lambda r:r.fulfill(status=503,content_type="application/json",body='{"error":"temporary"}'))
