@@ -166,6 +166,22 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     if first_otp['code']!=changed_otp['code']:
      sp.locator('#customer-code').fill(first_otp['code']);sp.locator('#customer-verify button[type=submit]').click();expect(sp.locator('#customer-note')).to_contain_text('کد نادرست است')
     sp.locator('#customer-code').fill(changed_otp['code']);sp.locator('#customer-verify button[type=submit]').click();expect(sp.locator('#customer-private')).to_be_visible();expect(sp.locator('#customer-mobile-mask')).to_have_text('+98914*****01');check('replacement OTP authenticates only the new mobile',api(switchctx,'customer/session')['mobile_mask']=='+98914*****01');switchctx.close()
+    # Let an independent real server challenge age while unrelated checkout assertions execute.
+    # No fake browser clock, altered server time, session mutation or real external provider.
+    expiryctx=browser.new_context(ignore_https_errors=True,viewport={"width":390,"height":844})
+    expiryctx.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
+    ep=expiryctx.new_page();ep.goto(base+"/events-public.html#qa-checkout-browser");ep.locator("[data-checkout-action]").click()
+    expiry_writes=[]
+    def expiry_trace(req):
+     if req.method=="POST" and req.url.rsplit("/",1)[-1] in ("request","verify") and "/api/customer/" in req.url:expiry_writes.append(req.url.rsplit("/",1)[-1])
+    ep.on("request",expiry_trace)
+    ep.locator("#customer-mobile").fill("09160000003");ep.locator("#customer-login button[type=submit]").click()
+    expect(ep.locator("#customer-verify")).to_be_visible(timeout=15000)
+    expect(ep.locator("#customer-pending-mobile")).to_contain_text("+98916*****03")
+    expect(ep.locator("#customer-otp-time")).to_contain_text("مهلت تقریبی")
+    expiry_otp=json.loads((fixture/"otp.json").read_text());assert expiry_otp["mobile"]=="09160000003"
+    fresh_session=api(expiryctx,"customer/session");assert fresh_session["pending"] and 0<fresh_session["pending_seconds"]<=180 and not fresh_session["authenticated"]
+    assert expiry_writes==["request"];capture(ep,"buyer-otp-clock-pending")
     check("G03 authenticated purchase excludes unrelated lookup form",True)
     page.locator("#customer-first").fill("مریم");page.locator("#customer-last").fill("آزمایشی")
     if seat_mode:
@@ -442,6 +458,32 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      # Leave the receipt displayed for the separate failed-logout protection test.
      expect(fin.locator("#finance-receipt-dismiss")).to_be_visible()
      fin.route("**/api/logout",lambda route:route.abort("failed"));fin.locator("#logout").click();expect(fin.locator("#finance-receipt")).to_be_hidden();expect(fin.locator("#work")).to_be_hidden();assert changes==[1];check("failed logout hides previous financial receipt and never repeats refund",True);fin.close()
+    # The browser timer must expire with the installed server challenge, without a second send.
+    ep.bring_to_front();expect(ep.locator("#customer-otp-check")).to_be_visible(timeout=205000)
+    expect(ep.locator("#customer-otp-time")).to_contain_text("پایان یافته")
+    expect(ep.locator("#customer-code")).to_be_disabled();expect(ep.locator("#customer-verify button[type=submit]")).to_be_disabled()
+    expect(ep.locator("#customer-otp-check")).to_be_focused();assert expiry_writes==["request"]
+    expired=api(expiryctx,"customer/session");assert not expired["pending"] and expired["pending_seconds"]==0 and expired["pending_mobile_mask"] is None and not expired["authenticated"]
+    capture(ep,"buyer-otp-clock-expired")
+    # Independent read outage must keep the original command blocked and never resend.
+    ep.route("**/api/customer/session",lambda r:r.abort("failed"));ep.locator("#customer-otp-check").click()
+    expect(ep.locator("#customer-note")).to_contain_text("وضعیت ورود هنوز مشخص نیست")
+    expect(ep.locator("#customer-code")).to_be_disabled();assert expiry_writes==["request"]
+    ep.unroute("**/api/customer/session");ep.locator("#customer-otp-check").click()
+    expect(ep.locator("#customer-login")).to_be_visible();expect(ep.locator("#customer-mobile")).to_be_focused()
+    expect(ep.locator("#customer-verify")).to_be_hidden();expect(ep.locator("#customer-otp-check")).to_be_hidden()
+    assert expiry_writes==["request"]
+    # Explicit direct attempt with the now-expired synthetic code must be refused by the real server.
+    denied=expiryctx.request.post(base+"/api/customer/verify",data={"code":expiry_otp["code"]},headers={"Origin":origin,"X-CSRF-Token":expired["csrf"],"Content-Type":"application/json"})
+    assert denied.status==403 and denied.json()["error"]=="invalid code" and not api(expiryctx,"customer/session")["authenticated"]
+    check("installed OTP clock expires at real server lifetime, locks verification and recovers read-only",True)
+    ep.locator("#customer-mobile").fill("09160000003");ep.locator("#customer-login button[type=submit]").click()
+    expect(ep.locator("#customer-verify")).to_be_visible();new_code=json.loads((fixture/"otp.json").read_text())
+    assert new_code["mobile"]=="09160000003" and expiry_writes==["request","request"]
+    ep.locator("#customer-code").fill(new_code["code"]);ep.locator("#customer-verify button[type=submit]").click()
+    expect(ep.locator("#customer-private")).to_be_visible();assert expiry_writes==["request","request","verify"] and api(expiryctx,"customer/session")["authenticated"]
+    check("expired customer challenge requires explicit new OTP and authenticates only after new verification",True)
+    expiryctx.close()
     pkg=Path(os.environ["CHECKOUT_TOKEN_FILE"]).parent/"SOKNA-EVENTS-SHARED-HOST-FIRST-USE-QA.zip"
     (evidence/"buyer-receipt.json").write_text(json.dumps({"source_commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"zip_sha256":hashlib.sha256(pkg.read_bytes()).hexdigest(),"synthetic_data":True,"provider_calls":"in-process synthetic only","jpeg":"PASS","php_version":php_version,"seat_profile":seat_mode,"checks":checks,"outputs":{n:hashlib.sha256((evidence/n).read_bytes()).hexdigest() for n in outputs},"production_authorized":False},indent=2))
     browser.close()
