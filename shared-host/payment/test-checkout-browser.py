@@ -83,12 +83,17 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     def api(context,path,b=None,csrf=None):
      r=context.request.get(base+"/api/"+path) if b is None else context.request.post(base+"/api/"+path,data=b,headers={"Origin":origin,"X-CSRF-Token":csrf or "","Content-Type":"application/json"})
      assert r.ok,(path,r.status,r.text()[:150]);return r.json()
+    # Empty catalog and media failures are response fixtures only; checkout is installed product.
+    page.route("**/api/public/events",lambda r:r.fulfill(status=200,content_type="application/json",body='{"events":[]}'))
+    page.goto(base+"/events-public.html");expect(page.locator("#public-status")).to_contain_text("فعلاً رویدادی منتشر نشده است");expect(page.locator("#public-events article")).to_have_count(0);expect(page.locator("#catalog-retry")).to_have_text("بررسی دوباره رویدادها");expect(page.locator("#catalog-retry")).to_be_visible();capture(page,"buyer-empty-catalog");page.unroute("**/api/public/events");page.locator("#catalog-retry").click();expect(page.locator("#public-events article")).not_to_have_count(0);check("G03 empty catalog has read-only retry and recovers actual events",True)
+    page.route("**/api/public/media",lambda r:r.fulfill(status=503,content_type="application/json",body='{"error":"temporary"}'))
     # Transient outage is recoverable without a silently empty checkout.
     page.route("**/api/customer/session",lambda r:r.fulfill(status=503,content_type="application/json",body='{"error":"temporary"}'))
     response=page.goto(base+"/events-public.html#qa-checkout-browser")
     expect(page.locator("#customer-open-lookup")).to_be_visible(timeout=15000)
     expect(page.locator("#customer-panel")).to_be_hidden();expect(page.locator("[data-checkout-action]")).to_be_visible()
     check("G03 browsing detail does not expose a login or purchase form",True);capture(page,"buyer-detail-browse")
+    expect(page.locator("#media-status")).to_be_visible();expect(page.locator("#media-retry")).to_be_visible();capture(page,"buyer-media-unavailable")
     page.locator("[data-checkout-action]").click()
     expect(page.locator("#customer-service-error")).to_be_visible(timeout=15000)
     check("active checkout precedes full catalog in DOM and screen order",page.locator("#customer-panel").evaluate("e=>!!(e.compareDocumentPosition(document.getElementById('public-events')) & Node.DOCUMENT_POSITION_FOLLOWING) && e.getBoundingClientRect().bottom<=document.getElementById('public-events').getBoundingClientRect().top+1"))
@@ -96,6 +101,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.unroute("**/api/customer/session");page.locator("#customer-service-retry").click()
     expect(page.locator("#customer-login")).to_be_visible()
     check("actual customer session outage exposes retry and recovers",True)
+    page.unroute("**/api/public/media");page.route("**/api/public/media",lambda r:r.fulfill(status=200,content_type="application/json",body=json.dumps({"images":[{"id":"00000000-0000-4000-8000-000000000057","slug":"qa-checkout-browser","role":"cover","sort_order":0}]})));image_route=lambda u:'/api/media/image?' in u or 'route=media%2Fimage' in u or 'route=media/image' in u
+    page.route(image_route,lambda r:r.abort("failed"));page.locator("#customer-mobile").fill("09120000000");page.locator("#media-retry").click();page.locator("#public-events").scroll_into_view_if_needed();expect(page.locator("#media-status")).to_be_visible();expect(page.locator("#public-events")).to_contain_text("تصویر در دسترس نیست");expect(page.locator("#customer-login")).to_be_visible();expect(page.locator("#customer-mobile")).to_have_value("09120000000");capture(page,"buyer-broken-image");page.unroute(image_route);page.unroute("**/api/public/media");page.locator("#media-retry").click();expect(page.locator("#public-events")).not_to_contain_text("تصویر در دسترس نیست");expect(page.locator("#media-status")).to_be_hidden();expect(page.locator("#customer-login")).to_be_visible();expect(page.locator("#customer-mobile")).to_have_value("09120000000");check("G03 independent media retry preserves active customer task and draft without OTP",not (fixture/"otp.json").exists())
     page.locator("#customer-close-task").click();expect(page.locator("#customer-panel")).to_be_hidden();expect(page.locator("[data-checkout-action]")).to_be_focused()
     page.locator("#customer-open-lookup").click();expect(page.locator("#customer-login")).to_be_visible();expect(page.locator("#customer-task-title")).to_have_text("پیگیری رزرو و بلیت")
     page.locator("#customer-close-task").click();expect(page.locator("#customer-open-lookup")).to_be_focused()
