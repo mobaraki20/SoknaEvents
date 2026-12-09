@@ -41,7 +41,8 @@ with sync_playwright() as p:
   expect(page.locator("#installed")).to_be_visible(timeout=12000)
   # Legacy exact package: expose only the verified installer identity, never an invented anchored sequence.
   release=ctx.request.get(origin+prefix+"/api/release")
-  assert release.ok and release.headers.get("cache-control")=="no-store" and "x-sokna-ui-release" not in release.headers
+  cache_directives={v.strip().lower() for v in release.headers.get("cache-control","").split(",")}
+  assert release.ok and cache_directives=={"no-store"} and "x-sokna-ui-release" not in release.headers,(release.status,sorted(cache_directives),"x-sokna-ui-release" in release.headers)
   assert release.json()=={"release":"shared-host-first-use-qa1","product_version":"0.5.8","build_id":"unbound","sequence":None}
   assert ctx.request.post(origin+prefix+"/api/release",data={}).status!=200
   check(tag+" legacy release metadata matches installed unanchored build without claiming signed sequence",True)

@@ -112,7 +112,7 @@ def exercise(port,form,out,check,sales_enabled=False):
     const hit=document.elementFromPoint(Math.max(0,Math.min(innerWidth-1,(r.left+r.right)/2)),Math.max(0,Math.min(innerHeight-1,(r.top+r.bottom)/2)));
     return {scrollY,viewport:[innerWidth,innerHeight],target:r,header,visible:r.top>=header.bottom-1&&r.bottom<=innerHeight+1&&!!hit&&(hit===e||e.contains(hit)),focus:active.id||active.tagName,hit:hit?.id||hit?.className||null};
    }""")
-   findings[label]=observation;print('VENUE_VIEWPORT_OBSERVATION',label,json.dumps(observation,ensure_ascii=False),flush=True)
+   findings.append({'label':label,**observation});print('VENUE_VIEWPORT_OBSERVATION',label,json.dumps(observation,ensure_ascii=False),flush=True)
    page.screenshot(path=str(out/('venue-'+label+'.png')),full_page=False,animations='disabled')
    return observation
   viewport_observation('readonly-open-390','#venue-title')
