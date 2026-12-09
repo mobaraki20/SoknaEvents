@@ -363,8 +363,14 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
       rp=context.new_page();rp.goto(base+"/reports.html");expect(rp.locator("#event")).to_be_visible(timeout=15000);rp.locator("#event").select_option(manager["large_event"]);expect(rp.locator("#seat-report-map .seat-place")).to_have_count(1200,timeout=20000)
       section=rp.locator("#seat-report-groups > details");expect(section).to_have_count(3);expect(section.nth(1)).not_to_have_attribute("open","")
       section.nth(1).locator("summary").click();expect(section.nth(1).locator(".report-metric")).to_have_count(30)
-      if financial:expect(section.nth(1)).to_contain_text("فروش")
-      else:expect(section.nth(1)).not_to_contain_text("فروش ");expect(rp.locator("#finance")).to_be_hidden()
+      # "غیرقابل فروش" is a non-financial seat count, not the monetary sales field.
+      for group in range(3):
+       cards=section.nth(group).locator(".report-metric small")
+       texts=cards.all_text_contents();assert len(texts)==len(groups[("section","row","tariff")[group]])
+       for t in texts:
+        assert "غیرقابل فروش " in t
+        assert (" · فروش " in t)==financial and ("تومان" in t)==financial,t
+      if not financial:expect(rp.locator("#finance")).to_be_hidden()
       with rp.expect_download() as dl:rp.locator("#report-csv").click()
       rows={a:(b,c) for a,b,c in list(csvlib.reader(io.StringIO(Path(dl.value.path()).read_text(encoding="utf-8-sig"))))[1:]}
       for dim,title in (("section","جایگاه"),("row","ردیف"),("tariff","تعرفه")):
@@ -377,6 +383,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
       rp.evaluate("()=>{window.print=()=>{const s=document.getElementById('report-print-snapshot');window.__densePrint={groups:[...s.querySelectorAll('details')].filter(e=>e.open).length,text:s.textContent};window.dispatchEvent(new Event('afterprint'));};}")
       rp.locator("#report-print").click();rp.wait_for_function("window.__densePrint!==undefined");snapshot=rp.evaluate("window.__densePrint")
       assert snapshot["groups"]>=3 and groups["row"][-1]["label"] in snapshot["text"] and ((("دریافتی خالص" in snapshot["text"])==financial))
+      assert (" · فروش " in snapshot["text"])==financial and ("تومان" in snapshot["text"] if financial else " · فروش " not in snapshot["text"])
       check("actual dense report, full CSV and print groups with finance="+str(financial),True);capture(rp,"dense-report-manager" if financial else "dense-report-reader")
       # Actual accepted (not delivered yet) ticket SMS attempt on the smaller event; no provider call through report.
       rp.locator("#event").select_option(manager["event"]);rp.locator("#sms-open").click();expect(rp.locator("#sms-history")).to_be_visible();expect(rp.locator("#sms-history [data-sms-rows]")).to_contain_text("پذیرفته‌شده");expect(rp.locator("#sms-history [data-sms-rows]")).to_contain_text("0912*****00")
