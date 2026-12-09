@@ -119,6 +119,17 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     expect(page.locator("#customer-code")).to_be_focused();assert otp_calls==[1]
     page.unroute("**/api/customer/request")
     check("lost OTP request response recovered by session read without duplicate provider send",True)
+    # Returning from an abandoned number edit must not consume or resend the pending challenge.
+    pending_otp=(fixture/"otp.json").read_bytes();unexpected_otp=[]
+    def reject_unexpected_otp(r):
+     unexpected_otp.append(r.request.url);r.abort("failed")
+    page.route("**/api/customer/request",reject_unexpected_otp)
+    page.route("**/api/customer/verify",reject_unexpected_otp)
+    page.locator("#customer-change-mobile").click();expect(page.locator("#customer-mobile")).to_be_focused();expect(page.locator("#customer-keep-mobile")).to_be_visible()
+    page.locator("#customer-mobile").fill("09120000001")
+    page.locator("#customer-keep-mobile").click();expect(page.locator("#customer-code")).to_be_focused();expect(page.locator("#customer-login")).to_be_hidden();expect(page.locator("#customer-keep-mobile")).to_be_hidden()
+    check("abandoned mobile edit returns to same pending OTP without request or verify",not unexpected_otp and (fixture/"otp.json").read_bytes()==pending_otp)
+    page.unroute("**/api/customer/request",reject_unexpected_otp);page.unroute("**/api/customer/verify",reject_unexpected_otp)
     # A rejected code is a determinate result, not a second OTP request.
     otp=json.loads((fixture/"otp.json").read_text());assert otp["mobile"]=="09120000000"
     wrong="000000" if otp["code"]!="000000" else "111111"
