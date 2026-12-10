@@ -383,6 +383,12 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      with page.expect_download() as dl:page.locator("#ticket-download").click()
      assert dl.value.suggested_filename=="sokna-ticket-qr.png" and Path(dl.value.path()).read_bytes()[:8]==bytes.fromhex("89504e470d0a1a0a")
      check("PUB-06 JPEG encoding failure exposes actual authorized text and PNG QR output without provider send",api(mgr,"sms/report",f,csrf)==report)
+     # Actual authorized QR encoder failure, not a server/provider simulation.
+     page.evaluate("()=>{HTMLCanvasElement.prototype.toBlob=function(cb,type,...rest){if(this.id==='ticket-qr'&&type==='image/png'){queueMicrotask(()=>cb(null));return;}return window.__euxCanvasBlob.call(this,cb,type,...rest);};}")
+     page.locator("#ticket-download").press("Enter");expect(page.locator("#ticket-message")).to_contain_text("ساخت تصویر QR ممکن نشد");expect(page.locator("#ticket-text-file")).to_be_focused()
+     capture(page,"buyer-qr-fallback","#ticket-text-file")
+     assert api(mgr,"sms/report",f,csrf)==report
+     check("PUB-06 failed QR encoder exposes authorized text fallback with no provider call",True)
     finally:
      page.evaluate("()=>{HTMLCanvasElement.prototype.toBlob=window.__euxCanvasBlob;delete window.__euxCanvasBlob;}")
     page.locator("#ticket-close").click();page.locator("#customer-ticket").click();expect(page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
@@ -419,6 +425,21 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      with manager_page.expect_download() as dl:manager_page.locator("#ticket-full").click()
      png=Path(dl.value.path()).read_bytes();check("staff downloads real PNG with seat label",png.startswith(b"\x89PNG\r\n\x1a\n") and manager_page.locator('#ticket-details').inner_text().find('سالن اصلی')>=0)
      (evidence/'staff-ticket.png').write_bytes(png);outputs.append('staff-ticket.png');capture(manager_page,"staff-ticket")
+     # Use the same confirmed reservation. Fail browser PNG encoding only.
+     manager_page.locator("#ticket-close").click()
+     manager_page.evaluate("()=>{window.__euxCanvasBlob=HTMLCanvasElement.prototype.toBlob;HTMLCanvasElement.prototype.toBlob=function(cb,type,...rest){if(type==='image/png'){queueMicrotask(()=>cb(null));return;}return window.__euxCanvasBlob.call(this,cb,type,...rest);};}")
+     try:
+      row.locator(".ticket-open").click();expect(manager_page.locator("#ticket-card")).to_be_visible()
+      expect(manager_page.locator("#ticket-message")).to_contain_text("تصویر کامل آماده نیست")
+      manager_page.locator("#ticket-full").press("Enter");expect(manager_page.locator("#ticket-text-file")).to_be_focused()
+      capture(manager_page,"staff-ticket-fallback","#ticket-text-file")
+      with manager_page.expect_download() as dl:manager_page.locator("#ticket-text-file").click()
+      text_out=Path(dl.value.path()).read_text(encoding="utf-8-sig");assert dl.value.suggested_filename=="sokna-ticket-complete.txt" and "کد پذیرش (محرمانه)" in text_out
+      manager_page.locator("#ticket-download").press("Enter");expect(manager_page.locator("#ticket-message")).to_contain_text("ساخت تصویر QR ممکن نشد");expect(manager_page.locator("#ticket-text-file")).to_be_focused()
+      check("REG-07 staff PNG and QR encoding failure exposes authorized text fallback",True)
+     finally:
+      manager_page.evaluate("()=>{HTMLCanvasElement.prototype.toBlob=window.__euxCanvasBlob;delete window.__euxCanvasBlob;}")
+     manager_page.locator("#ticket-close").click();row.locator(".ticket-open").click();expect(manager_page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
      old=api(mgr,"ticket/retrieve",{"event":manager["event"],"reservation":staff_row["id"]},csrf)
      manager_page.locator("#ticket-close").click();row.locator(".reissue-open").click();expect(manager_page.locator("#reissue-seat-map")).to_be_visible(timeout=15000)
      manager_page.locator(f'#reissue-seat-map [data-place="{manager["places"][2]}"]').click();manager_page.locator(f'#reissue-seat-map [data-place="{manager["places"][3]}"]').click();capture(manager_page,"staff-seat-change")

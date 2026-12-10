@@ -538,8 +538,25 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     expect(page.locator('#event-info')).to_be_hidden();expect(page.locator('#scan-intro')).to_be_visible();page.locator('#camera').click();expect(page.locator('#scan-intro')).to_be_hidden();expect(page.locator('#camera-video')).to_be_visible();expect(page.locator('#camera-frame')).to_be_visible();expect(page.locator('#camera-stop')).to_be_focused();check(db+' camera stop is visible before live preview',page.locator('#camera-stop').evaluate("e=>!!(e.compareDocumentPosition(document.getElementById('camera-frame')) & Node.DOCUMENT_POSITION_FOLLOWING) && e.getBoundingClientRect().bottom<=document.getElementById('camera-frame').getBoundingClientRect().top+1"));check(db+' usable camera view height and width',page.locator('#camera-frame').evaluate('(e)=>e.clientHeight>=260&&e.clientWidth>=250'));shot('staff-camera');page.evaluate('window.__qaShowQr=true');expect(page.locator('#ticket-status')).to_have_text('پذیرش بسته است',timeout=20000);expect(page.locator('#token')).to_have_value('');expect(page.locator('#scan-source')).to_be_hidden();check(db+' actual jsQR video frame previews once without admission or manual field',len(previews)==1 and not admissions and page.evaluate("window.__qaTrack.readyState==='ended'"));page.evaluate('clearInterval(window.__qaTimer)');expect(page.locator('#admit')).to_be_hidden()
     # The fallback reads the real displayed QR image locally and requests only server preview.
     import base64
-    page.locator('#next-manual').click();expect(page.locator('#qr-image')).to_be_focused();expect(page.locator('#token')).to_be_hidden();page.locator('#qr-image').set_input_files({'name':'ticket.png','mimeType':'image/png','buffer':base64.b64decode(qr.split(',',1)[1])});expect(page.locator('#result')).to_be_visible(timeout=20000);expect(page.locator('#ticket-status')).to_have_text('پذیرش بسته است');check(db+' real QR image previews automatically without admission or exposing token',len(previews)==2 and not admissions);expect(page.locator('#token')).to_have_value('');shot('staff-image-result')
-    manual_source(page);page.locator('#token').fill('a'*64);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('نامعتبر');expect(page.locator('#ticket-counts')).to_be_hidden();check(db+' manual invalid ticket remains available in explicit fallback',len(previews)==3 and not admissions);shot('staff');page.locator('#next-manual').click();expect(page.locator('#result')).to_be_hidden();expect(page.locator('#qr-image')).to_be_focused();expect(page.locator('#token')).to_have_value('');check(db+' next fallback clears previous result without sending another request',len(previews)==3 and not admissions);manual_source(page)
+    # ADM-01: lost read after decoding the actual image; repeat only the original preview.
+    def preview_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['qr/preview']
+    image_reads=[]
+    def lose_image_preview(route):
+        image_reads.append(route.request.post_data_json)
+        if len(image_reads)==1:route.abort('failed')
+        else:route.continue_()
+    page.route(preview_url,lose_image_preview)
+    page.locator('#next-manual').click();expect(page.locator('#qr-image')).to_be_focused();expect(page.locator('#token')).to_be_hidden()
+    page.locator('#qr-image').set_input_files({'name':'ticket.png','mimeType':'image/png','buffer':base64.b64decode(qr.split(',',1)[1])})
+    expect(page.locator('#preview-retry')).to_be_visible(timeout=20000);expect(page.locator('#preview-retry')).to_be_focused();expect(page.locator('#result')).to_be_hidden();expect(page.locator('#admit')).to_be_hidden()
+    expect(page.locator('#scan-note')).to_contain_text('هیچ ورودی ثبت نشده است');assert len(image_reads)==1 and not admissions
+    shot('staff-image-read-error')
+    page.locator('#preview-retry').click();expect(page.locator('#result')).to_be_visible(timeout=20000);expect(page.locator('#ticket-status')).to_have_text('پذیرش بسته است')
+    expect(page.locator('#result-heading')).to_be_focused();expect(page.locator('#preview-retry')).to_be_hidden();expect(page.locator('#token')).to_have_value('')
+    assert len(image_reads)==2 and image_reads[0]==image_reads[1] and image_reads[0]['event']==eid and not admissions
+    assert page.evaluate("(t)=>!JSON.stringify({...sessionStorage,...localStorage}).includes(t)",image_reads[0]['token'])
+    page.unroute(preview_url);check(db+' ADM-01 decoded image read failure retries exact private ticket without admission',len(previews)==3);shot('staff-image-result')
+    manual_source(page);page.locator('#token').fill('a'*64);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('نامعتبر');expect(page.locator('#ticket-counts')).to_be_hidden();check(db+' manual invalid ticket remains available in explicit fallback',len(previews)==4 and not admissions);shot('staff');page.locator('#next-manual').click();expect(page.locator('#result')).to_be_hidden();expect(page.locator('#qr-image')).to_be_focused();expect(page.locator('#token')).to_have_value('');check(db+' next fallback clears previous result without sending another request',len(previews)==4 and not admissions);manual_source(page)
     # Keep the original reservation for the independent refund scenario. Exercise the
     # second real UI-created group after explicitly preparing an open admission window
     # in the disposable browser DB only. Never change host/owner data or runtime gates.
@@ -559,16 +576,15 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         $s=$p->prepare('UPDATE events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE WHERE id=? AND starts_at>UTC_TIMESTAMP(6) AND admission_to>UTC_TIMESTAMP(6)');$s->execute([$c['event']]);if($s->rowCount()!==1)exit(3);"""
         subprocess.run(['php','-r',change_window],input=json.dumps({k:cfg[k] for k in ('db_name','db_host','db_port','db_user','db_password')}|{'event':eid}),text=True,check=True,capture_output=True,timeout=10)
     page.locator('#scan button[type=submit]').click();expect(page.locator('#token')).to_have_attribute('aria-invalid','true');expect(page.locator('#token')).to_be_focused()
-    check(db+' empty manual ticket focuses the invalid field without a request',len(previews)==3 and not admissions)
+    check(db+' empty manual ticket focuses the invalid field without a request',len(previews)==4 and not admissions)
     # Inject a single read-only connection failure, not a synthetic success or mutation.
-    def preview_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['qr/preview']
     page.route(preview_url,lambda route:route.abort('failed'))
     page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click()
     expect(page.locator('#scan-note')).to_contain_text('پاسخ معتبر از سرور دریافت نشد')
     expect(page.locator('#scan')).to_have_attribute('aria-busy','false');expect(page.locator('#result')).to_be_hidden()
     page.unroute(preview_url)
     check(db+' failed preview displays error and no admission or stale result',not admissions)
-    page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('معتبر')
+    expect(page.locator('#preview-retry')).to_be_focused();page.locator('#preview-retry').click();expect(page.locator('#ticket-status')).to_have_text('معتبر')
     expect(page.locator('#result-heading')).to_be_focused();expect(page.locator('#token')).not_to_have_attribute('aria-invalid','true');expect(page.locator('#remaining-limit')).to_have_text('۲');expect(page.locator('#qty')).to_have_attribute('aria-describedby','remaining-help');check(db+' explicit admission limit matches server count',True)
     page.locator('#qty').fill('3');page.locator('#admit button[type=submit]').click()
     expect(page.locator('#qty')).to_have_attribute('aria-invalid','true');expect(page.locator('#qty')).to_be_focused();check(db+' excessive group input rejected without admission request',not admissions)
@@ -591,7 +607,17 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         check(db+' actual lost admission response exposes persistent review before another mutation',committed==[True] and len(admissions)==1);shot('staff-admission-uncertain')
         page.unroute(admit_url);page.reload();expect(page.locator('#admission-pending')).to_be_visible();expect(page.locator('#scan')).to_be_hidden();expect(page.locator('#reconcile')).to_be_focused()
         page.locator('#pending-preview-toggle').click();expect(page.locator('#scan')).to_be_visible();expect(page.locator('#pending-preview-toggle')).to_have_attribute('aria-expanded','true');expect(page.locator('#camera')).to_be_focused();manual_source(page)
-        page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('استفاده شده');expect(page.locator('#admit')).to_be_hidden();expect(page.locator('#admission-pending')).to_be_visible()
+        marker=page.evaluate("JSON.stringify({...sessionStorage})");pending_reads=[]
+        def lose_pending_preview(route):
+            pending_reads.append(route.request.post_data_json)
+            if len(pending_reads)==1:route.abort('failed')
+            else:route.continue_()
+        page.route(preview_url,lose_pending_preview)
+        page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click()
+        expect(page.locator('#preview-retry')).to_be_focused();expect(page.locator('#admission-pending')).to_be_visible();expect(page.locator('#admit')).to_be_hidden()
+        page.locator('#preview-retry').click();expect(page.locator('#ticket-status')).to_have_text('استفاده شده');expect(page.locator('#admit')).to_be_hidden();expect(page.locator('#admission-pending')).to_be_visible()
+        assert len(pending_reads)==2 and pending_reads[0]==pending_reads[1] and len(admissions)==1 and marker==page.evaluate("JSON.stringify({...sessionStorage})")
+        page.unroute(preview_url);check(db+' ADM-02 exact preview retry preserves unresolved admission marker and never repeats mutation',True)
         page.locator('#reconcile').click();expect(page.locator('#admission-pending')).to_be_hidden();expect(page.locator('#camera')).to_be_focused();manual_source(page)
         check(db+' actual admission receipt reconciles after reload without another mutation',len(admissions)==1)
         page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('استفاده شده');expect(page.locator('#admit')).to_be_hidden()
