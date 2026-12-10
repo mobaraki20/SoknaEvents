@@ -18,7 +18,7 @@ outputs=[];checks=[]
 php_cmd=shlex.split(os.environ.get("SOKNA_QA_PHP","php8.3"));php_version=subprocess.check_output([*php_cmd,"-r","echo PHP_VERSION;"],text=True)
 if os.environ.get("SOKNA_QA_EXPECT_PHP"):assert php_version.startswith(os.environ["SOKNA_QA_EXPECT_PHP"]+".")
 seat_mode=os.environ.get("SOKNA_QA_SEAT_CHECKOUT")=="1"
-def capture(page,name):
+def capture(page,name,focus_selector=None):
  for width in (1440,390):
   page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844})
   page.evaluate("document.fonts.ready")
@@ -29,6 +29,11 @@ def capture(page,name):
   if name.startswith("sms-page-two-error-"):selector="#sms-history [data-sms-note]"
   elif name.startswith("sms-page-two-"):selector="#sms-history [data-sms-rows]"
   if selector: page.locator(selector).scroll_into_view_if_needed()
+  if focus_selector:
+   target=page.locator(focus_selector);expect(target).to_be_focused();target.scroll_into_view_if_needed()
+   assert target.evaluate("e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1&&document.documentElement.scrollWidth<=innerWidth+1}")
+   if target.evaluate("e=>e.matches('input')"):
+    assert target.evaluate("e=>e.matches(':focus-visible')&&getComputedStyle(e).outlineStyle!=='none'&&parseFloat(getComputedStyle(e).outlineWidth)>=2")
   fn=f"{name}-{width}.png";page.screenshot(path=str(evidence/fn));outputs.append(fn)
  page.set_viewport_size({"width":1440,"height":1000})
 with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
@@ -88,6 +93,33 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     # Empty catalog and media failures are response fixtures only; checkout is installed product.
     page.route("**/api/public/events",lambda r:r.fulfill(status=200,content_type="application/json",body='{"events":[]}'))
     page.goto(base+"/events-public.html");expect(page.locator("#public-status")).to_contain_text("فعلاً رویدادی منتشر نشده است");expect(page.locator("#public-events article")).to_have_count(0);expect(page.locator("#catalog-retry")).to_have_text("بررسی دوباره رویدادها");expect(page.locator("#catalog-retry")).to_be_visible();capture(page,"buyer-empty-catalog");page.unroute("**/api/public/events");page.locator("#catalog-retry").click();expect(page.locator("#public-events article")).not_to_have_count(0);check("G03 empty catalog has read-only retry and recovers actual events",True)
+    # PUB-01: actual multi-event list, explicit keyboard navigation, focused retry and exact return.
+    actual_catalog=api(ctx,"public/events")["events"]
+    assert len(actual_catalog)>=(2 if seat_mode else 1)
+    expect(page.locator("#public-events article")).to_have_count(len(actual_catalog))
+    assert page.locator("#public-events article h2").all_text_contents()==[e["title"] for e in actual_catalog]
+    expect(page.locator(".public-intro h1")).to_be_focused()
+    for e in actual_catalog:
+     expect(page.locator('#public-events a[href="#'+e["slug"]+'"]')).to_have_attribute("aria-label","مشاهده جزئیات "+e["title"])
+    page.evaluate("window.scrollTo(0,0)");capture(page,"buyer-catalog-list")
+    catalog_link=page.locator('#public-events a[href="#qa-checkout-browser"]')
+    catalog_detail_route="**/api/public/catalog/qa-checkout-browser"
+    catalog_writes=[]
+    def trace_catalog(req):
+     if req.method=="POST":catalog_writes.append(req.url)
+    page.on("request",trace_catalog)
+    page.route(catalog_detail_route,lambda r:r.fulfill(status=503,content_type="application/json",body='{"error":"temporary"}'))
+    catalog_link.press("Enter");expect(page.locator("#catalog-retry")).to_be_focused()
+    expect(page.locator("#public-status")).to_contain_text("دریافت اطلاعات ممکن نیست")
+    page.unroute(catalog_detail_route);page.locator("#catalog-retry").press("Enter")
+    expect(page.locator("#public-events h1")).to_be_focused();expect(page.locator("#customer-panel")).to_be_hidden()
+    capture(page,"buyer-catalog-detail-focus","#public-events h1")
+    page.locator("#all").press("Enter");expect(catalog_link).to_be_focused();expect(page.locator("#public-events article")).to_have_count(len(actual_catalog))
+    assert catalog_link.evaluate("e=>e.matches(':focus-visible')&&getComputedStyle(e).outlineStyle!=='none'&&parseFloat(getComputedStyle(e).outlineWidth)>=2")
+    capture(page,"buyer-catalog-return-focus",'#public-events a[href="#qa-checkout-browser"]')
+    assert not catalog_writes and not (fixture/"otp.json").exists()
+    check("PUB-01 actual catalog list, keyboard detail retry and exact card focus with no mutation",True)
+    page.remove_listener("request",trace_catalog)
     # Independent session-outage scenario must start a fresh document, not a hash-only navigation.
     page.close();page=ctx.new_page()
     page.route("**/api/public/media",lambda r:r.fulfill(status=503,content_type="application/json",body='{"error":"temporary"}'))
@@ -138,7 +170,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.route("**/api/customer/request",reject_unexpected_otp)
     page.route("**/api/customer/verify",reject_unexpected_otp)
     page.locator("#customer-change-mobile").click();expect(page.locator("#customer-mobile")).to_be_focused();expect(page.locator("#customer-keep-mobile")).to_be_visible()
-    page.locator("#customer-mobile").fill("09120000001")
+    page.locator("#customer-mobile").fill("09120000001");capture(page,"buyer-otp-edit","#customer-mobile")
     page.locator("#customer-keep-mobile").click();expect(page.locator("#customer-code")).to_be_focused();expect(page.locator("#customer-login")).to_be_hidden();expect(page.locator("#customer-keep-mobile")).to_be_hidden()
     check("abandoned mobile edit returns to same pending OTP without request or verify",not unexpected_otp and (fixture/"otp.json").read_bytes()==pending_otp)
     page.unroute("**/api/customer/request",reject_unexpected_otp);page.unroute("**/api/customer/verify",reject_unexpected_otp)
@@ -147,6 +179,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     wrong="000000" if otp["code"]!="000000" else "111111"
     page.locator("#customer-code").fill(wrong);page.locator("#customer-verify button[type=submit]").click()
     expect(page.locator("#customer-note")).to_contain_text("کد نادرست است");expect(page.locator("#customer-code")).to_have_value("");expect(page.locator("#customer-code")).to_be_focused()
+    capture(page,"buyer-otp-invalid","#customer-code")
+    check("PUB-02 installed OTP edit and rejected-code focused controls in mobile and desktop",True)
     def lose_verify(r):
      assert not verify_calls
      result=r.fetch(timeout=20000,max_redirects=0);assert result.ok;verify_calls.append(1);r.fulfill(response=result,body="invalid-json") # deliver rotated cookie, lose the usable body
@@ -578,6 +612,32 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      sc=browser.new_context(ignore_https_errors=True,accept_downloads=True);ss=api(sc,"session");ss=api(sc,"login",manager["reader"],ss["csrf"])
      try:sms_pages(sc,ss["csrf"],"report-reader")
      finally:sc.close()
+     # REG-05: existing confirmed reservations and real SMS rows, no additional writes.
+     staff_history=mgr.new_page();staff_history.goto(base+"/registration.html")
+     expect(staff_history.locator("#event")).to_be_visible(timeout=15000);staff_history.locator("#event").select_option(history_event)
+     expect(staff_history.locator("#rows .reservation-row")).to_have_count(20)
+     reservation_rows=api(mgr,"registration/page",{"event":history_event,"after":None,"limit":20},csrf)["rows"]
+     assert len(reservation_rows)==20 and all(x["status"]=="confirmed" for x in reservation_rows)
+     history_root=staff_history.locator("#sms-history");history_rows=history_root.locator("[data-sms-rows] .reservation-row");history_reads=[];history_posts=[]
+     def trace_history(req):
+      if req.method=="POST":
+       history_posts.append(req.url)
+       if req.url.endswith("/api/sms/report"):history_reads.append(req.post_data_json)
+     staff_history.on("request",trace_history)
+     for index,entry in enumerate(reservation_rows[:2]):
+      label=entry["first"]+" "+entry["last"];opener=staff_history.locator("#rows .reservation-row").filter(has=staff_history.get_by_text(label,exact=True)).locator(".sms-open")
+      expect(opener).to_have_count(1);opener.press("Enter")
+      expect(history_root.locator("h2")).to_contain_text(label);expect(history_root.locator("h2")).to_be_focused()
+      expect(history_rows).to_have_count(1);expect(history_rows.first).to_contain_text("0916*****03")
+      assert history_reads[-1]==dict(history_body,reservation=entry["id"])
+      if index==0:capture(staff_history,"staff-sms-open","#sms-history h2")
+      before_close=list(history_reads);history_root.locator("[data-sms-close]").press("Enter")
+      expect(history_root).to_be_hidden();expect(opener).to_be_focused();expect(history_rows).to_have_count(0)
+      assert history_reads==before_close and opener.evaluate("e=>e.matches(':focus-visible')&&getComputedStyle(e).outlineStyle!=='none'&&parseFloat(getComputedStyle(e).outlineWidth)>=2")
+      if index==0:capture(staff_history,"staff-sms-closed","#rows .sms-open:focus")
+     assert len(history_reads)==2 and len(history_posts)==2 and all(u.endswith("/api/sms/report") for u in history_posts)
+     check("REG-05 installed exact reservation SMS opener restores focus with two distinct rows and no extra reads or mutation",True)
+     staff_history.close()
      assert api(mgr,"sms/report",history_body,csrf)==head and api(mgr,"sms/report",tail_body,csrf)==tail
      assert api(mgr,"report/summary",{"event":history_event},csrf)["online_payments"]==before_finance and len(list(fixture.glob("history-receipt-*.json")))==21
      check("REP-05 reads preserve actual SMS counts and finance without provider mutation",True)
