@@ -28,6 +28,10 @@ def capture(page,name,focus_selector=None):
   selector={"staff-map":"#seat-selection","seating-report":"#seat-report-map","staff-reservation":"#rows","buyer-ticket":"#ticket-card","buyer-ticket-actions":"#ticket-full","buyer-map":"#customer-seat-selection","buyer-checkout":"#customer-consent","buyer-payment-recovered":"#customer-result","buyer-payment-chooser":"#customer-return-choices","buyer-uncertain-hold":"#customer-consent","seating-groups":"#seat-report-groups","staff-ticket":"#ticket-capture","staff-seat-change":"#reissue-seat-options","large-map":"#seat-selection .seat-viewport","large-ticket":"#ticket-card"}.get(name)
   if name.startswith("sms-page-two-error-"):selector="#sms-history [data-sms-note]"
   elif name.startswith("sms-page-two-"):selector="#sms-history [data-sms-rows]"
+  if name=="buyer-capacity-rejected":selector="#customer-quote-note"
+  elif name=="buyer-expired-reservation":selector="#customer-booking"
+  elif name in ("buyer-payment-review","buyer-payment-failed","buyer-payment-uncertain"):selector="#customer-payment-note"
+  elif name=="buyer-ticket-fallback":selector="#ticket-message"
   if selector: page.locator(selector).scroll_into_view_if_needed()
   if focus_selector:
    target=page.locator(focus_selector);expect(target).to_be_focused();target.scroll_into_view_if_needed()
@@ -227,9 +231,46 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      expect(page.locator("#customer-seat-selection .seat-summary")).to_contain_text("۱۲٬۵۰۰")
      expect(page.locator("#customer-seat-selection .seat-row-label").first).to_be_visible()
      capture(page,"buyer-map")
+    # PUB-03: distinguish actual invalid coupon from a capacity response fault; never create a hold.
+    selection_calls=[]
+    def trace_selection(req):
+     if req.method=="POST" and req.url.endswith(("/api/customer/quote","/api/customer/hold")):selection_calls.append(req.url.rsplit("/",1)[-1])
+    page.on("request",trace_selection)
+    page.locator("#customer-discount-panel summary").click()
+    page.locator("#customer-discount").fill("bad")
+    page.locator("#customer-quote button[type=submit]").click()
+    expect(page.locator("#customer-quote-note")).to_contain_text("۳ تا ۳۲");expect(page.locator("#customer-discount")).to_be_focused()
+    assert not selection_calls
+    page.locator("#customer-discount").fill("QA-NOT-FOUND-115")
+    page.locator("#customer-quote button[type=submit]").click()
+    expect(page.locator("#customer-quote-note")).to_contain_text("کد تخفیف قابل استفاده نیست");expect(page.locator("#customer-discount")).to_be_focused()
+    assert selection_calls==["quote"];expect(page.locator("#customer-consent")).to_be_hidden()
+    capture(page,"buyer-invalid-discount","#customer-discount")
+    page.locator("#customer-discount").fill("")
+    # UI transport fault fixture only, not a new database-capacity acceptance.
+    page.route("**/api/customer/quote",lambda r:r.fulfill(status=409,content_type="application/json",body='{"error":"capacity insufficient"}'))
+    page.locator("#customer-quote button[type=submit]").click()
+    expect(page.locator("#customer-quote-note")).to_contain_text("ظرفیت یا جایگاه")
+    expect(page.locator("#customer-event" if seat_mode else "#customer-quantity")).to_be_focused()
+    expect(page.locator("#customer-first")).to_have_value("مریم");expect(page.locator("#customer-last")).to_have_value("آزمایشی")
+    expect(page.locator("#customer-consent")).to_be_hidden();assert selection_calls==["quote","quote"]
+    page.locator("#customer-quote-note").scroll_into_view_if_needed();capture(page,"buyer-capacity-rejected")
+    page.unroute("**/api/customer/quote");page.remove_listener("request",trace_selection)
+    check("PUB-03 invalid coupon real rejection and capacity response fixture preserve inputs with no hold",True)
     page.locator("#customer-quote button[type=submit]").click();expect(page.locator("#customer-consent")).to_be_visible()
     expect(page.locator('#customer-price .customer-price-total strong')).not_to_be_empty();expect(page.locator('#customer-price .customer-price-breakdown dt')).to_have_text(['قیمت پایه','تخفیف','تعداد نفرات']);expect(page.locator('#customer-price .customer-price-total')).to_contain_text('مبلغ نهایی');expect(page.locator('#customer-key')).to_have_attribute('readonly','');expect(page.locator('#customer-copy-key')).to_have_attribute('aria-label','کپی کد پیگیری');check('EUX23 exact amount hierarchy, discount and private tracking code controls',True)
     capture(page,"buyer-checkout")
+    # PUB-04 edit is a new quote, not an accidental hold or reuse of stale proof.
+    old_quote_key=page.locator("#customer-key").input_value();edit_writes=[]
+    def trace_edit(req):
+     if req.method=="POST" and req.url.endswith(("/api/customer/hold","/api/customer/payment-start")):edit_writes.append(req.url)
+    page.on("request",trace_edit)
+    page.locator("#customer-edit-quote").click();expect(page.locator("#customer-quote")).to_be_visible();expect(page.locator("#customer-consent")).to_be_hidden()
+    expect(page.locator("#customer-first")).to_have_value("مریم");expect(page.locator("#customer-last")).to_have_value("آزمایشی")
+    expect(page.locator("#customer-key")).to_have_value("");expect(page.locator("#customer-event")).to_be_focused();capture(page,"buyer-edit-selection","#customer-event")
+    page.locator("#customer-quote button[type=submit]").click();expect(page.locator("#customer-consent")).to_be_visible()
+    assert page.locator("#customer-key").input_value()!=old_quote_key and not edit_writes
+    page.remove_listener("request",trace_edit);check("PUB-04 explicit edit discards only uncommitted quote proof and requests a fresh quote without hold",True)
     booking_key=page.locator("#customer-key").input_value();assert len(booking_key)==32
     committed=[]
     def lose_hold(r):
@@ -253,9 +294,34 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.unroute("**/api/customer/lookup");page.locator("#customer-booking-refresh").click();expect(page.locator("#customer-note")).to_contain_text("وضعیت همین رزرو بازخوانی شد");expect(page.locator("#customer-pay")).to_be_visible();expect(page.locator("#customer-result-title")).to_be_focused();expect(page.locator("#customer-booking-key")).to_have_value(booking_key)
     page.remove_listener("request",result_read);check("G03 result preserves private proof through read outage and refreshes exact booking without mutation",refresh_reads==["lookup","lookup","payment-status"] and len(committed)==1 and not external)
     capture(page,"buyer-booking-refresh")
+    # Expired/review/failed are explicit read-response fixtures over this real synthetic booking.
+    # No change to the installed database or gateway, and restore the authoritative read after each.
+    booking_amount=api(ctx,"customer/lookup",{"key":booking_key},cs["csrf"])["amount_irr"]
+    negative_writes=[]
+    def trace_negative(req):
+     if req.method=="POST" and req.url.endswith(("/api/customer/hold","/api/customer/payment-start","/api/customer/payment-refresh")):negative_writes.append(req.url)
+    page.on("request",trace_negative)
+    def expired_lookup(route):
+     response=route.fetch();assert response.ok;data=response.json();assert data["reservation_id"]==committed[0]
+     data["status"]="expired";route.fulfill(response=response,json=data)
+    page.route("**/api/customer/lookup",expired_lookup);page.locator("#customer-booking-refresh").click()
+    expect(page.locator("#customer-booking")).to_contain_text("مهلت رزرو پایان یافته");expect(page.locator("#customer-pay")).to_be_hidden();expect(page.locator("#customer-new-booking")).to_be_visible()
+    expect(page.locator("#customer-booking-key")).to_have_value(booking_key);capture(page,"buyer-expired-reservation")
+    page.unroute("**/api/customer/lookup");page.locator("#customer-booking-refresh").click();expect(page.locator("#customer-pay")).to_be_visible()
+    for state,caption in (("review","پرداخت نیازمند بررسی"),("failed","پرداخت ناموفق")):
+     def negative_status(route):
+      response=route.fetch();assert response.ok;data=response.json();assert data["reservation"]==committed[0]
+      data.update(state=state,review=state=="review",amount_irr=booking_amount,redirect=None)
+      route.fulfill(response=response,json=data)
+     page.route("**/api/customer/payment-status",negative_status);page.locator("#customer-booking-refresh").click()
+     expect(page.locator("#customer-payment-note")).to_contain_text(caption);expect(page.locator("#customer-pay")).to_be_hidden()
+     expect(page.locator("#customer-booking-key")).to_have_value(booking_key);capture(page,"buyer-payment-"+state)
+     page.unroute("**/api/customer/payment-status");page.locator("#customer-booking-refresh").click();expect(page.locator("#customer-pay")).to_be_visible()
+    assert not negative_writes and not external
+    page.remove_listener("request",trace_negative);check("PUB-04/05 expired, review and failed read response fixtures fence payment and preserve exact proof without mutation",True)
     page.route("**/api/customer/payment-start",lambda r:r.abort("failed"))
     page.locator("#customer-pay").click();expect(page.locator("#customer-payment-note")).to_contain_text("نتیجه پرداخت قطعی نیست")
-    expect(page.locator("#customer-pay")).to_be_hidden();page.unroute("**/api/customer/payment-start")
+    expect(page.locator("#customer-pay")).to_be_hidden();expect(page.locator("#customer-booking-refresh")).to_be_focused();capture(page,"buyer-payment-uncertain","#customer-booking-refresh");page.unroute("**/api/customer/payment-start")
     page.locator("#customer-payment-refresh").click();expect(page.locator("#customer-payment-note")).to_contain_text("درخواست پرداخت ثبت نشده است")
     expect(page.locator("#customer-pay")).to_be_visible();check("read-only no-intent result enables only same booking payment after pre-dispatch failure",not external)
     # Real gateway preparation commits once, then its HTTP response is lost.
@@ -300,6 +366,23 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     with page.expect_download() as dl:page.locator("#ticket-full").click()
     jpg=Path(dl.value.path()).read_bytes();check("paid owner downloads real JPEG",dl.value.suggested_filename=="sokna-ticket.jpg" and jpg[:2]==b"\xff\xd8" and jpg[-2:]==b"\xff\xd9")
     (evidence/"buyer-ticket.jpg").write_bytes(jpg);outputs.append("buyer-ticket.jpg")
+    # PUB-06: failure in actual browser JPEG encoding only; real authorized QR/text remain usable.
+    page.locator("#ticket-close").click()
+    page.evaluate("()=>{window.__euxCanvasBlob=HTMLCanvasElement.prototype.toBlob;HTMLCanvasElement.prototype.toBlob=function(cb,type,...rest){if(type==='image/jpeg'){queueMicrotask(()=>cb(null));return;}return window.__euxCanvasBlob.call(this,cb,type,...rest);};}")
+    try:
+     page.locator("#customer-ticket").click();expect(page.locator("#ticket-card")).to_be_visible()
+     expect(page.locator("#ticket-message")).to_contain_text("تصویر کامل آماده نیست")
+     expect(page.locator("#ticket-full")).to_have_attribute("data-ready","false")
+     expect(page.locator("#ticket-text-file")).to_be_visible();expect(page.locator("#ticket-download")).to_be_visible()
+     page.locator("#ticket-text-file").scroll_into_view_if_needed();capture(page,"buyer-ticket-fallback")
+     with page.expect_download() as dl:page.locator("#ticket-text-file").click()
+     text_out=Path(dl.value.path()).read_text(encoding="utf-8-sig");assert dl.value.suggested_filename=="sokna-ticket-complete.txt" and "کد پذیرش (محرمانه)" in text_out
+     with page.expect_download() as dl:page.locator("#ticket-download").click()
+     assert dl.value.suggested_filename=="sokna-ticket-qr.png" and Path(dl.value.path()).read_bytes()[:8]==bytes.fromhex("89504e470d0a1a0a")
+     check("PUB-06 JPEG encoding failure exposes actual authorized text and PNG QR output without provider send",api(mgr,"sms/report",f,csrf)==report)
+    finally:
+     page.evaluate("()=>{HTMLCanvasElement.prototype.toBlob=window.__euxCanvasBlob;delete window.__euxCanvasBlob;}")
+    page.locator("#ticket-close").click();page.locator("#customer-ticket").click();expect(page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
     capture(page,"buyer-ticket")
     if seat_mode:
      expect(page.locator("#ticket-details")).to_contain_text("سالن اصلی / A / 1")
