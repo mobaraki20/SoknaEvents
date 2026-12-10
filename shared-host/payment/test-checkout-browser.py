@@ -656,6 +656,26 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     ep.locator("#customer-code").fill(new_code["code"]);ep.locator("#customer-verify button[type=submit]").click()
     expect(ep.locator("#customer-private")).to_be_visible();assert expiry_writes==["request","request","verify"] and api(expiryctx,"customer/session")["authenticated"]
     check("expired customer challenge requires explicit new OTP and authenticates only after new verification",True)
+    # PUB-03: preserve the previously prepared helper and integrate with verified APIs.
+    from pub03_coupon_db_check import check_coupon_unavailable
+    from zoneinfo import ZoneInfo
+    import uuid
+    assert manager["coupon_preflight"] is True
+    coupon_event=manager["coupon_event"];coupon_type=manager["coupon_type"]
+    coupon_selection={"event":coupon_event,"type":coupon_type,"quantity":1,"code":None}
+    coupon_customer=api(expiryctx,"customer/session");assert coupon_customer["authenticated"]
+    coupon_before=next(e for e in api(mgr,"manage/list",{},csrf)["events"] if e["id"]==coupon_event)
+    coupon_codes={c["code"]:c for c in coupon_before["discount_codes"]}
+    assert coupon_codes["QA-EXPIRED-118"]["expires_at"]==manager["coupon_short_expires"] and all(c["enabled"] and c["used"]==0 and c["max_uses"]==1 for c in coupon_codes.values())
+    coupon_report=api(mgr,"report/summary",{"event":coupon_event},csrf);assert coupon_report["confirmed_bookings"]==0 and coupon_report["held_bookings"]==0
+    consumed=api(mgr,"code-hold",{"event":coupon_event,"type":coupon_type,"first":"آزمایش","last":"مصرف تخفیف","phone":None,"source":"in_person","quantity":1,"key":uuid.uuid4().hex,"code":"QA-EXHAUSTED-118"},csrf)
+    assert consumed["amount_irr"]=="100000" and consumed["discount_irr"]=="25000" and consumed["status"]=="held"
+    receipt=api(mgr,"confirm",{"event":coupon_event,"reservation":consumed["reservation_id"],"amount_irr":consumed["amount_irr"],"method":"cash","reference":None,"key":uuid.uuid4().hex},csrf)
+    assert receipt["status"]=="confirmed" and receipt["amount_irr"]=="100000"
+    coupon_after=api(mgr,"report/summary",{"event":coupon_event},csrf)
+    assert coupon_after["confirmed_bookings"]==1 and coupon_after["confirmed_people"]==1 and coupon_after["held_bookings"]==0 and coupon_after["available"]==7 and coupon_after["finance"]["receipts_irr"]=="100000"
+    check("PUB-03 coupon was valid before natural expiry and one actual confirmed synthetic booking exhausted quota",True)
+    check_coupon_unavailable(base=base,origin=origin,mgr=mgr,ctx=expiryctx,staff_csrf=csrf,buyer_csrf=coupon_customer["csrf"],event=coupon_event,selection=coupon_selection,expired_code="QA-EXPIRED-118",exhausted_code="QA-EXHAUSTED-118",expiry_timezone=ZoneInfo("Asia/Tehran"),check=check)
     # REP-05: populate ordinary confirmed reservations via the actual installed
     # customer and staff routes. The separate fake transport cannot contact a provider.
     if seat_mode:

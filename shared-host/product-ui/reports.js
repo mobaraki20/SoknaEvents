@@ -13,8 +13,11 @@ function clearReceiptNotice(){receiptFocus=null;receiptEvent=null;show('finance-
 function confirmedRefund(event){clearReceiptNotice();receiptEvent=event;show('finance-receipt',true);$('finance-receipt-success').textContent='برگشت انجام‌شده در دفتر مالی ثبت شد. سامانه هیچ وجهی منتقل نکرد.';show('finance-read-error',false);show('finance-read-retry',false);note('');receiptFocus='finance-receipt-title';}
 async function reloadReceiptReport(){const id=receiptEvent;if(!auth||!id||$('event').value!==id)return;show('finance-read-error',false);show('finance-read-retry',false);try{await loadReport();if(!auth||receiptEvent!==id)return;await window.SoknaPaymentWorklist.reload();if(auth&&receiptEvent===id){$('finance-receipt').classList.add('receipt-read-complete');show('finance-receipt-dismiss',true);receiptFocus='finance-receipt-dismiss';}}catch(e){if(e.status===401||e.status===403){clearReceiptNotice();clear();note(e.message,true);}else if(auth&&receiptEvent===id){show('finance-read-error',true);show('finance-read-retry',true);note('');receiptFocus='finance-read-retry';}}}
 function clearPrintSnapshot(){document.getElementById('report-print-snapshot')?.remove();document.body.classList.remove('report-print-active');}
+let exportGeneration=0;
+function cancelExport(){++exportGeneration;clearPrintSnapshot();}
 lifecycle.on(window,'afterprint',clearPrintSnapshot);
-lifecycle.on(window,'pagehide',()=>{clearPrintSnapshot();clearReceiptNotice();});
+lifecycle.on(window,'pagehide',()=>{cancelExport();clearReceiptNotice();});
+lifecycle.on(document,'visibilitychange',()=>{if(document.hidden)cancelExport();});
 function clear(){clearPrintSnapshot();show('seat-report',false);$('seat-report-map').replaceChildren();$('seat-report-groups').replaceChildren();window.SoknaPaymentWorklist?.clear();const brand=$('report-brand');if(brand)brand.replaceChildren();smsHistory?.clear();show('online-payments',false);$('online-attention').textContent='';$('online-payment-metrics').replaceChildren();show('finance-panel',true);$('finance-panel').classList.remove('restricted-finance');$('finance-panel').querySelector('h2').hidden=false;show('finance',true);show('report',false);for(const id of ['capacity','categories','bookings','attendance','finance'])$(id).replaceChildren();$('event-title').textContent=$('as-of').textContent=$('finance-note').textContent='';}
 function lock(v){busy=v;$('report').setAttribute('aria-busy',String(v));for(const el of document.querySelectorAll('button,select,input,textarea'))el.disabled=v||el.id==='event'&&!el.options.length;window.SoknaPaymentWorklist?.sync();}
 async function request(path,b){const r=await fetch('api/'+path,{method:b===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',...(b===undefined?{}:{headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(b)})});if(!r.ok){if(path!=='login'&&(r.status===401||r.status===403&&path==='report/events'))sessionFailure();const error=Error(r.status===403?'مجوز مشاهده این گزارش را ندارید.':r.status===401?(path==='login'?'نام کاربری یا رمز عبور درست نیست.':'نشست پایان یافته؛ دوباره بررسی کنید.'):'دریافت گزارش ممکن نیست؛ دوباره تلاش کنید.');error.status=r.status;throw error;}return r.json();}
@@ -43,12 +46,14 @@ function reportCsv(r){
  return '\uFEFF'+[['شاخص','مقدار','واحد'],...rows].map(row=>row.map((v,i)=>i===1&&row[2]==='ریال'?'"'+v+'"':csvText(v)).join(',')).join('\r\n')+'\r\n';
 }
 function downloadSummary(r){const blob=new Blob([reportCsv(r)],{type:'text/csv;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='event-summary.csv';try{document.body.append(a);a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}}
-$('report-csv').onclick=()=>run(async()=>{if(!auth||$('report').hidden||window.SoknaPaymentWorklist?.mayLeave?.()===false)return;const r=await loadReport();if(r)downloadSummary(r);});
+function exportScope(){return {event:$('event').value,generation:exportGeneration};}
+function exportCurrent(scope,r){return auth&&!document.hidden&&!$('report').hidden&&scope.generation===exportGeneration&&!!scope.event&&$('event').value===scope.event&&r?.event===scope.event;}
+$('report-csv').onclick=()=>run(async()=>{if(!auth||document.hidden||$('report').hidden||window.SoknaPaymentWorklist?.mayLeave?.()===false)return;const scope=exportScope(),r=await loadReport();if(exportCurrent(scope,r))downloadSummary(r);});
 // Print only the freshly authorized, visible summary. Keep its rendering out of
 // the application shell/grid; never clone hidden panels or interactive records.
-async function printSummary(r){
+async function printSummary(r,scope){
  clearPrintSnapshot();
- if(!auth||document.hidden||$('report').hidden)return;
+ if(!exportCurrent(scope,r))return;
  const snapshot=document.createElement('section');snapshot.id='report-print-snapshot';snapshot.className='report-print-snapshot';snapshot.setAttribute('aria-hidden','true');
  for(const panel of $('report').querySelectorAll(':scope > .panel:not([hidden]):not(#sms-history), :scope > .report-print-foot')){
   if(panel.id==='finance-panel'&&r.finance===null)continue;
@@ -61,11 +66,11 @@ async function printSummary(r){
  document.body.append(snapshot);document.body.classList.add('report-print-active');
  try{
   await document.fonts.ready;
-  if(!auth||document.hidden||$('report').hidden||!snapshot.isConnected){clearPrintSnapshot();return;}
+  if(!exportCurrent(scope,r)||!snapshot.isConnected){clearPrintSnapshot();return;}
   window.print();
  }catch(e){clearPrintSnapshot();throw e;}
 }
-$('report-print').onclick=()=>run(async()=>{if(!auth||$('report').hidden||window.SoknaPaymentWorklist?.mayLeave?.()===false)return;const r=await loadReport();if(r)await printSummary(r);});
+$('report-print').onclick=()=>run(async()=>{if(!auth||document.hidden||$('report').hidden||window.SoknaPaymentWorklist?.mayLeave?.()===false)return;const scope=exportScope(),r=await loadReport();if(exportCurrent(scope,r))await printSummary(r,scope);});
 $('login').onsubmit=e=>{e.preventDefault();run(async()=>{note('');try{try{await request('login',{username:$('username').value,password:$('password').value});}catch(e){if(e.status===401||e.status===403){await session();if(!auth)note(e.message,true);return;}if(e.status===429)throw e;sessionFailure();throw e;}await session();}finally{$('password').value='';}});};$('logout').onclick=()=>run(async()=>{clearReceiptNotice();clear();auth=false;window.SoknaShell?.session({authenticated:false});$('event').replaceChildren();show('work',false);show('logout',false);show('login',false);try{await request('logout',{});await session();}catch(e){sessionFailure();note('خروج تأیید نشد. ابتدا ارتباط و وضعیت نشست را دوباره بررسی کنید.',true);}});$('refresh').onclick=$('session-retry').onclick=()=>run(session);$('event').onchange=()=>{if(window.SoknaPaymentWorklist?.mayLeave?.()===false){$('event').value=window.SoknaPaymentWorklist.event();return;}clearReceiptNotice();SoknaEventContext.remember($('event').value);run(loadReport);};$('finance-read-retry').onclick=()=>run(reloadReceiptReport);$('finance-receipt-dismiss').onclick=()=>{if(busy||!auth||$('finance-receipt-dismiss').hidden)return;clearReceiptNotice();$('payment-load').focus();};run(session);
 
 // Uses the existing report session and request boundary.

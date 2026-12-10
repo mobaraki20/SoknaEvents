@@ -40,4 +40,17 @@ if($seatMode){
  $role=$db->query("SELECT id FROM roles WHERE name='stage-report-reader'")->fetchColumn();if(!is_string($role))throw new RuntimeException('fixture role missing');
  $reader=['username'=>'qa-checkout-report','password'=>bin2hex(random_bytes(24))];$c->createStaff($actor,'1',$b['admin_user'],$password,$reader['username'],$reader['password'],$role,[$event,$large,$smsEvent],$key());
 }
-echo json_encode(['sms_event'=>$smsEvent,'sms_type'=>$smsType,'large_event'=>$large,'large_places'=>$largePlaces,'reader'=>$reader,'username' =>$b['admin_user'],'password'=>$password,'event'=>$event,'places'=>$places],JSON_THROW_ON_ERROR);
+// Independent coupon event in the same disposable fixture. Expiry is derived from actual DB time.
+// No clock/DB mutation: the existing 180-second browser OTP lifetime outlasts this code.
+$couponEvent='00000000-0000-4000-8000-000000009901';
+$c->saveEvent($actor,'1',['id'=>$couponEvent,'version'=>0,'title'=>'آزمایش اعتبار کد تخفیف','venue'=>'سالن آزمایشی','starts_at'=>$start->format('Y-m-d\TH:i'),'ends_at'=>$start->modify('+2 hours')->format('Y-m-d\TH:i'),'capacity'=>8,'slug'=>'qa-coupon-validity','summary'=>'Synthetic','price_irr'=>'125000','publish_open'=>true]);
+$couponType=$c->tariffList($actor,'1',$couponEvent)['tariffs'][0]['id'];
+$clock=(new DateTimeImmutable((string)$db->query('SELECT UTC_TIMESTAMP(6)')->fetchColumn(),new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('Asia/Tehran'));
+$short=$clock->modify('+2 minutes')->format('Y-m-d\TH:i');$long=$clock->modify('+2 hours')->format('Y-m-d\TH:i');
+$c->setDiscountCode($actor,'1',$couponEvent,1,'QA-EXPIRED-118','percent',20,1,$short,false);
+$c->setDiscountCode($actor,'1',$couponEvent,2,'QA-EXHAUSTED-118','percent',20,1,$long,false);
+foreach(['QA-EXPIRED-118','QA-EXHAUSTED-118'] as $code){
+ $q=$c->quotePublic(['event'=>$couponEvent,'type'=>$couponType,'quantity'=>1,'code'=>$code]);
+ if($q['code_applied']!==true||$q['amount_irr']!=='100000'||$q['event_version']!==3)throw new RuntimeException('coupon fixture preflight');
+}
+echo json_encode(['coupon_event'=>$couponEvent,'coupon_type'=>$couponType,'coupon_short_expires'=>$short,'coupon_preflight'=>true,'sms_event'=>$smsEvent,'sms_type'=>$smsType,'large_event'=>$large,'large_places'=>$largePlaces,'reader'=>$reader,'username' =>$b['admin_user'],'password'=>$password,'event'=>$event,'places'=>$places],JSON_THROW_ON_ERROR);

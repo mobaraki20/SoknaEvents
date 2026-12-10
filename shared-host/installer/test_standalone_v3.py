@@ -344,6 +344,32 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             finally:p.evaluate("()=>{window.print=window.__euxOriginalPrint;delete window.__euxOriginalPrint;delete window.__euxPrint;window.dispatchEvent(new Event('afterprint'));}")
             expect(p.locator('#report-print-snapshot')).to_have_count(0)
             check(db+' freshly authorized CSV and print snapshot '+('financial' if financial else 'restricted reader'),reads==[eid,eid])
+            # REP-02: actual authenticated summary responses, with artificial page lifecycle timing only.
+            p.evaluate("""()=>{const q=window.__euxExportDelta={fetch:window.fetch,click:HTMLAnchorElement.prototype.click,print:window.print,ready:Object.getOwnPropertyDescriptor(document.fonts,'ready'),downloads:0,prints:0,gate:null,seen:false};
+                HTMLAnchorElement.prototype.click=function(){if(this.download==='event-summary.csv'){q.downloads++;return;}return q.click.call(this);};window.print=()=>q.prints++;
+                window.fetch=async(...args)=>{const res=await q.fetch(...args);const u=new URL(String(args[0]),location.href);if(q.gate&&(u.pathname.endsWith('/api/report/summary')||u.searchParams.get('route')==='report/summary')){q.seen=true;await q.gate;}return res;};}""")
+            try:
+                for control,kind in [('report-csv','visibility'),('report-print','pagehide')]:
+                    p.evaluate("()=>{const q=window.__euxExportDelta;q.seen=false;q.gate=new Promise(resolve=>q.release=resolve);}")
+                    p.locator('#'+control).click();p.wait_for_function('window.__euxExportDelta.seen')
+                    p.evaluate("""kind=>{if(kind==='visibility'){Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'));delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));}else window.dispatchEvent(new Event('pagehide'));
+                        const q=window.__euxExportDelta;q.release();q.gate=null;}""",kind)
+                    expect(p.locator('#report')).to_have_attribute('aria-busy','false');expect(p.locator('#report')).to_be_visible()
+                    assert p.evaluate("()=>{const q=window.__euxExportDelta;return q.downloads===0&&q.prints===0&&!document.querySelector('#report-print-snapshot');}")
+                # Freeze font readiness after the installed print snapshot is constructed.
+                p.evaluate("()=>{const q=window.__euxExportDelta;Object.defineProperty(document.fonts,'ready',{value:new Promise(resolve=>q.fontRelease=resolve),configurable:true});}")
+                p.locator('#report-print').click();expect(p.locator('#report-print-snapshot')).to_have_count(1)
+                p.evaluate("""()=>{const q=window.__euxExportDelta;window.dispatchEvent(new Event('pagehide'));q.fontRelease();if(q.ready)Object.defineProperty(document.fonts,'ready',q.ready);else delete document.fonts.ready;}""")
+                expect(p.locator('#report')).to_have_attribute('aria-busy','false');expect(p.locator('#report-print-snapshot')).to_have_count(0)
+                assert p.evaluate("()=>{const q=window.__euxExportDelta;return q.downloads===0&&q.prints===0&&!document.body.classList.contains('report-print-active');}")
+                assert reads==[eid]*5
+                check(db+' REP-02 actual summary lifecycle and font-wait cancellation suppress stale CSV and print for '+('financial' if financial else 'restricted reader'),True)
+            finally:
+                p.evaluate("""()=>{const q=window.__euxExportDelta;if(!q)return;q.release?.();q.fontRelease?.();window.fetch=q.fetch;HTMLAnchorElement.prototype.click=q.click;window.print=q.print;if(q.ready)Object.defineProperty(document.fonts,'ready',q.ready);else delete document.fonts.ready;delete window.__euxExportDelta;window.dispatchEvent(new Event('afterprint'));}""")
+            with p.expect_download() as downloaded:p.locator('#report-csv').click()
+            csv_text=Path(downloaded.value.path()).read_text(encoding='utf-8-sig')
+            assert 'ظرفیت کل' in csv_text and 'رویداد آزمایشی ساده' in csv_text and ('دریافتی خالص' in csv_text)==financial and reads==[eid]*6
+            check(db+' REP-02 fresh authorized CSV works after cancelled export '+('financial' if financial else 'restricted reader'),True)
         finally:p.remove_listener('request',record)
     page.goto(url);expect(page.locator('#public-status')).to_have_text('فعلاً رویدادی منتشر نشده است.');expect(page.locator('#manage-entry')).to_be_visible();check(db+' root public even with manager session',page.locator('#login').count()==0);page.locator('#manage-entry').click();expect(page.locator('#new')).to_be_visible()
     page.locator('#new').click();expect(page.locator('#editor')).to_be_visible();expect(page.locator('#overview')).to_be_hidden();page.locator('#title').fill('رویداد آزمایشی ساده');page.locator('#venue').fill('سالن نمونه');page.locator('#capacity').fill('30');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('افزایش')).click();expect(page.locator('#capacity')).to_have_value('31');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('کاهش')).click();expect(page.locator('#capacity')).to_have_value('30')
@@ -962,6 +988,53 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         guest.wait_for_function("document.querySelector('.topbar .context img').complete&&document.querySelector('.topbar .context img').src.includes('brand-icon.png')")
         check(db+' BRD-01 explicit removal restores default mark and prior public settings in fresh view',True)
     finally:guestctx.close()
+    # ADM-02: separate real group in the same disposable admission window after earlier exact-count checks.
+    delta_hold=api('hold',{'event':eid,'type':cat['types'][0]['id'],'first':'گروه آزمایشی','last':'رسید ناسازگار','phone':None,'source':'in_person','quantity':3,'key':uuid.uuid4().hex})
+    delta_res=delta_hold['reservation_id'];assert delta_hold['quantity']==3
+    confirmed=api('confirm',{'event':eid,'reservation':delta_res,'amount_irr':delta_hold['amount_irr'],'method':'cash','reference':None,'key':uuid.uuid4().hex});assert confirmed['status']=='confirmed'
+    delta_token=api('ticket/retrieve',{'event':eid,'reservation':delta_res})['token']
+    page.goto(urllib.parse.urljoin(url,shortcuts['staff']));expect(page.locator('#event')).to_have_value(eid);manual_source(page)
+    page.locator('#token').fill(delta_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('معتبر');expect(page.locator('#remaining-limit')).to_have_text('۳')
+    delta_relay=ctx.new_page();delta_relay.goto(asset('events-public.html'));delta_calls=[];outcome_calls=[]
+    def delta_url(value):
+        u=urllib.parse.urlsplit(value);return u.path.endswith('/api/qr/admit') or urllib.parse.parse_qs(u.query).get('route')==['qr/admit']
+    def outcome_trace(req):
+        u=urllib.parse.urlsplit(req.url)
+        if req.method=='POST' and (u.path.endswith('/api/qr/outcome') or urllib.parse.parse_qs(u.query).get('route')==['qr/outcome']):outcome_calls.append(req.post_data_json)
+    def wrong_delta(route):
+        assert not delta_calls and route.request.method=='POST'
+        request=route.request;body=request.post_data_json
+        assert body['event']==eid and body['quantity']==1 and body['expected_admitted']==0
+        headers={k:v for k,v in request.all_headers().items() if k.lower() in ('content-type','x-csrf-token','x-sokna-ui-release')}
+        result=delta_relay.evaluate("""async ({url,headers,body})=>{if(new URL(url).origin!==location.origin)throw Error('wrong origin');const r=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body});return {status:r.status,body:await r.json()};}""",{'url':request.url,'headers':headers,'body':request.post_data})
+        assert result['status']==200 and result['body']=={'reservation_id':delta_res,'admitted':1,'remaining':2}
+        delta_calls.append({'event':body['event'],'key':body['key']})
+        route.fulfill(status=200,content_type='application/json',body=json.dumps(dict(result['body'],admitted=2,remaining=1)))
+    page.on('request',outcome_trace);page.route(delta_url,wrong_delta)
+    try:
+        page.locator('#qty').fill('۱');page.locator('#admit button[type=submit]').click()
+        expect(page.locator('#admission-pending')).to_be_visible();expect(page.locator('#reconcile')).to_be_focused();expect(page.locator('#admit')).to_be_hidden();expect(page.locator('#result')).to_be_hidden()
+        assert len(delta_calls)==1 and not outcome_calls
+        assert page.evaluate("(q)=>{const k=location.pathname.replace(/[^/]+$/, '')+'events-staff-unresolved';return sessionStorage.getItem(k)===JSON.stringify(q);}",delta_calls[0])
+        view=page.viewport_size
+        for width in (390,1440):
+            page.set_viewport_size({'width':width,'height':900});expect(page.locator('#reconcile')).to_be_focused();page.locator('#reconcile').scroll_into_view_if_needed()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+            if evidence is not None:page.screenshot(path=str(evidence/(db+'-adm02-delta-pending-'+str(width)+'.png')),animations='disabled')
+        page.set_viewport_size(view)
+        page.unroute(delta_url,wrong_delta);page.locator('#reconcile').click();expect(page.locator('#admission-pending')).to_be_hidden();expect(page.locator('#camera')).to_be_focused()
+        assert outcome_calls==delta_calls
+        actual=api('qr/preview',{'event':eid,'token':delta_token});assert actual['status']=='partial' and actual['admitted']==1 and actual['remaining']==2 and len(actual['recent_admissions'])==1
+        manual_source(page);page.locator('#token').fill(delta_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('پذیرش جزئی');expect(page.locator('#remaining-limit')).to_have_text('۲')
+        view=page.viewport_size
+        for width in (390,1440):
+            page.set_viewport_size({'width':width,'height':900});expect(page.locator('#result-heading')).to_be_focused();page.locator('#result-heading').scroll_into_view_if_needed()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+            if evidence is not None:page.screenshot(path=str(evidence/(db+'-adm02-delta-recovered-'+str(width)+'.png')),animations='disabled')
+        page.set_viewport_size(view)
+        check(db+' ADM-02 actual one-person commit with wrong HTTP delta preserves exact pending receipt and reconciles without repeated admission',len(delta_calls)==1 and len(outcome_calls)==1)
+    finally:
+        page.unroute(delta_url,wrong_delta);page.remove_listener('request',outcome_trace);delta_relay.close()
     # Bounded ordinary reservation fixture, independent from the recovery-inventory fixture.
     # Use the same normal manager create/hold path; do not confirm payment or send SMS.
     if db=='sz_v3_browser_direct':
