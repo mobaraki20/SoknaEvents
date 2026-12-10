@@ -540,7 +540,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
       rp=context.new_page();rp.goto(base+"/reports.html")
       expect(rp.locator("#event")).to_be_visible(timeout=15000);rp.locator("#event").select_option(history_event)
       rp.locator("#sms-open").click();root=rp.locator("#sms-history");rows=root.locator("[data-sms-rows] .reservation-row")
-      expect(rows).to_have_count(20);expect(rows.first).to_contain_text("0916*****03");expect(root.locator("h2")).to_contain_text("صفحه ۱")
+      expect(rows).to_have_count(20);expect(rows.first).to_contain_text("0916*****03");expect(root.locator("h2")).to_contain_text("صفحه ۱");expect(root.locator("h2")).to_be_focused()
       requested=[];fail=[True];mutations=[]
       def trace(req):
        if req.method=="POST" and req.url.endswith(("/api/sms/refresh","/api/customer/sms-send","/api/customer/sms-refresh")):mutations.append(req.url)
@@ -570,6 +570,9 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
       assert "09160000003" not in root.inner_text() and not mutations
       check("REP-05 installed exact SMS page retry and event isolation with "+role,True)
       check("REP-05 visible page number and successful keyboard focus across exact pages with "+role,True)
+      before_close=list(requested);root.locator("[data-sms-close]").click();expect(root).to_be_hidden();expect(rp.locator("#sms-open")).to_be_focused();expect(rows).to_have_count(0)
+      assert requested==before_close and not mutations
+      check("REP-05 closes to original opener without additional read or mutation with "+role,True)
       rp.close()
      sms_pages(mgr,csrf,"manager")
      sc=browser.new_context(ignore_https_errors=True,accept_downloads=True);ss=api(sc,"session");ss=api(sc,"login",manager["reader"],ss["csrf"])

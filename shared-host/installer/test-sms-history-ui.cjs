@@ -2,7 +2,8 @@
 // Actual renderer with synthetic DOM and read-only responses. No provider or database access.
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 let focused=null,frames=[],checks=0;
-class Element{constructor(){this.children=[];this.textContent='';this.hidden=false;this.disabled=false;}
+class Element{constructor(){this.children=[];this.textContent='';this.hidden=false;this.disabled=false;this.isConnected=true;}
+ closest(){return this.hidden?this:null;}getClientRects(){return this.hidden?[]:[{}];}
  append(...items){this.children.push(...items);}replaceChildren(...items){this.children=items;}focus(){focused=this;}}
 const names=['h2','summary','rows','note','next','first','refresh','close'];const els=Object.fromEntries(names.map(k=>[k,new Element()]));
 els.h2.textContent='سوابق پیامک بلیت';els.refresh.textContent='به‌روزرسانی سوابق';
@@ -40,5 +41,13 @@ async function click(k){task=null;await els[k].onclick();await task;while(frames
  check('new scope resets heading ordinal and preserves label',()=>assert.equal(els.h2.textContent,'سوابق پیامک بلیت · رزرو دیگر · صفحه ۱'));
  let release;defer=new Promise(r=>release=r);const old=report.open(event,null);await report.open(other,reservation);const count=els.rows.children.length;release();await old;check('late response from old scope ignored',()=>{assert.equal(els.rows.children.length,count);assert.equal(root.hidden,false);eq(calls.at(-1),{...first,event:other,reservation});});
  check('all operations remain reads with scoped cursor and no provider calls',()=>assert.ok(calls.every(b=>Object.keys(b).sort().join(',')==='before,before_id,event,limit,reservation')));
+ const openerA=new Element(),openerB=new Element(),elsewhere=new Element();
+ const flush=()=>{while(frames.length)frames.shift()();};
+ await report.open(event,null,'',openerA);flush();check('explicit open focuses the visible report heading',()=>assert.equal(focused,els.h2));
+ let reads=calls.length;await click('close');check('explicit close restores original event opener without reading or retaining rows',()=>{assert.equal(focused,openerA);assert.equal(calls.length,reads);assert.equal(root.hidden,true);assert.equal(els.rows.children.length,0);});
+ await report.open(other,reservation,'رزرو دیگر',openerB);flush();await click('close');check('reservation history closes to its own opener',()=>assert.equal(focused,openerB));
+ for(const field of ['isConnected','disabled','hidden']){const invalid=new Element();await report.open(event,null,'',invalid);flush();invalid[field]=field==='isConnected'?false:true;elsewhere.focus();await click('close');check('close does not focus '+field+' invalid opener',()=>assert.equal(focused,elsewhere));}
+ await report.open(event,null,'',openerA);flush();elsewhere.focus();report.clear();check('external scope clear does not steal focus',()=>assert.equal(focused,elsewhere));
+ let finish;defer=new Promise(r=>finish=r);const loading=report.open(event,null,'',openerA);await click('close');finish();await loading;flush();check('late response after close cannot reopen or steal focus',()=>{assert.equal(root.hidden,true);assert.equal(focused,openerA);assert.equal(els.rows.children.length,0);});
  console.log(`SMS_HISTORY_LOCAL_UI_PASS ${checks}`);
 })().catch(e=>{console.error(e);process.exitCode=1;});

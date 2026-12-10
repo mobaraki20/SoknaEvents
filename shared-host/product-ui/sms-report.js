@@ -29,8 +29,8 @@ window.SoknaSmsReport=(()=>{
     first.hidden=before===null;if(r.rows.length===20){const x=r.rows.at(-1);cursor=[x.created_at,x.id,page+1];next.hidden=false;}if(focusPage)requestAnimationFrame(()=>{if(scope===s&&position===requested)heading.focus();});
    }catch(e){if(scope!==s||position!==requested)return;summary.replaceChildren();rows.replaceChildren();next.hidden=true;first.hidden=before===null;refresh.textContent='فقط بازخوانی همین صفحه';note.textContent=e.status===403?'مجوز مشاهده سوابق پیامک را ندارید.':'دریافت سوابق همین صفحه ناموفق بود؛ فقط همین صفحه را دوباره بخوانید.';requestAnimationFrame(()=>{if(scope===s&&position===requested&&!refresh.disabled)refresh.focus();});}
   }
-  next.onclick=()=>{if(cursor)run(()=>load(...cursor,true));};first.onclick=()=>run(()=>load(null,null,1,true));refresh.onclick=()=>run(()=>load(...position));root.querySelector('[data-sms-close]').onclick=clear;
-  return {clear,open:(event,reservation,label='')=>{clear();scope={event,reservation,heading:label?initialHeading+' · '+label:initialHeading};return load();}};
+  next.onclick=()=>{if(cursor)run(()=>load(...cursor,true));};first.onclick=()=>run(()=>load(null,null,1,true));refresh.onclick=()=>run(()=>load(...position));root.querySelector('[data-sms-close]').onclick=()=>{const opener=scope?.opener;clear();if(opener?.isConnected&&!opener.disabled&&!opener.closest('[hidden],[inert]')&&opener.getClientRects().length)opener.focus();};
+  return {clear,open:(event,reservation,label='',opener=null)=>{clear();scope={event,reservation,heading:label?initialHeading+' · '+label:initialHeading,opener};return load(null,null,1,!!opener);}};
  }
  return {create};
 })();
