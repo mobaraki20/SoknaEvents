@@ -254,7 +254,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     expect(page.locator("#customer-event" if seat_mode else "#customer-quantity")).to_be_focused()
     expect(page.locator("#customer-first")).to_have_value("مریم");expect(page.locator("#customer-last")).to_have_value("آزمایشی")
     expect(page.locator("#customer-consent")).to_be_hidden();assert selection_calls==["quote","quote"]
-    page.locator("#customer-quote-note").scroll_into_view_if_needed();capture(page,"buyer-capacity-rejected")
+    assert page.locator("#customer-quote-note").evaluate("(e,assigned)=>assigned?e.previousElementSibling.id==='customer-event':e.previousElementSibling.classList.contains('customer-tariff-fields')",seat_mode)
+    capture(page,"buyer-capacity-rejected","#customer-event" if seat_mode else "#customer-quantity")
     page.unroute("**/api/customer/quote");page.remove_listener("request",trace_selection)
     check("PUB-03 invalid coupon real rejection and capacity response fixture preserve inputs with no hold",True)
     page.locator("#customer-quote button[type=submit]").click();expect(page.locator("#customer-consent")).to_be_visible()
@@ -321,7 +322,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     page.remove_listener("request",trace_negative);check("PUB-04/05 expired, review and failed read response fixtures fence payment and preserve exact proof without mutation",True)
     page.route("**/api/customer/payment-start",lambda r:r.abort("failed"))
     page.locator("#customer-pay").click();expect(page.locator("#customer-payment-note")).to_contain_text("نتیجه پرداخت قطعی نیست")
-    expect(page.locator("#customer-pay")).to_be_hidden();expect(page.locator("#customer-booking-refresh")).to_be_focused();capture(page,"buyer-payment-uncertain","#customer-booking-refresh");page.unroute("**/api/customer/payment-start")
+    expect(page.locator("#customer-pay")).to_be_hidden();expect(page.locator("#customer-booking-refresh")).to_be_focused();expect(page.locator("#customer-note")).to_contain_text("درخواست پرداخت تازه‌ای ارسال نکنید");expect(page.locator("#customer-note")).not_to_contain_text("دوباره تلاش کنید");capture(page,"buyer-payment-uncertain","#customer-booking-refresh");page.unroute("**/api/customer/payment-start")
     page.locator("#customer-payment-refresh").click();expect(page.locator("#customer-payment-note")).to_contain_text("درخواست پرداخت ثبت نشده است")
     expect(page.locator("#customer-pay")).to_be_visible();check("read-only no-intent result enables only same booking payment after pre-dispatch failure",not external)
     # Real gateway preparation commits once, then its HTTP response is lost.
@@ -374,7 +375,9 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      expect(page.locator("#ticket-message")).to_contain_text("تصویر کامل آماده نیست")
      expect(page.locator("#ticket-full")).to_have_attribute("data-ready","false")
      expect(page.locator("#ticket-text-file")).to_be_visible();expect(page.locator("#ticket-download")).to_be_visible()
-     page.locator("#ticket-text-file").scroll_into_view_if_needed();capture(page,"buyer-ticket-fallback")
+     page.locator("#ticket-full").press("Enter");expect(page.locator("#ticket-text-file")).to_be_focused()
+     assert page.locator("#ticket-text-file").evaluate("e=>e.matches(':focus-visible')&&getComputedStyle(e).outlineStyle!=='none'&&parseFloat(getComputedStyle(e).outlineWidth)>=2")
+     capture(page,"buyer-ticket-fallback","#ticket-text-file")
      with page.expect_download() as dl:page.locator("#ticket-text-file").click()
      text_out=Path(dl.value.path()).read_text(encoding="utf-8-sig");assert dl.value.suggested_filename=="sokna-ticket-complete.txt" and "کد پذیرش (محرمانه)" in text_out
      with page.expect_download() as dl:page.locator("#ticket-download").click()
