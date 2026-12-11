@@ -645,10 +645,15 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         # Open a third slot for a true landscape poster, preserving the previous layout proof.
         removed_asset=order[-1];page.once('dialog',lambda dialog:dialog.accept());item(removed_asset).get_by_role('button',name='حذف تصویر',exact=True).click()
         expect(item(removed_asset)).to_have_count(0);expect(page.locator('#media-upload')).to_be_enabled();arranged=api('media/list',{'event':media_id});order.remove(removed_asset)
-        horizontal=graphic(1000,600,'نشست هنری سکنا','image/jpeg')
+        # Oversized dimensions are reduced in the browser; never transmit the oversized original.
+        horizontal=graphic(5000,3000,'نشست هنری سکنا','image/jpeg')
+        assert len(horizontal)>0
+        malformed=b'not an image';page.locator('#media-file').set_input_files({'name':'invalid.png','mimeType':'image/png','buffer':malformed})
+        expect(page.locator('#media-upload-status')).to_contain_text('آماده نشد');assert api('media/list',{'event':media_id})==arranged
         before_batch=len(media_writes)
         page.locator('#media-file').set_input_files([{'name':'poster-fa.png','mimeType':'image/png','buffer':portrait},{'name':'horizontal.jpg','mimeType':'image/jpeg','buffer':horizontal},{'name':'phone-rotated.jpg','mimeType':'image/jpeg','buffer':rotated}])
         expect(page.locator('#media-preview img')).to_have_count(3);expect(page.locator('#media-selection-status')).to_contain_text('هنوز ذخیره نشده است')
+        expect(page.locator('#media-preview')).to_contain_text('آماده ارسال');assert page.locator('#media-form').evaluate("el=>Boolean(el.compareDocumentPosition(document.getElementById('media-images')) & Node.DOCUMENT_POSITION_FOLLOWING)")
         assert len(media_writes)==before_batch and api('media/list',{'event':media_id})==arranged
         shot('event-media-multiple-preview')
         page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
@@ -657,7 +662,8 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         batch=api('media/list',{'event':media_id});assert batch['version']==arranged['version']+3 and media_writes[before_batch:]==['media/upload']*3
         public=api('public/media')['images'];new_ids=[x['id'] for x in batch['images'] if x['id'] not in order]
         dims={x['id']:(x['width'],x['height']) for x in public if x['id'] in new_ids}
-        assert dims[new_ids[0]]==(720,1000) and dims[new_ids[1]]==(1000,600) and dims[new_ids[2]]==(600,1000)
+        assert dims[new_ids[0]]==(720,1000) and dims[new_ids[1]]==(1600,960) and dims[new_ids[2]]==(600,1000)
+        check(db+' EVT-03 oversized 15MP image prepared before upload; malformed selection rejected without write; form before album',True)
         check(db+' EVT-03 three varied previewed files uploaded once each with exact receipt versions and phone orientation',True)
         page.locator('#media-close').click();expect(media_opener).to_be_focused()
         guest_media_ctx=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900});guest_media=guest_media_ctx.new_page()
@@ -1570,6 +1576,65 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         report=api('report/summary',{'event':rid})
         assert report['held_people']==3 and report['confirmed_people']==0 and report['finance']==base_report['finance']
         check(db+' REG-03 staff manual discount and code hold exact price and durable row without financial confirmation',True)
+        # REG-01/02 delta: reuse the existing genuine limited identity, with three
+        # isolated disposable events (two allowed, one inaccessible). Keep earlier
+        # accepted manager and staff controls unchanged.
+        fresh=[]
+        for i in range(3):
+            title='آزمایش محدوده ثبت‌نام '+str(i+1)
+            page.goto(asset('events.html',manage='1'));expect(page.locator('#new')).to_be_visible()
+            page.locator('#new').click();page.locator('#title').fill(title);page.locator('#venue').fill('سالن نمونه')
+            page.locator('#capacity').fill('5');page.locator('#price').fill('650000')
+            page.locator('#start-date summary').click();page.locator('#start-date').get_by_role('button',name='ماه بعد').click();page.locator('#start-date .jalali-grid button').first.click()
+            page.locator('#start-time-hour').select_option('17');page.locator('#end-time-hour').select_option('19')
+            page.once('dialog',lambda d:d.accept());page.locator('#save-publish').click();expect(page.locator('#cards')).to_contain_text(title)
+            fresh.append(next(x['id'] for x in api('manage/list',{})['events'] if x['title']==title))
+        event_a,event_b,forbidden_event=fresh
+        u=next(x for x in api('iam/lifecycle/list',{})['users'] if x['username']==staff)
+        api('iam/lifecycle/role',{'manager_username':cfg['admin_user'],'manager_password':cfg['admin_password'],'target':u['id'],'expected':u['epoch'],'role':roles['stage-registration'],'events':[event_a,event_b]})
+        limited=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+        try:
+            p=limited.new_page();p.goto(asset('registration.html'));expect(p.locator('#login')).to_be_visible()
+            p.locator('#username').fill(staff);p.locator('#password').fill('Synthetic staff password 1405!');p.locator('#login button').click();expect(p.locator('#work')).to_be_visible()
+            caps=p.evaluate("async()=>await fetch('api/session').then(r=>r.json())")
+            assert caps['authenticated'] and caps['nav_registration'] and not caps['nav_reports'] and not caps.get('ticket_management',False)
+            expect(p.locator('#event option[value="'+event_a+'"]')).to_have_count(1);expect(p.locator('#event option[value="'+event_b+'"]')).to_have_count(1);expect(p.locator('#event option[value="'+forbidden_event+'"]')).to_have_count(0)
+            before={e:api('report/summary',{'event':e}) for e in fresh}
+            assert all(x['held_people']==0 and x['confirmed_people']==0 for x in before.values())
+            p.locator('#event').select_option(event_a);expect(p.locator('#hold')).to_be_visible()
+            p.locator('#first').fill('آزمایش نقش محدود');p.locator('#last').fill('رد ظرفیت و رسید');p.locator('#source').select_option('in_person');p.locator('#quantity').fill('6')
+            writes=[];receipts=[]
+            def trace_limited(req):
+                if req.method=='POST' and reg_url(req.url,'hold'):writes.append(req.post_data_json)
+                if req.method=='POST' and reg_url(req.url,'registration/receipt'):receipts.append(req.post_data_json)
+            p.on('request',trace_limited)
+            with p.expect_response(lambda r:reg_response(r,'hold')) as rejected:
+                p.locator('#submit-hold').click()
+            assert rejected.value.status==409 and rejected.value.json()=={'error':'capacity_insufficient'}
+            expect(p.locator('#note')).to_contain_text('ظرفیت کافی نیست');expect(p.locator('#pending-review')).to_be_hidden();expect(p.locator('#submit-hold')).to_be_enabled();expect(p.locator('#first')).to_have_value('آزمایش نقش محدود');expect(p.locator('#last')).to_have_value('رد ظرفیت و رسید')
+            assert len(writes)==1 and not receipts and api('report/summary',{'event':event_a})==before[event_a]
+            p.locator('#quantity').fill('1')
+            p.evaluate("""()=>{const q=window.__scopedRegDelta={original:window.fetch,count:0};window.fetch=async(...args)=>{const u=new URL(String(args[0]),location.href),r=await q.original(...args);if((u.pathname.endsWith('/api/hold')||u.searchParams.get('route')==='hold')&&args[1]?.method==='POST'){q.count++;if(q.count===1){q.body=JSON.parse(args[1].body);q.status=r.status;q.result=await r.clone().json();throw Error('QA lost actual response');}}return r;};}""")
+            p.locator('#submit-hold').click();expect(p.locator('#pending-review-check')).to_be_enabled()
+            lost=p.evaluate("()=>({body:window.__scopedRegDelta.body,status:window.__scopedRegDelta.status,result:window.__scopedRegDelta.result})")
+            assert lost['status']==200 and lost['result']['status']=='held' and lost['result']['quantity']==1 and lost['result']['amount_irr']=='6500000'
+            assert len(writes)==2 and writes[0]['key']!=writes[1]['key'] and writes[1]==lost['body'] and lost['body']['event']==event_a
+            marker={'event':event_a,'key':lost['body']['key']};read_marker="JSON.parse(sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1'))"
+            assert p.evaluate(read_marker)==marker;expect(p.locator('#submit-hold')).to_be_disabled()
+            p.once('dialog',lambda d:d.accept());p.locator('#event').select_option(event_b);expect(p.locator('#event')).to_have_value(event_b);expect(p.locator('#pending-review')).to_be_visible();expect(p.locator('#submit-hold')).to_be_disabled();assert p.evaluate(read_marker)==marker
+            if evidence is not None:p.screenshot(path=str(evidence/(db+'-scoped-reg-other-event-pending.png')),animations='disabled')
+            p.locator('#pending-review-check').click();expect(p.locator('#pending-review')).to_be_hidden();expect(p.locator('#event')).to_have_value(event_a);expect(p.locator('#note')).to_contain_text('رسید ثبت درخواست قبلی تأیید شد')
+            assert receipts==[{'event':event_a,'operation':'hold','key':marker['key'],'reservation':None}] and len(writes)==2 and p.evaluate(read_marker) is None
+            rows=api('registration/page',{'event':event_a,'after':None,'limit':20,'query':'آزمایش نقش محدود رد ظرفیت و رسید'})['rows']
+            assert len(rows)==1 and rows[0]['id']==lost['result']['reservation_id'] and rows[0]['status']=='held' and rows[0]['amount_irr']=='6500000'
+            for e in fresh:
+                report=api('report/summary',{'event':e});assert report['held_people']==(1 if e==event_a else 0) and report['confirmed_people']==0 and report['finance']==before[e]['finance']
+            forbidden=p.evaluate("""async event=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/registration/catalog',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify({event})});return r.status}""",forbidden_event)
+            assert forbidden==403
+            if evidence is not None:p.screenshot(path=str(evidence/(db+'-scoped-reg-exact-receipt.png')),animations='disabled')
+            check(db+' REG-01/02 limited registration rejects capacity and restores exact original receipt across allowed event switch without replay or foreign access',True)
+        finally:limited.close()
+
 
 
 def independent_browser(ctx,url,db,check,evidence):
