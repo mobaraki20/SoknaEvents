@@ -558,9 +558,9 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         media_writes=[]
         def media_trace(req):
             route=urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query).get('route',[''])[0]
-            if req.method=='POST' and route in ('media/upload','media/remove'):media_writes.append(route)
-        page.on('request',media_trace);page.route(media_list_url,lambda route:route.abort('failed'));media_card.get_by_role('button',name='تصاویر',exact=True).click();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-read-retry')).to_be_enabled();expect(page.locator('#media-upload')).to_be_disabled();expect(page.locator('#media-file')).to_be_disabled();expect(page.locator('#media-images .media-item')).to_have_count(0);expect(page.locator('#media-read-retry')).to_be_focused();assert not media_writes;shot('event-media-read-outage')
-        page.unroute(media_list_url);page.locator('#media-read-retry').click();expect(page.locator('#media-read-retry')).to_be_hidden();expect(page.locator('#media-upload')).to_be_enabled();expect(page.locator('#media-title')).to_be_focused();assert api('media/list',{'event':media_id})==media_before and not media_writes;check(db+' EVT-03 media list retry is read-only and writes stay locked until authoritative list',True)
+            if req.method=='POST' and route in ('media/upload','media/remove','media/layout'):media_writes.append(route)
+        page.on('request',media_trace);page.route(media_list_url,lambda route:route.abort('failed'));media_card.get_by_role('button',name='تصاویر',exact=True).click();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-read-retry')).to_be_enabled();expect(page.locator('#media-upload')).to_be_disabled();expect(page.locator('#media-file')).to_be_disabled();expect(page.locator('#media-images .media-item')).to_have_count(0);expect(page.locator('#media-read-retry')).to_be_focused();assert not media_writes;expect(page.locator('#note')).to_be_hidden();expect(page.locator('#media-read-status')).to_contain_text('دریافت فهرست تصاویر ممکن نشد');shot('event-media-read-outage')
+        page.unroute(media_list_url);page.locator('#media-read-retry').click();expect(page.locator('#media-read-retry')).to_be_hidden();expect(page.locator('#media-upload')).to_be_enabled();expect(page.locator('#media-title')).to_be_focused();assert api('media/list',{'event':media_id})==media_before and not media_writes;expect(page.locator('#note')).to_be_hidden();expect(page.locator('#media-read-status')).not_to_contain_text('دریافت فهرست تصاویر ممکن نشد');check(db+' EVT-03 media list retry is read-only and writes stay locked until authoritative list',True)
         image=page.evaluate("""()=>{const c=document.createElement('canvas');c.width=128;c.height=128;const x=c.getContext('2d');x.fillStyle='#267b75';x.fillRect(0,0,128,128);return c.toDataURL('image/png').split(',')[1]}""");page.locator('#media-file').set_input_files({'name':'synthetic-cover.png','mimeType':'image/png','buffer':base64.b64decode(image)});page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click();expect(page.locator('#media-images .media-item')).to_have_count(1);expect(page.locator('#media-upload')).to_be_enabled();stored=api('media/list',{'event':media_id});assert stored['version']==media_before['version']+1 and len(stored['images'])==1 and stored['images'][0]['role']=='cover' and media_writes==['media/upload'];shot('event-media-cover')
         # A cover replacement is explicit and cancellation performs no mutation.
         expect(page.locator('#media-upload')).to_have_text('جایگزینی تصویر شاخص')
@@ -602,6 +602,78 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         page.locator('#media-close').click();expect(media_opener).to_be_focused()
         assert media_writes==writes_before_close
         check(db+' EVT-03 exact media opener and heading focus across error retry and rebuilt event list without additional mutation',True)
+        # Media delta: use the same seven existing assets, not a second upload.
+        media_opener.press('Enter');expect(page.locator('#media-title')).to_be_focused()
+        prior=api('media/list',{'event':media_id});order=[m['id'] for m in prior['images']];assert len(order)==7
+        def item(mid):return page.locator('#media-images [data-asset="'+mid+'"]')
+        def choose_cover(mid):
+            page.once('dialog',lambda dialog:dialog.accept());item(mid).get_by_role('button',name=re.compile('^انتخاب به‌عنوان شاخص')).click()
+            expect(page.locator('#media-images .media-cover')).to_have_attribute('data-asset',mid);expect(page.locator('#media-upload')).to_be_enabled()
+        choose_cover(order[0]);first=api('media/list',{'event':media_id})
+        assert first['version']==prior['version']+1 and first['images'][0]['role']=='cover' and first['images'][0]['id']==order[0]
+        assert [x['id'] for x in first['images'] if x['role']=='gallery']==order[1:]
+        choose_cover(order[2]);second=api('media/list',{'event':media_id});expected=[order[1],order[0],*order[3:]]
+        assert second['version']==first['version']+1 and second['images'][0]['id']==order[2] and [x['id'] for x in second['images'] if x['role']=='gallery']==expected
+        page.once('dialog',lambda dialog:dialog.accept());item(order[0]).get_by_role('button',name=re.compile('^قبلی')).click()
+        expect(page.locator('#media-images .media-item').nth(1)).to_have_attribute('data-asset',order[0]);expect(page.locator('#media-upload')).to_be_enabled()
+        arranged=api('media/list',{'event':media_id});assert arranged['version']==second['version']+1
+        assert [x['id'] for x in arranged['images'] if x['role']=='gallery']==[order[0],order[1],*order[3:]]
+        assert set(x['id'] for x in arranged['images'])==set(order) and media_writes[len(writes_before_close):]==['media/layout']*3
+        check(db+' EVT-03 cover promotion swap and gallery reorder preserve all original assets and receipt versions',True)
+        # Exact invalid complete-set layouts cannot change version or associations.
+        for invalid_cover,invalid_gallery,v,expected_status in [(order[2],[order[0]]*6,arranged['version'],400),(order[2],[str(uuid.uuid4()),*order[1:2],*order[3:]],arranged['version'],400),(order[2],[order[0],order[1],*order[3:]],arranged['version']-1,409)]:
+            payload={'event':media_id,'version':v,'cover':invalid_cover,'gallery':invalid_gallery,'receipt_key':uuid.uuid4().hex}
+            marker={'key':payload['receipt_key'],'scope':'manage-media','id':media_id,'version':v,'digest':hashlib.sha256(('/api/media/layout\n'+json.dumps(payload,separators=(',',':'))).encode()).hexdigest()}
+            assert api('manage/begin',marker)['pending']==marker
+            rejected=page.evaluate("""async body=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/media/layout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)});return [r.status,await r.json()]}""",payload)
+            assert rejected[0]==expected_status and api('media/list',{'event':media_id})==arranged
+            assert api('manage/fence',marker)['fenced'] is True;api('manage/ack',marker)
+        assert api('manage/pending',{})['pending'] is None
+        check(db+' EVT-03 invalid duplicate foreign and stale media layouts cannot mutate links or version',True)
+        # Re-read after the direct protocol controls before UI writes.
+        page.locator('#media-close').click();expect(media_opener).to_be_focused();media_opener.press('Enter');expect(page.locator('#media-title')).to_be_focused()
+        page.locator('#media-role').select_option('gallery')
+        def graphic(w,h,label,mime):
+            return base64.b64decode(page.evaluate("""({w,h,label,mime})=>{const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');const g=x.createLinearGradient(0,0,w,h);g.addColorStop(0,'#e6d9c4');g.addColorStop(.55,'#789b8d');g.addColorStop(1,'#183b43');x.fillStyle=g;x.fillRect(0,0,w,h);x.strokeStyle='#fff4dc';x.lineWidth=Math.max(2,w/140);x.strokeRect(w*.08,h*.08,w*.84,h*.84);x.fillStyle='#153739';x.fillRect(w*.1,h*.14,w*.8,h*.28);x.fillStyle='#fff4dc';x.font=Math.round(w*.065)+'px sans-serif';x.textAlign='center';x.direction='rtl';x.fillText(label,w/2,h*.26,w*.73);x.font=Math.round(w*.038)+'px sans-serif';x.fillText('سکنا | تجربه‌های تازه',w/2,h*.35,w*.73);for(let i=0;i<7;i++){x.fillStyle=i%2?'#e7bb78':'#244c48';x.beginPath();x.arc(w*(.18+i*.105),h*.67+(i%2)*h*.07,w*.038,0,Math.PI*2);x.fill();}x.fillStyle='#fff4dc';x.fillText('۲۵ دی | ساعت ۱۷',w/2,h*.86,w*.75);return c.toDataURL(mime,.92).split(',')[1]}""",{'w':w,'h':h,'label':label,'mime':mime}))
+        portrait=graphic(720,1000,'ورکشاپ عطرسازی','image/png')
+        landscape=graphic(1000,600,'شب موسیقی سکنا','image/jpeg')
+        import struct
+        # A standard bounded APP1 orientation=6 fixture, no real customer metadata.
+        tiff=b'II'+struct.pack('<HIH',42,8,1)+struct.pack('<HHIHH',0x0112,3,1,6,0)+struct.pack('<I',0)
+        exif=b'Exif\x00\x00'+tiff
+        rotated=landscape[:2]+b'\xff\xe1'+struct.pack('>H',len(exif)+2)+exif+landscape[2:]
+        before_batch=len(media_writes)
+        page.locator('#media-file').set_input_files([{'name':'poster-fa.png','mimeType':'image/png','buffer':portrait},{'name':'phone-rotated.jpg','mimeType':'image/jpeg','buffer':rotated}])
+        expect(page.locator('#media-preview img')).to_have_count(2);expect(page.locator('#media-selection-status')).to_contain_text('هنوز ذخیره نشده است')
+        assert len(media_writes)==before_batch and api('media/list',{'event':media_id})==arranged
+        shot('event-media-multiple-preview')
+        page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
+        expect(page.locator('#media-images .media-item')).to_have_count(9);expect(page.locator('#media-preview')).to_be_hidden();expect(page.locator('#media-operation-hint')).to_contain_text('آلبوم تکمیل است')
+        expect(page.locator('#media-upload-status')).to_be_hidden()
+        batch=api('media/list',{'event':media_id});assert batch['version']==arranged['version']+2 and media_writes[before_batch:]==['media/upload']*2
+        public=api('public/media')['images'];new_ids=[x['id'] for x in batch['images'] if x['id'] not in order]
+        dims={x['id']:(x['width'],x['height']) for x in public if x['id'] in new_ids}
+        assert dims[new_ids[0]]==(720,1000) and dims[new_ids[1]]==(600,1000)
+        check(db+' EVT-03 two previewed files uploaded once each with exact receipt versions and phone orientation',True)
+        page.locator('#media-close').click();expect(media_opener).to_be_focused()
+        guest_media=ctx.new_page()
+        try:
+            guest_media.goto(asset('events-public.html')+'#'+media_event['slug'])
+            expect(guest_media.locator('.public-media-grid button')).to_have_count(8)
+            expect(guest_media.locator('.public-media-cover img')).to_be_visible()
+            poster_button=guest_media.locator('.public-media-grid button').nth(6)
+            for width in (390,1440):
+                guest_media.set_viewport_size({'width':width,'height':900})
+                poster_button.scroll_into_view_if_needed();expect(poster_button).to_be_enabled()
+                assert guest_media.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                if evidence is not None:guest_media.screenshot(path=str(evidence/(db+'-media-public-album-'+str(width)+'.png')),animations='disabled')
+                poster_button.click();expect(guest_media.locator('#media-viewer')).to_be_visible();expect(guest_media.locator('#media-viewer-close')).to_be_focused()
+                expect(guest_media.locator('#media-viewer-image')).to_have_attribute('alt',re.compile('تصویر'))
+                expect(guest_media.locator('#media-viewer-next')).to_be_enabled();guest_media.locator('#media-viewer-next').click();expect(guest_media.locator('#media-viewer-next')).to_be_disabled()
+                if evidence is not None:guest_media.screenshot(path=str(evidence/(db+'-media-public-viewer-'+str(width)+'.png')),animations='disabled')
+                guest_media.keyboard.press('Escape');expect(guest_media.locator('#media-viewer')).to_be_hidden();expect(poster_button).to_be_focused()
+            check(db+' PUB-01 actual public album and viewer preserve responsive fit navigation and Escape focus',True)
+        finally:guest_media.close()
         page.remove_listener('request',media_trace)
     # A committed lifecycle mutation followed by a failed read must never look like an uncommitted write.
     e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id']
