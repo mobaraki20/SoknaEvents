@@ -328,6 +328,14 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             check(db+' '+name+' tablet viewport without page overflow',g['scroll']<=g['width']+1)
             if evidence is not None:page.screenshot(path=str(evidence/(db+'-eux-tablet-'+name+'.png')),full_page=True,animations='disabled')
             page.set_viewport_size(original)
+    def relay_read(relay,request):
+        # Use the same disposable browser context and browser DNS, not Route.fetch's Node resolver.
+        # This is a read of the existing same-origin authorized API, not a bypass of authorization.
+        assert request.method=='POST'
+        headers={k:v for k,v in request.all_headers().items() if k.lower() in ('content-type','x-csrf-token','x-sokna-ui-release')}
+        result=relay.evaluate("""async ({url,headers,body})=>{if(new URL(url).origin!==location.origin)throw Error('wrong origin');const r=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body});return {status:r.status,body:await r.json()};}""",{'url':request.url,'headers':headers,'body':request.post_data})
+        assert result['status']==200
+        return result['body']
     def report_exports(p,financial):
         reads=[]
         def record(req):
@@ -374,12 +382,13 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             # The real database is unchanged; neither invalid screen nor output is accepted.
             def summary_url(value):
                 u=urllib.parse.urlsplit(value);return u.path.endswith('/api/report/summary') or urllib.parse.parse_qs(u.query).get('route')==['report/summary']
+            aggregate_relay=p.context.new_page();aggregate_relay.goto(asset('events-public.html'))
             p.evaluate("""()=>{const q=window.__euxAggregateTest={click:HTMLAnchorElement.prototype.click,print:window.print,downloads:0,prints:0};HTMLAnchorElement.prototype.click=function(){if(this.download==='event-summary.csv'){q.downloads++;return;}return q.click.call(this);};window.print=()=>q.prints++;}""")
             try:
                 for control,kind in [('report-csv','categories'),('report-print','ledger' if financial else 'attendance')]:
                     actual=[]
                     def inconsistent_summary(route):
-                        response=route.fetch();assert response.ok;d=response.json()
+                        d=relay_read(aggregate_relay,route.request)
                         assert d['event']==eid and (d['finance'] is not None)==financial
                         assert d['paid_people']+d['free_people']+d['invited_people']==d['confirmed_people']
                         assert d['remaining_people']==d['confirmed_people']-d['admitted_people']
@@ -388,7 +397,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                         if kind=='categories':bad=dict(d,paid_people=d['paid_people']+1)
                         elif kind=='attendance':bad=dict(d,remaining_people=d['remaining_people']+1)
                         else:bad=dict(d,finance=dict(d['finance'],net_irr=str(int(d['finance']['net_irr'])+1)))
-                        route.fulfill(response=response,json=bad)
+                        route.fulfill(status=200,content_type='application/json',body=json.dumps(bad))
                     p.route(summary_url,inconsistent_summary)
                     try:
                         p.locator('#'+control).click()
@@ -411,7 +420,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                     expect(p.locator('#note')).not_to_contain_text('آمار گزارش ناسازگار است')
                 check(db+' REP-01/02/03 inconsistent real summary response rejected before render or export; authorized recovery '+('financial' if financial else 'restricted reader'),True)
             finally:
-                p.evaluate("()=>{const q=window.__euxAggregateTest;HTMLAnchorElement.prototype.click=q.click;window.print=q.print;delete window.__euxAggregateTest;window.dispatchEvent(new Event('afterprint'));}")
+                p.evaluate("()=>{const q=window.__euxAggregateTest;HTMLAnchorElement.prototype.click=q.click;window.print=q.print;delete window.__euxAggregateTest;window.dispatchEvent(new Event('afterprint'));}");aggregate_relay.close()
         finally:p.remove_listener('request',record)
     page.goto(url);expect(page.locator('#public-status')).to_have_text('فعلاً رویدادی منتشر نشده است.');expect(page.locator('#manage-entry')).to_be_visible();check(db+' root public even with manager session',page.locator('#login').count()==0);page.locator('#manage-entry').click();expect(page.locator('#new')).to_be_visible()
     page.locator('#new').click();expect(page.locator('#editor')).to_be_visible();expect(page.locator('#overview')).to_be_hidden();page.locator('#title').fill('رویداد آزمایشی ساده');page.locator('#venue').fill('سالن نمونه');page.locator('#capacity').fill('30');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('افزایش')).click();expect(page.locator('#capacity')).to_have_value('31');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('کاهش')).click();expect(page.locator('#capacity')).to_have_value('30')
@@ -1040,14 +1049,15 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     def preview_delta_url(value):
         u=urllib.parse.urlsplit(value);return u.path.endswith('/api/qr/preview') or urllib.parse.parse_qs(u.query).get('route')==['qr/preview']
     preview_delta_reads=[];preview_delta_writes=[]
+    preview_relay=ctx.new_page();preview_relay.goto(asset('events-public.html'))
     def preview_delta_trace(req):
         u=urllib.parse.urlsplit(req.url)
         if req.method=='POST' and (u.path.endswith('/api/qr/admit') or urllib.parse.parse_qs(u.query).get('route')==['qr/admit']):preview_delta_writes.append(True)
     def wrong_preview_status(route):
         preview_delta_reads.append(route.request.post_data_json)
-        response=route.fetch();assert response.ok;d=response.json()
+        d=relay_read(preview_relay,route.request)
         assert d['status']=='valid' and d['admitted']==0 and d['remaining']==3
-        route.fulfill(response=response,json=dict(d,status='used') if len(preview_delta_reads)==1 else d)
+        route.fulfill(status=200,content_type='application/json',body=json.dumps(dict(d,status='used') if len(preview_delta_reads)==1 else d))
     page.on('request',preview_delta_trace);page.route(preview_delta_url,wrong_preview_status)
     try:
         page.locator('#token').fill(delta_token);page.locator('#scan button[type=submit]').click()
@@ -1063,7 +1073,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         expect(page.locator('#result-heading')).to_be_focused();assert len(preview_delta_reads)==2 and preview_delta_reads[0]==preview_delta_reads[1] and not preview_delta_writes
         check(db+' ADM-01/02 inconsistent real preview status rejects result and exact read retry does not admit',True)
     finally:
-        page.unroute(preview_delta_url,wrong_preview_status);page.remove_listener('request',preview_delta_trace)
+        page.unroute(preview_delta_url,wrong_preview_status);page.remove_listener('request',preview_delta_trace);preview_relay.close()
     delta_relay=ctx.new_page();delta_relay.goto(asset('events-public.html'));delta_calls=[];outcome_calls=[]
     def delta_url(value):
         u=urllib.parse.urlsplit(value);return u.path.endswith('/api/qr/admit') or urllib.parse.parse_qs(u.query).get('route')==['qr/admit']
