@@ -48,3 +48,5 @@ html[data-theme="dark"] .report-brand-snapshot:not(:empty){background:#fff;color
 
 /* Receipt stays authoritative but does not dominate the reloaded report. */
 #finance-receipt.receipt-read-complete{gap:8px;padding:12px 14px}#finance-receipt.receipt-read-complete h2{font-size:var(--sc-text-md)}#finance-receipt-dismiss{justify-self:start}
+
+.report-export-options{max-width:100%}.report-export-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:8px;min-width:0;border:1px solid var(--sc-border);border-radius:8px;padding:8px}.report-export-fields label{display:flex;align-items:center;gap:8px;min-height:44px;font-weight:400}.report-export-fields label[hidden]{display:none}.report-custom-note{white-space:pre-wrap;overflow-wrap:anywhere}

@@ -429,6 +429,28 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             finally:p.evaluate("()=>{window.print=window.__euxOriginalPrint;delete window.__euxOriginalPrint;delete window.__euxPrint;window.dispatchEvent(new Event('afterprint'));}")
             expect(p.locator('#report-print-snapshot')).to_have_count(0)
             check(db+' freshly authorized CSV and print snapshot '+('financial' if financial else 'restricted reader'),reads==[eid,eid])
+            # Configurable outputs use a fresh authorized report; no hidden financial
+            # or person-level data is introduced by an export choice.
+            p.locator('#report-export-options > summary').click()
+            expect(p.locator('#export-finance-field')).to_be_visible() if financial else expect(p.locator('#export-finance-field')).to_be_hidden()
+            p.locator('#export-capacity').uncheck();p.locator('#export-bookings').uncheck()
+            if financial:p.locator('#export-finance').uncheck()
+            p.locator('#export-title').fill('گزارش منتخب حضور');p.locator('#export-comment').fill('=1+1')
+            with p.expect_download() as downloaded:p.locator('#report-csv').click()
+            selected=Path(downloaded.value.path()).read_text(encoding='utf-8-sig')
+            assert 'گزارش منتخب حضور' in selected and "'=1+1" in selected and 'حاضر' in selected and 'ظرفیت کل' not in selected and 'دریافتی خالص' not in selected
+            p.evaluate("""()=>{window.__euxOriginalPrint=window.print;window.__euxPrint=null;window.print=()=>{const s=document.querySelector('#report-print-snapshot');window.__euxPrint={text:s?.textContent||'',interactive:s?.querySelectorAll('button,input,select,textarea,form').length,finance:!!s?.querySelector('.report-net')};};}""")
+            try:
+                p.locator('#report-print').click();p.wait_for_function('window.__euxPrint!==null')
+                out=p.evaluate('window.__euxPrint');assert 'گزارش منتخب حضور' in out['text'] and 'حضور و پذیرش' in out['text'] and 'ظرفیت کل' not in out['text'] and out['finance'] is False and out['interactive']==0
+            finally:p.evaluate("()=>{window.print=window.__euxOriginalPrint;delete window.__euxOriginalPrint;delete window.__euxPrint;window.dispatchEvent(new Event('afterprint'));}")
+            assert reads==[eid,eid,eid,eid]
+            p.locator('#export-capacity').check();p.locator('#export-bookings').check()
+            if financial:p.locator('#export-finance').check()
+            p.locator('#export-title').fill('');p.locator('#export-comment').fill('');p.locator('#report-export-options > summary').click()
+            # Keep the original trace assertions for the independent lifecycle checks.
+            reads[:]=[eid,eid]
+            check(db+' REP-02/03 selected print and CSV content preserves fresh scope, explicit exclusions and CSV formula safety',True)
             # REP-02: actual authenticated summary responses, with artificial page lifecycle timing only.
             p.evaluate("""()=>{const q=window.__euxExportDelta={fetch:window.fetch,click:HTMLAnchorElement.prototype.click,print:window.print,ready:Object.getOwnPropertyDescriptor(document.fonts,'ready'),downloads:0,prints:0,gate:null,seen:false};
                 HTMLAnchorElement.prototype.click=function(){if(this.download==='event-summary.csv'){q.downloads++;return;}return q.click.call(this);};window.print=()=>q.prints++;
