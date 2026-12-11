@@ -556,7 +556,31 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     page.locator('#event-pending details > summary').click();page.once('dialog',lambda dialog:dialog.accept());page.locator('#event-pending-fence').click();expect(page.locator('#event-pending')).to_be_hidden();expect(page.locator('#new')).to_be_enabled();assert len(delayed)==1
     late=page.evaluate('''async body=>{const s=await fetch('api/session').then(r=>r.json());return (await fetch('api/manage/action',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)})).status;}''',delayed[0]);assert late==409
     check(db+' missing receipt remains unresolved until durable fence; delayed original rejected',api('manage/receipt',{'key':delayed[0]['receipt_key']})['fenced'] is True and next(x for x in api('manage/list',{})['events'] if x['id']==eid)['registration_status']=='open')
-    e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id'];shortcuts={name:page.locator('#cards a.event-shortcut').filter(has_text=label).get_attribute('href') for name,label in [('registration','ثبت‌نام‌ها'),('reports','گزارش فروش'),('staff','پذیرش')]};check(db+' event card carries exact event selection into operational shortcuts',all(h and h.endswith('#event='+eid) for h in shortcuts.values()));cat=api('registration/catalog',{'event':eid});hold=api('hold',{'event':eid,'type':cat['types'][0]['id'],'first':'نمونه','last':'آزمایشی','phone':None,'source':'in_person','quantity':2,'key':uuid.uuid4().hex});res=hold['reservation_id'];api('confirm',{'event':eid,'reservation':res,'amount_irr':'13000000','method':'cash','reference':None,'key':uuid.uuid4().hex});ticket=api('ticket/retrieve',{'event':eid,'reservation':res});token=ticket['token']
+    e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id'];shortcuts={name:page.locator('#cards a.event-shortcut').filter(has_text=label).get_attribute('href') for name,label in [('registration','ثبت‌نام‌ها'),('reports','گزارش فروش'),('staff','پذیرش')]};check(db+' event card carries exact event selection into operational shortcuts',all(h and h.endswith('#event='+eid) for h in shortcuts.values()))
+    # REP-01/03: genuine empty event and zero ledger, before the existing first reservation.
+    empty_report=api('report/summary',{'event':eid})
+    assert empty_report['capacity']==30 and empty_report['available']==30
+    assert all(empty_report[k]==0 for k in ('confirmed_people','held_people','paid_people','free_people','invited_people','confirmed_bookings','held_bookings','admitted_people','remaining_people'))
+    assert empty_report['absent_people'] is None and empty_report['finance'] is not None
+    assert all(empty_report['finance'][k]=='0' for k in ('sales_irr','receipts_irr','refunds_irr','net_irr'))
+    page.goto(urllib.parse.urljoin(url,shortcuts['reports']));expect(page.locator('#report')).to_be_visible();expect(page.locator('#event')).to_have_value(eid)
+    def metric_value(root,label):
+        return page.locator('#'+root+' .report-metric').filter(has=page.get_by_text(label,exact=True)).locator('strong')
+    expect(metric_value('capacity','ظرفیت کل')).to_have_text('۳۰')
+    expect(metric_value('capacity','نفرات قطعی')).to_have_text('۰')
+    expect(metric_value('capacity','ظرفیت آزاد')).to_have_text('۳۰')
+    expect(metric_value('attendance','حاضر')).to_have_text('۰')
+    expect(metric_value('attendance','غایب پس از پایان')).to_have_text('—')
+    expect(metric_value('attendance','نرخ حضور')).to_have_text('—')
+    expect(page.locator('#finance .report-net strong')).to_have_text('۰')
+    for width in (390,1440):
+        prior=page.viewport_size;page.set_viewport_size({'width':width,'height':900})
+        page.locator('#finance-panel').scroll_into_view_if_needed()
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+        if evidence is not None:page.screenshot(path=str(evidence/(db+'-report-zero-ledger-'+str(width)+'.png')),animations='disabled')
+        page.set_viewport_size(prior)
+    check(db+' REP-01/03 actual empty event displays zero capacity usage and zero ledger, undefined absence and rate',True)
+    cat=api('registration/catalog',{'event':eid});hold=api('hold',{'event':eid,'type':cat['types'][0]['id'],'first':'نمونه','last':'آزمایشی','phone':None,'source':'in_person','quantity':2,'key':uuid.uuid4().hex});res=hold['reservation_id'];api('confirm',{'event':eid,'reservation':res,'amount_irr':'13000000','method':'cash','reference':None,'key':uuid.uuid4().hex});ticket=api('ticket/retrieve',{'event':eid,'reservation':res});token=ticket['token']
     for name in ('registration','reports','users','brand','maintenance'):
         page.goto(urllib.parse.urljoin(url,shortcuts[name]) if name in shortcuts else asset(name+'.html'));expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
         if name in ('registration','reports'):
@@ -960,7 +984,99 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         allowed='registration.html' if db=='sz_v3_browser_direct' else 'staff.html'
         p=scoped.new_page();p.goto(asset(allowed));expect(p.locator('#login')).to_be_visible()
         p.locator('#username').fill(staff);p.locator('#password').fill('Synthetic staff password 1405!' if db=='sz_v3_browser_direct' else 'Synthetic changed staff password 1405!');p.locator('#login button').click()
-        expect(p.locator('#work')).to_be_visible();restricted_navigation(p,allowed)
+        expect(p.locator('#work')).to_be_visible();expect(p.locator('#event')).to_have_value(eid)
+        # Operational evidence for the existing limited identities, not another navigation-only test.
+        # All mutations are ordinary synthetic reservations in this already-disposable event.
+        scoped_qty=1 if allowed=='registration.html' else 2
+        scoped_hold=api('hold',{'event':eid,'type':cat['types'][0]['id'],'first':'شاهد نقش محدود','last':'عملیات آزمایشی','phone':None,'source':'in_person','quantity':scoped_qty,'key':uuid.uuid4().hex})
+        scoped_res=scoped_hold['reservation_id'];assert scoped_hold['quantity']==scoped_qty
+        scoped_body={'event':eid,'reservation':scoped_res,'amount_irr':scoped_hold['amount_irr'],'method':'cash','reference':None,'key':uuid.uuid4().hex}
+        def scoped_api(name,body=None,status=200):
+            result=p.evaluate("""async ({name,body})=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/'+name,body===null?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)});return [r.status,await r.json()]}""",{'name':name,'body':body})
+            assert result[0]==status,(name,result[0],status)
+            return result[1]
+        def scope_shot(name,selector):
+            prior=p.viewport_size
+            for width in (390,1440):
+                p.set_viewport_size({'width':width,'height':900});p.locator(selector).scroll_into_view_if_needed()
+                assert p.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                if evidence is not None:p.screenshot(path=str(evidence/(db+'-'+name+'-'+str(width)+'.png')),animations='disabled')
+            p.set_viewport_size(prior)
+        caps=scoped_api('session');assert caps['authenticated'] and not caps['nav_reports'] and not caps.get('ticket_management',False)
+        if allowed=='registration.html':
+            # Real confirmation and ticket output by registration staff, not manager.
+            assert caps['nav_registration'] and not caps['nav_admission']
+            before=api('report/summary',{'event':eid})
+            p.reload();expect(p.locator('#event')).to_have_value(eid)
+            row=p.locator('#rows .reservation-row').filter(has_text='شاهد نقش محدود عملیات آزمایشی')
+            expect(row).to_have_count(1);row.locator('.confirm-open').click()
+            expect(p.locator('#confirm')).to_be_visible();expect(p.locator('#submit-confirm')).to_be_disabled()
+            expect(p.locator('#received')).to_have_value('');p.locator('#received-full').click()
+            p.locator('#method').select_option('cash');expect(p.locator('#ack')).not_to_be_checked()
+            p.locator('#ack').check();expect(p.locator('#submit-confirm')).to_be_enabled()
+            confirm_count=[]
+            def trace_scoped_confirm(req):
+                u=urllib.parse.urlsplit(req.url)
+                if req.method=='POST' and (u.path.endswith('/api/confirm') or urllib.parse.parse_qs(u.query).get('route')==['confirm']):
+                    d=req.post_data_json;confirm_count.append((d['event'],d['reservation'],d['amount_irr']))
+            p.on('request',trace_scoped_confirm)
+            try:
+                scope_shot('scoped-registration-confirm','#confirm')
+                p.locator('#submit-confirm').click();expect(p.locator('#recent-reservation-action')).to_have_text('نمایش بلیت همین رزرو')
+                assert confirm_count==[(eid,scoped_res,scoped_hold['amount_irr'])]
+                p.locator('#recent-reservation-action').click();expect(p.locator('#ticket-card')).to_be_visible()
+                expect(p.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
+                with p.expect_download() as downloaded:p.locator('#ticket-full').click()
+                raw=Path(downloaded.value.path()).read_bytes();assert raw.startswith(bytes.fromhex('ffd8')) and raw.endswith(bytes.fromhex('ffd9'))
+                scope_shot('scoped-registration-ticket','#ticket-card h2')
+                expect(row.locator('.reissue-open')).to_have_count(0)
+                expect(p.locator('#ticket-management')).to_be_hidden()
+            finally:p.remove_listener('request',trace_scoped_confirm)
+            p.locator('#ticket-close').click();expect(p.locator('#ticket-card')).to_be_hidden()
+            after=api('report/summary',{'event':eid})
+            assert after['confirmed_people']==before['confirmed_people']+1 and after['held_people']==before['held_people']-1
+            assert int(after['finance']['receipts_irr'])-int(before['finance']['receipts_irr'])==int(scoped_hold['amount_irr'])
+            assert int(after['finance']['net_irr'])-int(before['finance']['net_irr'])==int(scoped_hold['amount_irr'])
+            scoped_rows=api('registration/page',{'event':eid,'after':None,'limit':20,'query':'شاهد نقش محدود عملیات آزمایشی'})['rows']
+            assert len(scoped_rows)==1 and scoped_rows[0]['id']==scoped_res and scoped_rows[0]['status']=='confirmed'
+            assert scoped_rows[0]['amount_irr']==scoped_hold['amount_irr'] and scoped_rows[0]['quantity']==1
+            scoped_api('report/summary',{'event':eid},403)
+            if api('session').get('ticket_management',False):scoped_api('ticket/manage',{'event':eid,'reservation':scoped_res},403)
+            check(db+' REG-04/07 restricted registration confirms exact real amount and downloads authorized JPEG without finance-report or reissue permission',True)
+        else:
+            assert caps['nav_admission'] and not caps['nav_registration']
+            receipt=api('confirm',scoped_body);assert receipt['reservation_id']==scoped_res and receipt['quantity']==2
+            scoped_ticket=api('ticket/retrieve',{'event':eid,'reservation':scoped_res})
+            # A real cancelled ticket and a real consumed ticket expose no admission action.
+            before=api('report/summary',{'event':eid})
+            scoped_admits=[]
+            def trace_scoped_admit(req):
+                u=urllib.parse.urlsplit(req.url)
+                if req.method=='POST' and (u.path.endswith('/api/qr/admit') or urllib.parse.parse_qs(u.query).get('route')==['qr/admit']):scoped_admits.append(req.post_data_json['quantity'])
+            p.on('request',trace_scoped_admit)
+            try:
+                manual_source(p);p.locator('#token').fill(token);p.locator('#scan button[type=submit]').click()
+                expect(p.locator('#ticket-status')).to_have_text('نامعتبر');expect(p.locator('#ticket-counts')).to_be_hidden();expect(p.locator('#admit')).to_be_hidden()
+                assert not scoped_admits
+                manual_source(p);p.locator('#token').fill(group_token);p.locator('#scan button[type=submit]').click()
+                expect(p.locator('#ticket-status')).to_have_text('استفاده شده');expect(p.locator('#admit')).to_be_hidden();assert not scoped_admits
+                manual_source(p);p.locator('#token').fill(scoped_ticket['token']);p.locator('#scan button[type=submit]').click()
+                expect(p.locator('#ticket-status')).to_have_text('معتبر');expect(p.locator('#remaining-limit')).to_have_text('۲')
+                p.locator('#qty').fill('۱');p.locator('#admit button[type=submit]').click()
+                expect(p.locator('#ticket-status')).to_have_text('ورود ثبت شد');expect(p.locator('#remaining')).to_have_text('۱');expect(p.locator('#result-heading')).to_be_focused()
+                assert scoped_admits==[1]
+                scope_shot('scoped-admission-partial','#result-heading')
+                p.locator('#recheck-ticket').click();expect(p.locator('#ticket-status')).to_have_text('پذیرش جزئی');expect(p.locator('#remaining-limit')).to_have_text('۱')
+                assert scoped_admits==[1]
+                actual=scoped_api('qr/preview',{'event':eid,'token':scoped_ticket['token']})
+                assert actual['status']=='partial' and actual['admitted']==1 and actual['remaining']==1 and len(actual['recent_admissions'])==1 and actual['recent_admissions'][0]['by_current_account'] is True
+                after=api('report/summary',{'event':eid})
+                assert after['admitted_people']==before['admitted_people']+1 and after['remaining_people']==before['remaining_people']-1
+                assert after['finance']==before['finance']
+                scoped_api('ticket/retrieve',{'event':eid,'reservation':scoped_res},403);scoped_api('report/summary',{'event':eid},403)
+                check(db+' ADM-01/02 scoped admission rejects cancelled and used QR and commits one exact person; same-ticket read and ledger role isolation',True)
+            finally:p.remove_listener('request',trace_scoped_admit)
+        restricted_navigation(p,allowed)
     finally:scoped.close()
     page.goto(asset('brand.html'));expect(page.locator('#brand-form')).to_be_visible();original=page.locator('#brand-name').input_value()
     page.locator('#brand-name').fill('پیش‌نویس آزمایشی');page.once('dialog',lambda d:d.dismiss());page.locator('#brand-reload').click();expect(page.locator('#brand-name')).to_have_value('پیش‌نویس آزمایشی')
