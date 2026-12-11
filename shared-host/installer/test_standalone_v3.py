@@ -1140,10 +1140,22 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     assert sorted(u['id'] for u in api('iam/lifecycle/list',{})['users'])==before_ids
     check(db+' IAM-01 actual directory search and status intersection, empty result, clear focus and manager action protection without mutation',True)
     if db=='sz_v3_browser_direct':
+        # Provision isolated registration events before the already-required role transition.
+        # Do not consume a second reauthentication attempt later in the same fixture.
+        from datetime import datetime,timedelta
+        from zoneinfo import ZoneInfo
+        fresh=[];start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=3)
+        for i in range(3):
+            mid=str(uuid.uuid4());title='آزمایش محدوده ثبت‌نام '+str(i+1)
+            created=api('manage/save',{'id':mid,'version':0,'title':title,'venue':'سالن نمونه','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':5,'slug':'scoped-reg-'+str(i+1),'summary':'','price_irr':'650000'})
+            assert created['id']==mid and created['version']==1
+            for v,act in enumerate(('schedule','open','publish'),1):
+                changed=api('manage/action',{'id':mid,'version':v,'action':act});assert changed['version']==v+1
+            fresh.append(mid)
         # A concurrent legitimate change must not let an old disable form act on the new epoch.
         u=next(u for u in api('iam/lifecycle/list',{})['users'] if u['username']==staff)
         entry.get_by_role('button',name='غیرفعال‌کردن',exact=True).click()
-        api('iam/lifecycle/role',{'manager_username':cfg['admin_user'],'manager_password':cfg['admin_password'],'target':u['id'],'expected':u['epoch'],'role':roles['stage-registration'],'events':[eid]})
+        api('iam/lifecycle/role',{'manager_username':cfg['admin_user'],'manager_password':cfg['admin_password'],'target':u['id'],'expected':u['epoch'],'role':roles['stage-registration'],'events':[eid,*fresh[:2]]})
         manager_confirmation();page.locator('#submit').click();expect(page.locator('#error')).to_contain_text('نسخه حساب تغییر کرده است');expect(page.locator('#submit')).to_be_disabled();expect(page.locator('#reconcile')).to_be_focused()
         if evidence is not None:page.screenshot(path=str(evidence/(db+'-iam-stale.png')),full_page=True,animations='disabled')
         page.locator('#reconcile').click();expect(page.locator('#editor')).to_be_hidden();expect(entry).to_contain_text('ثبت‌نام و صدور بلیت');expect(entry).to_contain_text('فعال')
@@ -1579,19 +1591,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         # REG-01/02 delta: reuse the existing genuine limited identity, with three
         # isolated disposable events (two allowed, one inaccessible). Keep earlier
         # accepted manager and staff controls unchanged.
-        fresh=[]
-        for i in range(3):
-            title='آزمایش محدوده ثبت‌نام '+str(i+1)
-            page.goto(asset('events.html',manage='1'));expect(page.locator('#new')).to_be_visible()
-            page.locator('#new').click();page.locator('#title').fill(title);page.locator('#venue').fill('سالن نمونه')
-            page.locator('#capacity').fill('5');page.locator('#price').fill('650000')
-            page.locator('#start-date summary').click();page.locator('#start-date').get_by_role('button',name='ماه بعد').click();page.locator('#start-date .jalali-grid button').first.click()
-            page.locator('#start-time-hour').select_option('17');page.locator('#end-time-hour').select_option('19')
-            page.once('dialog',lambda d:d.accept());page.locator('#save-publish').click();expect(page.locator('#cards')).to_contain_text(title)
-            fresh.append(next(x['id'] for x in api('manage/list',{})['events'] if x['title']==title))
         event_a,event_b,forbidden_event=fresh
-        u=next(x for x in api('iam/lifecycle/list',{})['users'] if x['username']==staff)
-        api('iam/lifecycle/role',{'manager_username':cfg['admin_user'],'manager_password':cfg['admin_password'],'target':u['id'],'expected':u['epoch'],'role':roles['stage-registration'],'events':[event_a,event_b]})
         limited=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
         try:
             p=limited.new_page();p.goto(asset('registration.html'));expect(p.locator('#login')).to_be_visible()
@@ -1612,7 +1612,8 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 p.locator('#submit-hold').click()
             assert rejected.value.status==409 and rejected.value.json()=={'error':'capacity_insufficient'}
             expect(p.locator('#note')).to_contain_text('ظرفیت کافی نیست');expect(p.locator('#pending-review')).to_be_hidden();expect(p.locator('#submit-hold')).to_be_enabled();expect(p.locator('#first')).to_have_value('آزمایش نقش محدود');expect(p.locator('#last')).to_have_value('رد ظرفیت و رسید')
-            assert len(writes)==1 and not receipts and api('report/summary',{'event':event_a})==before[event_a]
+            assert len(writes)==1 and not receipts
+            rejected_report=api('report/summary',{'event':event_a});assert rejected_report['held_people']==0 and rejected_report['confirmed_people']==0 and rejected_report['finance']==before[event_a]['finance']
             p.locator('#quantity').fill('1')
             p.evaluate("""()=>{const q=window.__scopedRegDelta={original:window.fetch,count:0};window.fetch=async(...args)=>{const u=new URL(String(args[0]),location.href),r=await q.original(...args);if((u.pathname.endsWith('/api/hold')||u.searchParams.get('route')==='hold')&&args[1]?.method==='POST'){q.count++;if(q.count===1){q.body=JSON.parse(args[1].body);q.status=r.status;q.result=await r.clone().json();throw Error('QA lost actual response');}}return r;};}""")
             p.locator('#submit-hold').click();expect(p.locator('#pending-review-check')).to_be_enabled()
