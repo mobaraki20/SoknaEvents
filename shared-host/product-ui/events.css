@@ -40,3 +40,5 @@
 
 /* Event media roles and order use existing design tokens. */
 .media-item{padding:10px;border:1px solid var(--sc-border);border-radius:var(--sc-radius-sm);align-content:start}.media-item.media-cover{border:2px solid var(--sc-brand);background:var(--sc-surface-subtle)}.media-card-actions{gap:6px;align-items:stretch}.media-card-actions .btn{flex:1 1 auto;white-space:normal;line-height:1.4}.media-item .event-image{object-fit:contain;aspect-ratio:4/3;height:auto;max-height:220px}
+
+.media-preview-item{margin:0;min-width:0;padding:8px;border:1px dashed var(--sc-border-strong);border-radius:var(--sc-radius-sm)}.media-preview-item .event-image{height:auto;aspect-ratio:4/3;max-height:180px;object-fit:contain}.media-preview-item figcaption{overflow-wrap:anywhere;font-size:var(--sc-text-sm)}#media-preview{margin-block:8px}
