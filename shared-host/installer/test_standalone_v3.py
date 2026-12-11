@@ -482,8 +482,8 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         def media_trace(req):
             route=urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query).get('route',[''])[0]
             if req.method=='POST' and route in ('media/upload','media/remove'):media_writes.append(route)
-        page.on('request',media_trace);page.route(media_list_url,lambda route:route.abort('failed'));media_card.get_by_role('button',name='تصاویر',exact=True).click();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-read-retry')).to_be_enabled();expect(page.locator('#media-upload')).to_be_disabled();expect(page.locator('#media-file')).to_be_disabled();expect(page.locator('#media-images .media-item')).to_have_count(0);assert not media_writes;shot('event-media-read-outage')
-        page.unroute(media_list_url);page.locator('#media-read-retry').click();expect(page.locator('#media-read-retry')).to_be_hidden();expect(page.locator('#media-upload')).to_be_enabled();assert api('media/list',{'event':media_id})==media_before and not media_writes;check(db+' EVT-03 media list retry is read-only and writes stay locked until authoritative list',True)
+        page.on('request',media_trace);page.route(media_list_url,lambda route:route.abort('failed'));media_card.get_by_role('button',name='تصاویر',exact=True).click();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-read-retry')).to_be_enabled();expect(page.locator('#media-upload')).to_be_disabled();expect(page.locator('#media-file')).to_be_disabled();expect(page.locator('#media-images .media-item')).to_have_count(0);expect(page.locator('#media-read-retry')).to_be_focused();assert not media_writes;shot('event-media-read-outage')
+        page.unroute(media_list_url);page.locator('#media-read-retry').click();expect(page.locator('#media-read-retry')).to_be_hidden();expect(page.locator('#media-upload')).to_be_enabled();expect(page.locator('#media-title')).to_be_focused();assert api('media/list',{'event':media_id})==media_before and not media_writes;check(db+' EVT-03 media list retry is read-only and writes stay locked until authoritative list',True)
         image=page.evaluate("""()=>{const c=document.createElement('canvas');c.width=128;c.height=128;const x=c.getContext('2d');x.fillStyle='#267b75';x.fillRect(0,0,128,128);return c.toDataURL('image/png').split(',')[1]}""");page.locator('#media-file').set_input_files({'name':'synthetic-cover.png','mimeType':'image/png','buffer':base64.b64decode(image)});page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click();expect(page.locator('#media-images .media-item')).to_have_count(1);expect(page.locator('#media-upload')).to_be_enabled();stored=api('media/list',{'event':media_id});assert stored['version']==media_before['version']+1 and len(stored['images'])==1 and stored['images'][0]['role']=='cover' and media_writes==['media/upload'];shot('event-media-cover')
         # A cover replacement is explicit and cancellation performs no mutation.
         expect(page.locator('#media-upload')).to_have_text('جایگزینی تصویر شاخص')
@@ -511,7 +511,21 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         expect(page.locator('#media-images .media-item')).to_have_count(7);expect(page.locator('#media-upload')).to_be_enabled();expect(page.locator('#media-file')).to_be_enabled()
         assert api('media/list',{'event':media_id})['version']==full['version']+1
         check(db+' EVT-03 eight real gallery items stop upload until removal without extra mutation',True)
-        page.remove_listener('request',media_trace);page.locator('#media-close').click();expect(page.locator('#cards')).to_be_visible()
+        # EVT-03: return to the same event action even after the existing mutations rebuilt the cards.
+        writes_before_close=list(media_writes)
+        page.locator('#media-close').click();expect(page.locator('#cards')).to_be_visible()
+        media_opener=media_card.get_by_role('button',name='تصاویر',exact=True)
+        expect(media_opener).to_be_focused();expect(media_opener).to_have_attribute('data-media-event',media_id)
+        assert media_opener.evaluate("e=>e.closest('details').open")
+        shot('event-media-opener-restored')
+        # Healthy open is a read of the same installed event, not another mutation.
+        media_opener.press('Enter');expect(page.locator('#media-title')).to_be_focused()
+        expect(page.locator('#media-images .media-item')).to_have_count(7)
+        shot('event-media-heading-focus')
+        page.locator('#media-close').click();expect(media_opener).to_be_focused()
+        assert media_writes==writes_before_close
+        check(db+' EVT-03 exact media opener and heading focus across error retry and rebuilt event list without additional mutation',True)
+        page.remove_listener('request',media_trace)
     # A committed lifecycle mutation followed by a failed read must never look like an uncommitted write.
     e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id']
     card=page.locator('#cards .event-card').filter(has_text='رویداد آزمایشی ساده')
