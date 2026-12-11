@@ -984,7 +984,12 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         allowed='registration.html' if db=='sz_v3_browser_direct' else 'staff.html'
         p=scoped.new_page();p.goto(asset(allowed));expect(p.locator('#login')).to_be_visible()
         p.locator('#username').fill(staff);p.locator('#password').fill('Synthetic staff password 1405!' if db=='sz_v3_browser_direct' else 'Synthetic changed staff password 1405!');p.locator('#login button').click()
-        expect(p.locator('#work')).to_be_visible();expect(p.locator('#event')).to_have_value(eid)
+        expect(p.locator('#work')).to_be_visible()
+        def select_scoped():
+            # A scoped role starts without a remembered manager event; select its actual allowed option.
+            expect(p.locator('#event option[value="'+eid+'"]')).to_have_count(1)
+            p.locator('#event').select_option(eid);expect(p.locator('#event')).to_have_value(eid)
+        select_scoped()
         # Operational evidence for the existing limited identities, not another navigation-only test.
         # All mutations are ordinary synthetic reservations in this already-disposable event.
         scoped_qty=1 if allowed=='registration.html' else 2
@@ -1007,7 +1012,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             # Real confirmation and ticket output by registration staff, not manager.
             assert caps['nav_registration'] and not caps['nav_admission']
             before=api('report/summary',{'event':eid})
-            p.reload();expect(p.locator('#event')).to_have_value(eid)
+            p.reload();expect(p.locator('#work')).to_be_visible();select_scoped()
             row=p.locator('#rows .reservation-row').filter(has_text='شاهد نقش محدود عملیات آزمایشی')
             expect(row).to_have_count(1);row.locator('.confirm-open').click()
             expect(p.locator('#confirm')).to_be_visible();expect(p.locator('#submit-confirm')).to_be_disabled()
