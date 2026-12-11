@@ -139,11 +139,11 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
                     # Hold the genuine response in the browser, then edit the input.
                     # Never synthesize a server success or resend a mutation.
                     page.evaluate("""()=>{const q=window.__qaDbTest={original:window.fetch,seen:false,release:null,status:0};
-                        window.fetch=async(...args)=>{const r=await q.original(...args);if(new URL(String(args[0]),location.href).pathname.endsWith('/setup.php')&&args[1]?.body?.get('mode')==='test'){q.status=r.status;q.seen=true;await new Promise(resolve=>q.release=resolve);}return r;};}""")
-                    page.locator('#db-test').click();page.wait_for_function('window.__qaDbTest.seen')
+                        window.fetch=async(...args)=>{const r=await q.original(...args);if(new URL(String(args[0]),location.href).pathname.endsWith('/setup.php')&&args[1]?.body?.get('mode')==='test'){q.status=r.status;q.seen=true;await new Promise(resolve=>{q.release=resolve;document.body.dataset.qaDbResponseHeld='yes';});}return r;};}""")
+                    page.locator('#db-test').click();expect(page.locator('body')).to_have_attribute('data-qa-db-response-held','yes')
                     assert page.evaluate('window.__qaDbTest.status')==200
                     page.locator('[name=db_password]').fill('wrong-after-response')
-                    page.evaluate("()=>{const q=window.__qaDbTest;window.fetch=q.original;q.release();}")
+                    page.evaluate("()=>{const q=window.__qaDbTest;window.fetch=q.original;delete document.body.dataset.qaDbResponseHeld;q.release();}")
                     expect(page.locator('#db-test')).to_be_enabled()
                     expect(page.locator('#db-result')).to_have_class('notice subtle')
                     expect(page.locator('#db-result')).to_contain_text('آزمون اتصال را دوباره انجام دهید')
