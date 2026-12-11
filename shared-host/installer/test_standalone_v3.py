@@ -1032,7 +1032,11 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 p.locator('#recent-reservation-action').click();expect(p.locator('#ticket-card')).to_be_visible()
                 expect(p.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
                 with p.expect_download() as downloaded:p.locator('#ticket-full').click()
-                raw=Path(downloaded.value.path()).read_bytes();assert raw.startswith(bytes.fromhex('ffd8')) and raw.endswith(bytes.fromhex('ffd9'))
+                raw=Path(downloaded.value.path()).read_bytes()
+                # Staff output is deliberately PNG; owner/customer output is JPEG.
+                assert downloaded.value.suggested_filename=='sokna-ticket.png'
+                assert raw[:8]==bytes.fromhex('89504e470d0a1a0a') and raw[12:16]==b'IHDR' and raw[-12:]==bytes.fromhex('0000000049454e44ae426082')
+                assert int.from_bytes(raw[16:20],'big')>1 and int.from_bytes(raw[20:24],'big')>1
                 scope_shot('scoped-registration-ticket','#ticket-card h2')
                 expect(row.locator('.reissue-open')).to_have_count(0)
                 expect(p.locator('#ticket-management')).to_be_hidden()
@@ -1047,7 +1051,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             assert scoped_rows[0]['amount_irr']==scoped_hold['amount_irr'] and scoped_rows[0]['quantity']==1
             scoped_api('report/summary',{'event':eid},403)
             if api('session').get('ticket_management',False):scoped_api('ticket/manage',{'event':eid,'reservation':scoped_res},403)
-            check(db+' REG-04/07 restricted registration confirms exact real amount and downloads authorized JPEG without finance-report or reissue permission',True)
+            check(db+' REG-04/07 restricted registration confirms exact real amount and downloads authorized PNG without finance-report or reissue permission',True)
         else:
             assert caps['nav_admission'] and not caps['nav_registration']
             receipt=api('confirm',scoped_body);assert receipt['reservation_id']==scoped_res and receipt['quantity']==2
@@ -1262,6 +1266,23 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             check(db+' REG-03 '+category+' group uses exact quantity and zero amount, explicit confirmation and real ticket',True)
         for method in ('card_to_card','pos'):
             page.locator('#jump-sale').click();page.locator('#first').fill('پرداخت آزمایشی');page.locator('#last').fill(method);page.locator('#quantity').fill('1');page.locator('#source').select_option('in_person');page.locator('#submit-hold').click();expect(page.locator('#recent-reservation-action')).to_have_text('ادامه برای تأیید همین رزرو');page.locator('#recent-reservation-action').click();page.locator('#received-full').click();page.locator('#method').select_option(method);page.locator('#reference').fill('QA'+method);page.locator('#ack').check();expect(page.locator('#submit-confirm')).to_be_enabled();page.locator('#submit-confirm').click();expect(page.locator('#recent-reservation-action')).to_have_text('نمایش بلیت همین رزرو');rows=api('registration/page',{'event':pid,'after':None,'limit':20,'query':'پرداخت آزمایشی '+method})['rows'];assert len(rows)==1 and rows[0]['status']=='confirmed' and rows[0]['amount_irr']=='6500000';check(db+' REG-04 '+method+' explicit exact amount and confirmation',True)
+        # REP-01: use the same already-created real free, invited and paid groups.
+        # No additional reservation, payment, coupon or service mutation.
+        mixed=api('report/summary',{'event':pid})
+        assert mixed['paid_people']==2 and mixed['free_people']==2 and mixed['invited_people']==3 and mixed['confirmed_people']==7
+        assert mixed['confirmed_bookings']==4 and mixed['admitted_people']==0 and mixed['remaining_people']==7
+        assert mixed['finance']['sales_irr']=='13000000' and mixed['finance']['receipts_irr']=='13000000' and mixed['finance']['refunds_irr']=='0' and mixed['finance']['net_irr']=='13000000'
+        page.goto(asset('reports.html')+'#event='+pid);expect(page.locator('#report')).to_be_visible();expect(page.locator('#event')).to_have_value(pid)
+        page.locator('#booking-breakdown > summary').click()
+        for label,value in [('پولی','۲'),('رایگان','۲'),('دعوتی','۳')]:expect(metric_value('categories',label)).to_have_text(value)
+        expect(metric_value('capacity','نفرات قطعی')).to_have_text('۷')
+        expect(page.locator('#finance .report-net strong')).to_have_text('۱٬۳۰۰٬۰۰۰')
+        for width in (390,1440):
+            prior=page.viewport_size;page.set_viewport_size({'width':width,'height':900})
+            page.locator('#categories').scroll_into_view_if_needed();assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+            if evidence is not None:page.screenshot(path=str(evidence/(db+'-report-mixed-category-'+str(width)+'.png')),animations='disabled')
+            page.set_viewport_size(prior)
+        check(db+' REP-01 actual paid free invited groups reconcile report categories, confirmed people and exact ledger without additional mutation',True)
 
 
 def independent_browser(ctx,url,db,check,evidence):
