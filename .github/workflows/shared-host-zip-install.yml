@@ -230,11 +230,20 @@ jobs:
            assert len(manifest)==len(expected) and {x['name'] for x in manifest}==expected
            assert all(hashlib.sha256((folder/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in manifest)
           import re
-          for k,engine in [('mysql-8.0','mysql'),('php84','mariadb')]:
+          for k,engine in [('mysql-8.0','mysql'),('mariadb-10.6','mariadb'),('php84','mariadb')]:
            m=r[k]['standalone_v3']['routine_migration']
            assert m['source_commit']==os.environ['GITHUB_SHA'] and m['engine']==engine and m['steps']==2 and m['production_authorized'] is False
            assert all(re.fullmatch(r'[a-f0-9]{64}',m[n]) for n in ('archive_sha256','target_schema','plan_sha256'))
-          mv=r['php84']['standalone_v3']['routine_migration']['visual'];assert len(mv)==8 and {x['name'] for x in mv}=={f'migration-{n}-{w}.png' for n in ('preview','checkpoint','reauth','complete') for w in (390,1440)}
+          schemas={v['standalone_v3']['routine_migration']['target_schema'] for v in r.values()}
+          assert len(schemas)==1
+          for k in ('mysql-8.0','mariadb-10.6'):
+           m=r[k]['standalone_v3']['routine_migration']; rec=m['media_recovery']
+           assert rec['fresh_tables']==31 and rec['schema']==m['target_schema'] and rec['backup_bytes']>0
+           assert re.fullmatch(r'[a-f0-9]{64}',rec['backup_sha256']) and len(rec['image_hashes'])==2 and all(re.fullmatch(r'[a-f0-9]{64}',x) for x in rec['image_hashes'])
+           assert all(rec[n] is True for n in ('metadata_preserved','ticket_preserved','finance_preserved'))
+          mv=r['php84']['standalone_v3']['routine_migration']['visual']
+          expected={f'{n}-{w}.png' for n in ('migration-preview','migration-checkpoint','migration-reauth','migration-complete','media-details-preview') for w in (390,1440)}
+          assert len(mv)==10 and {x['name'] for x in mv}==expected
           assert all(hashlib.sha256((files['php84'].parent/'migration-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in mv)
           assert r['mariadb-10.6']['php_backend']=='native-fpm' and r['mysql-8.0']['php_backend']=='loopback-cli-server'
           assert r['php84']['php_version'].startswith('8.4.') and len(r['php84']['visual']['outputs'])>=41
