@@ -1282,6 +1282,45 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 assert raw[:8]==bytes.fromhex('89504e470d0a1a0a') and raw[12:16]==b'IHDR' and raw[-12:]==bytes.fromhex('0000000049454e44ae426082')
                 assert int.from_bytes(raw[16:20],'big')>1 and int.from_bytes(raw[20:24],'big')>1
                 scope_shot('scoped-registration-ticket','#ticket-card h2')
+                expect(p.locator('#ticket-link-actions')).to_be_visible(timeout=15000)
+                p.locator('#ticket-template-options summary').click()
+                preview=p.locator('#ticket-message-preview').inner_text()
+                link=preview.split('بلیت اختصاصی: ',1)[1].splitlines()[0]
+                parts=urllib.parse.urlsplit(link)
+                event,res,proof=parts.fragment.removeprefix('pass=').split('.')
+                material=api('ticket/retrieve',{'event':eid,'reservation':scoped_res})
+                assert event==eid and res==scoped_res and len(proof)==64 and proof!=material['token'] and material['token'] not in preview
+                original=p.locator('#ticket-template').input_value()
+                p.locator('#ticket-template').fill('{{unknown}} {{ticket_url}}')
+                expect(p.locator('#ticket-template-error')).to_be_visible()
+                p.locator('#ticket-template-reset').click()
+                expect(p.locator('#ticket-template')).to_have_value(original)
+                expect(p.locator('#ticket-template-error')).to_be_hidden()
+                # Intercept the external browser action only, never contact WhatsApp in CI.
+                p.evaluate("window.__wa=[]; window.open=(...args)=>{window.__wa.push(args);return null}")
+                p.once('dialog',lambda d:d.dismiss());p.locator('#ticket-whatsapp').click()
+                assert p.evaluate('window.__wa.length')==0
+                p.once('dialog',lambda d:d.accept());p.locator('#ticket-whatsapp').click()
+                wa=p.evaluate('window.__wa');assert len(wa)==1 and wa[0][1:]==['_blank','noopener,noreferrer']
+                wu=urllib.parse.urlsplit(wa[0][0]);assert wu.scheme=='https' and wu.netloc=='wa.me' and urllib.parse.parse_qs(wu.query)['text']==[preview]
+                guest=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+                try:
+                    g=guest.new_page();g.goto(link)
+                    expect(g.locator('#ticket-card')).to_be_visible(timeout=15000)
+                    assert g.evaluate('location.hash')==''
+                    expect(g.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000)
+                    assert g.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                    def linked(data,csrf=True):
+                        return g.evaluate("""async ({data,csrf})=>{const s=await fetch('api/session').then(r=>r.json());const headers={'Content-Type':'application/json'};if(csrf)headers['X-CSRF-Token']=s.csrf;const r=await fetch('api/public/ticket-link',{method:'POST',headers,body:JSON.stringify(data)});return [r.status,await r.json(),s.authenticated,r.headers.get('Cache-Control')]}""",{'data':data,'csrf':csrf})
+                    request={'event':eid,'reservation':scoped_res,'proof':proof}
+                    valid=linked(request);assert valid[0]==200 and valid[1]==material and valid[2] is False and 'no-store' in valid[3]
+                    wrong=('0' if proof[0]!='0' else '1')+proof[1:]
+                    for invalid in [dict(request,proof=wrong),dict(request,proof=material['token']),dict(request,event=str(uuid.uuid4())),dict(request,reservation=str(uuid.uuid4()))]:
+                        assert linked(invalid)[0]==404
+                    assert linked(request,False)[0]==403
+                    check(db+' TKT secure independent link renders real ticket anonymously; invalid proof, QR, foreign event and no CSRF denied; manual WhatsApp confirmed locally only',True)
+                finally:guest.close()
+
                 expect(row.locator('.reissue-open')).to_have_count(0)
                 expect(p.locator('#ticket-management')).to_be_hidden()
             finally:p.remove_listener('request',trace_scoped_confirm)
