@@ -199,6 +199,7 @@ GATEWAY;
     '/api/adjustment/change'=>$this->adjust($a,$e,$b),
     '/api/adjustment/prepare'=>$this->adjust($a,$e,$b,true),
     '/api/adjustment/review'=>$c->reviewAdjustment($a,$e,$b),
+    '/api/media/layout'=>$c->layoutMedia($a,$e,$b),
     '/api/media/list'=>$this->checked($b,['event'],fn()=>$c->manageMedia($a,$e,$b['event'])),
     '/api/media/upload'=>$this->checked($b,['event','version','role','image',...(array_key_exists('receipt_key',$b)?['receipt_key']:[])],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],$b['role'],null,$b['image'],$this->mediaDir,$b['receipt_key']??null)),
     '/api/media/remove'=>$this->checked($b,['event','version','asset',...(array_key_exists('receipt_key',$b)?['receipt_key']:[])],fn()=>$c->changeMedia($a,$e,$b['event'],$b['version'],'remove',$b['asset'],null,$this->mediaDir,$b['receipt_key']??null)),

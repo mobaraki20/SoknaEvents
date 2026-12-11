@@ -109,6 +109,31 @@ trait Appearance {
    return $this->managementFinish('manage-media',$actor,$receiptKey,['id'=>$event,'version'=>$version+1]);
   });
  }
+ // Reuse the existing association table; never rewrite or duplicate the image bytes.
+ public function layoutMedia(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','version','cover','gallery','receipt_key']);
+  $event=self::id($b['event']);$version=$b['version'];$cover=$b['cover'];$gallery=$b['gallery'];$key=$this->managementKey($b['receipt_key']);
+  if(!is_int($version)||$version<1||$version>=2147483647||$key===null||($cover!==null&&!is_string($cover))||!is_array($gallery)||!array_is_list($gallery)||count($gallery)>8)throw new RuntimeException('invalid media layout');
+  $ids=$cover===null?$gallery:[$cover,...$gallery];foreach($ids as $id){if(!is_string($id))throw new RuntimeException('invalid media layout');self::id($id);}
+  if(count(array_unique($ids))!==count($ids))throw new RuntimeException('invalid media layout');
+  return $this->atomic(function()use($actor,$epoch,$event,$version,$cover,$gallery,$ids,$key){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');
+   $prior=$this->managementStart('manage-media',$actor,$key,$event,$version,[$event,$version,'layout',$cover,$gallery]);if($prior!==null)return $prior;
+   if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
+   $rows=$this->eventMediaRows($event,$ev['org_id']);
+   $existing=array_column($rows,'id');$requested=$ids;sort($existing,SORT_STRING);sort($requested,SORT_STRING);
+   if($existing!==$requested||(int)$this->q('SELECT COUNT(*) FROM event_media WHERE event_id=?',[$event])->fetchColumn()!==count($existing))throw new RuntimeException('invalid media layout');
+   foreach($ids as $id)if(!$this->assetDescriptor($ev['org_id'],$id))throw new RuntimeException('image unavailable');
+   // The event lock serializes writers. Reinsert only links inside the same transaction:
+   // this avoids transient UNIQUE(role,sort_order) conflicts on both supported engines.
+   $this->q('DELETE FROM event_media WHERE event_id=?',[$event]);
+   if($cover!==null)$this->q('INSERT INTO event_media(event_id,asset_id,role,sort_order) VALUES(?,?,?,0)',[$event,$cover,'cover']);
+   foreach($gallery as $i=>$id)$this->q('INSERT INTO event_media(event_id,asset_id,role,sort_order) VALUES(?,?,?,?)',[$event,$id,'gallery',$i]);
+   $this->q('UPDATE events SET version=version+1 WHERE id=?',[$event]);
+   $this->audit($ev,$actor,'event.media.layout','event',$event,self::uuid(),$this->moment(),['cover'=>$cover,'gallery'=>$gallery,'version'=>$version+1]);
+   return $this->managementFinish('manage-media',$actor,$key,['id'=>$event,'version'=>$version+1]);
+  });
+ }
  public function publishedMedia():array{
   $rows=$this->q("SELECT c.slug,a.id,m.role,m.sort_order FROM event_media m JOIN events e ON e.id=m.event_id JOIN event_public_content c ON c.event_id=e.id JOIN media_assets a ON a.id=m.asset_id AND a.org_id=e.org_id WHERE c.visibility='public' AND c.publish_at<=UTC_TIMESTAMP(6) AND e.status IN('scheduled','active') AND e.ends_at>UTC_TIMESTAMP(6) AND a.status='ready' AND a.access_class='public_derivative' AND a.mime='image/jpeg' ORDER BY c.slug,m.role,m.sort_order LIMIT 1801")->fetchAll(PDO::FETCH_ASSOC);
   if(count($rows)>1800)throw new RuntimeException('media list limit');foreach($rows as &$r)$r['sort_order']=(int)$r['sort_order'];unset($r);return ['images'=>$rows];
