@@ -1353,6 +1353,115 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             page.set_viewport_size(prior)
         check(db+' REP-01 actual paid free invited groups reconcile report categories, confirmed people and exact ledger without additional mutation',True)
 
+        # REG-01/02/03: isolated staff workbench event; no effect on the earlier
+        # accepted mixed ledger/pagination fixture. Only ordinary installed APIs.
+        page.goto(asset('events.html',manage='1'));expect(page.locator('#new')).to_be_visible()
+        page.locator('#new').click();page.locator('#title').fill('آزمایش مستقل ظرفیت و تخفیف');page.locator('#venue').fill('سالن نمونه')
+        page.locator('#capacity').fill('5');page.locator('#price').fill('650000')
+        page.locator('#start-date summary').click();page.locator('#start-date').get_by_role('button',name='ماه بعد').click();page.locator('#start-date .jalali-grid button').first.click()
+        page.locator('#start-time-hour').select_option('17');page.locator('#end-time-hour').select_option('19')
+        page.once('dialog',lambda dialog:dialog.accept());page.locator('#save-publish').click()
+        expect(page.locator('#cards')).to_contain_text('آزمایش مستقل ظرفیت و تخفیف')
+        reg_event=next(x for x in api('manage/list',{})['events'] if x['title']=='آزمایش مستقل ظرفیت و تخفیف')
+        rid=reg_event['id']
+        api('manage/action',{'id':rid,'version':reg_event['version'],'action':'code_create','code':'STAFFQA25','kind':'percent','value':'25','max_uses':1,'expires_at':reg_event['ends_at'][:16],'receipt_key':uuid.uuid4().hex})
+        base_report=api('report/summary',{'event':rid})
+        assert base_report['capacity']==5 and base_report['held_people']==0 and base_report['confirmed_people']==0
+        def reg_url(value,name):
+            u=urllib.parse.urlsplit(value)
+            return u.path.endswith('/api/'+name) or urllib.parse.parse_qs(u.query).get('route')==[name]
+        def reg_response(response,name):
+            return response.request.method=='POST' and reg_url(response.url,name)
+        def reg_row(first,last):
+            rows=api('registration/page',{'event':rid,'after':None,'limit':20,'query':first+' '+last})['rows']
+            assert len(rows)==1
+            return rows[0]
+        page.goto(asset('registration.html')+'#event='+rid)
+        expect(page.locator('#event')).to_have_value(rid);expect(page.locator('#hold')).to_be_visible()
+        page.locator('#first').fill('ظرفیت آزمایشی');page.locator('#last').fill('تلاش دوباره')
+        page.locator('#source').select_option('in_person');page.locator('#quantity').fill('6')
+        with page.expect_response(lambda r:reg_response(r,'hold')) as rejected:
+            page.locator('#submit-hold').click()
+        assert rejected.value.status==409 and rejected.value.json()=={'error':'capacity_insufficient'}
+        expect(page.locator('#note')).to_contain_text('ظرفیت کافی نیست')
+        expect(page.locator('#pending-review')).to_be_hidden();expect(page.locator('#submit-hold')).to_be_enabled()
+        expect(page.locator('#first')).to_have_value('ظرفیت آزمایشی');expect(page.locator('#last')).to_have_value('تلاش دوباره')
+        assert page.evaluate("sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1')===null")
+        rejected_report=api('report/summary',{'event':rid})
+        assert rejected_report['held_people']==0 and rejected_report['confirmed_people']==0 and rejected_report['finance']==base_report['finance']
+        shot('reg02-capacity-rejected')
+        # Retry exactly once, with a genuine successful commit whose response is
+        # deliberately lost in the browser. The server transaction is not mocked.
+        page.locator('#quantity').fill('1')
+        page.evaluate("""()=>{const q=window.__qaRegHold={original:window.fetch,calls:0,result:null,body:null};
+            window.fetch=async(...args)=>{const u=new URL(String(args[0]),location.href),r=await q.original(...args);
+                if((u.pathname.endsWith('/api/hold')||u.searchParams.get('route')==='hold')&&args[1]?.method==='POST'){
+                    q.calls++;if(q.calls===1){q.body=JSON.parse(args[1].body);q.result=await r.clone().json();q.status=r.status;throw Error('QA lost committed response');}}
+                return r;};}""")
+        receipts=[]
+        def record_reg_receipt(req):
+            if req.method=='POST' and reg_url(req.url,'registration/receipt'):receipts.append(req.post_data_json)
+        page.on('request',record_reg_receipt)
+        try:
+            page.locator('#submit-hold').click();expect(page.locator('#pending-review')).to_be_visible()
+            expect(page.locator('#pending-review-check')).to_be_enabled()
+            lost=page.evaluate("()=>({body:window.__qaRegHold.body,result:window.__qaRegHold.result,status:window.__qaRegHold.status})")
+            assert lost['status']==200 and lost['result']['status']=='held' and lost['result']['quantity']==1 and lost['result']['amount_irr']=='6500000'
+            assert lost['body']['event']==rid and lost['body']['quantity']==1
+            marker=page.evaluate("JSON.parse(sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1'))")
+            assert marker=={'event':rid,'key':lost['body']['key']}
+            expect(page.locator('#submit-hold')).to_be_disabled()
+            page.once('dialog',lambda dialog:dialog.accept());page.locator('#event').select_option(eid)
+            expect(page.locator('#event')).to_have_value(eid);expect(page.locator('#pending-review')).to_be_visible()
+            expect(page.locator('#submit-hold')).to_be_disabled();expect(page.locator('#pending-review-check')).to_be_enabled()
+            assert page.evaluate("JSON.parse(sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1'))")==marker
+            shot('reg01-other-event-unresolved')
+            page.locator('#pending-review-check').click();expect(page.locator('#pending-review')).to_be_hidden()
+            expect(page.locator('#event')).to_have_value(rid);expect(page.locator('#note')).to_contain_text('رسید ثبت درخواست قبلی تأیید شد')
+            assert len(receipts)==1 and receipts[0]=={'event':rid,'operation':'hold','key':marker['key'],'reservation':None}
+            assert page.evaluate("window.__qaRegHold.calls")==1
+            assert page.evaluate("sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1')===null")
+            actual=reg_row('ظرفیت آزمایشی','تلاش دوباره')
+            assert actual['id']==lost['result']['reservation_id'] and actual['status']=='held' and actual['quantity']==1 and actual['amount_irr']=='6500000'
+            report=api('report/summary',{'event':rid})
+            assert report['held_people']==1 and report['confirmed_people']==0 and report['finance']==base_report['finance']
+            check(db+' REG-02 actual staff capacity rollback and corrected retry creates one hold only',True)
+            check(db+' REG-01 event switch retains original unresolved hold and reconciles exact original receipt without repeated mutation',True)
+            shot('reg01-original-receipt-restored')
+        finally:
+            page.remove_listener('request',record_reg_receipt)
+            page.evaluate("()=>{window.fetch=window.__qaRegHold.original;delete window.__qaRegHold;}")
+        # Actual manual discount and code hold, distinct authenticated endpoints.
+        for mode,last,expected_delta,expected_amount in [('discount-hold','تخفیف دستی','1300000','5200000'),('code-hold','کد تخفیف','1625000','4875000')]:
+            page.locator('#jump-sale').click();expect(page.locator('#hold')).to_be_visible()
+            page.locator('#first').fill('آزمایش قیمت');page.locator('#last').fill(last)
+            page.locator('#quantity').fill('1')
+            if not page.locator('#sale-options').evaluate('(e)=>e.open'):page.locator('#sale-options > summary').click()
+            if mode=='discount-hold':
+                expect(page.locator('#discount-kind')).to_be_visible();page.locator('#discount-kind').select_option('percent')
+                page.locator('#discount-value').fill('20');page.locator('#discount-reason').fill('تخفیف آزمایشی کارکنان')
+                expect(page.locator('#promo-code')).to_be_hidden()
+            else:
+                expect(page.locator('#promo-code')).to_be_visible();page.locator('#promo-code').fill('STAFFQA25')
+            with page.expect_response(lambda r:reg_response(r,mode)) as response:
+                page.locator('#submit-hold').click()
+            assert response.value.status==200
+            result=response.value.json();assert result['status']=='held' and result['quantity']==1 and result['gross_irr']=='6500000' and result['discount_irr']==expected_delta and result['amount_irr']==expected_amount
+            expect(page.locator('#recent-reservation-action')).to_have_text('ادامه برای تأیید همین رزرو')
+            row=reg_row('آزمایش قیمت',last)
+            assert row['id']==result['reservation_id'] and row['status']=='held' and row['amount_irr']==expected_amount and row['discount_irr']==expected_delta
+            if mode=='discount-hold':assert row['manual_discount_reason']=='تخفیف آزمایشی کارکنان'
+            else:assert result['code_applied'] is True and row['automatic_offer']['kind']=='code' and row['automatic_offer']['code']=='STAFFQA25'
+            page.locator('#recent-reservation-action').click();expect(page.locator('#confirm')).to_be_visible()
+            expect(page.locator('#submit-confirm')).to_be_disabled();expect(page.locator('#received')).to_have_value('')
+            shot('reg03-'+mode)
+            # Do not confirm money merely to test price. Leave the isolated holds intact.
+            page.goto(asset('registration.html')+'#event='+rid)
+            expect(page.locator('#event')).to_have_value(rid);expect(page.locator('#hold')).to_be_visible()
+        report=api('report/summary',{'event':rid})
+        assert report['held_people']==3 and report['confirmed_people']==0 and report['finance']==base_report['finance']
+        check(db+' REG-03 staff manual discount and code hold exact price and durable row without financial confirmation',True)
+
 
 def independent_browser(ctx,url,db,check,evidence):
     import os
