@@ -553,6 +553,17 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         # Installed event media: failed read, read-only recovery, actual upload and removal.
         import base64
         media_event=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');media_id=media_event['id'];media_before=api('media/list',{'event':media_id});assert not media_before['images']
+        # A published event without media has no empty poster/album frame and still offers registration.
+        empty_guest=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+        try:
+            ep=empty_guest.new_page()
+            with ep.expect_response(lambda r:r.request.method=='GET' and urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get('route')==['public/media']):
+                ep.goto(asset('events-public.html')+'#'+media_event['slug'])
+            expect(ep.locator('#public-events article')).to_have_count(1)
+            expect(ep.locator('.catalog-cta')).to_be_visible();expect(ep.locator('.public-media-frame')).to_have_count(0);expect(ep.locator('.public-media-grid')).to_have_count(0)
+            if evidence is not None:ep.screenshot(path=str(evidence/(db+'-media-public-empty-390.png')),animations='disabled')
+            check(db+' PUB-01 actual no-image event retains registration without empty media frames',True)
+        finally:empty_guest.close()
         media_card=page.locator('#cards .event-card').filter(has_text='رویداد آزمایشی ساده');media_card.locator('details > summary').first.click()
         def media_list_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['media/list']
         media_writes=[]
@@ -668,10 +679,31 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         page.locator('#media-close').click();expect(media_opener).to_be_focused()
         guest_media_ctx=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900});guest_media=guest_media_ctx.new_page()
         try:
-            guest_media.goto(asset('events-public.html')+'#'+media_event['slug'])
+            # Delay one genuine thumbnail request, never synthesize image bytes.
+            held_thumb=[];thumb_id=new_ids[1]
+            def target_thumb(value):
+                q=urllib.parse.parse_qs(urllib.parse.urlsplit(value).query)
+                return q.get('route')==['media/image'] and q.get('id')==[thumb_id] and q.get('variant')==['thumb']
+            def hold_thumb(route):held_thumb.append(route)
+            guest_media.route(target_thumb,hold_thumb)
+            guest_media.goto(asset('events-public.html')+'#'+media_event['slug'],wait_until='domcontentloaded')
             expect(guest_media.locator('.public-media-grid button')).to_have_count(8)
             expect(guest_media.locator('.public-media-cover img')).to_be_visible()
-            poster_button=guest_media.locator('.public-media-grid button').nth(6)
+            poster_button=guest_media.locator('.public-media-grid button').nth(6);slow_img=poster_button.locator('img')
+            poster_button.scroll_into_view_if_needed()
+            import time
+            until=time.monotonic()+15
+            while not held_thumb and time.monotonic()<until:guest_media.wait_for_timeout(50)
+            assert len(held_thumb)==1 and not slow_img.evaluate('img=>img.complete')
+            stable_before=poster_button.bounding_box();cta=guest_media.locator('.catalog-cta');expect(cta).to_be_enabled()
+            if evidence is not None:guest_media.screenshot(path=str(evidence/(db+'-media-public-slow-390.png')),animations='disabled')
+            held_thumb[0].continue_();guest_media.unroute(target_thumb,hold_thumb)
+            expect(slow_img).to_have_js_property('complete',True);assert slow_img.evaluate('img=>img.naturalWidth>0')
+            stable_after=poster_button.bounding_box();assert all(abs(stable_before[k]-stable_after[k])<=2 for k in ('x','y','width','height'))
+            # Compare actual full and thumb JPEG bodies and dimensions for the prepared large poster.
+            sizes=guest_media.evaluate("""async id=>{const out=[];for(const variant of ['full','thumb']){const raw='api/media/image?id='+encodeURIComponent(id)+'&variant='+variant;const r=await fetch(window.SoknaRoute?.url(raw)||raw);if(!r.ok||r.headers.get('Content-Type')!=='image/jpeg')throw Error('image response');const b=await r.blob(),im=await createImageBitmap(b);out.push({bytes:b.size,w:im.width,h:im.height});im.close();}return out;}""",thumb_id)
+            assert sizes[0]['w']==1600 and sizes[0]['h']==960 and sizes[0]['bytes']<=1048576 and sizes[1]['w']==640 and sizes[1]['h']==384 and 0<sizes[1]['bytes']<sizes[0]['bytes']
+            check(db+' PUB-01 real delayed thumbnail keeps frame stable and full image larger and bounded; booking action independent',True)
             for width in (390,1440):
                 guest_media.set_viewport_size({'width':width,'height':900})
                 poster_button.scroll_into_view_if_needed();expect(poster_button).to_be_enabled()
