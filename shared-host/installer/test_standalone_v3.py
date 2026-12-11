@@ -1387,7 +1387,13 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         expect(page.locator('#cards')).to_contain_text('آزمایش مستقل ظرفیت و تخفیف')
         reg_event=next(x for x in api('manage/list',{})['events'] if x['title']=='آزمایش مستقل ظرفیت و تخفیف')
         rid=reg_event['id']
-        api('manage/action',{'id':rid,'version':reg_event['version'],'action':'code_create','code':'STAFFQA25','kind':'percent','value':'25','max_uses':1,'expires_at':reg_event['ends_at'][:16],'receipt_key':uuid.uuid4().hex})
+        # Setup uses the same durable management receipt protocol as the actual UI.
+        code_payload={'id':rid,'version':reg_event['version'],'action':'code_create','code':'STAFFQA25','kind':'percent','value':'25','max_uses':1,'expires_at':reg_event['ends_at'][:16],'receipt_key':uuid.uuid4().hex}
+        code_marker={'key':code_payload['receipt_key'],'scope':'manage-code','id':rid,'version':reg_event['version'],'digest':hashlib.sha256(('/api/manage/action\n'+json.dumps(code_payload,separators=(',',':'),ensure_ascii=False)).encode()).hexdigest()}
+        begun=api('manage/begin',code_marker);assert begun['pending']==code_marker
+        created=api('manage/action',code_payload);assert created['id']==rid and created['version']==reg_event['version']+1
+        api('manage/ack',code_marker)
+        assert api('manage/pending',{})['pending'] is None
         base_report=api('report/summary',{'event':rid})
         assert base_report['capacity']==5 and base_report['held_people']==0 and base_report['confirmed_people']==0
         def reg_url(value,name):
