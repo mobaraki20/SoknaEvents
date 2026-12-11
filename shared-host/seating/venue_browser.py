@@ -198,4 +198,97 @@ def exercise(port,form,out,check,sales_enabled=False):
   assert not read_writes and api('venues/event',{'event':event},csrf)==src
   check('actual immutable map has no writes; returning to editable draft restores controls without altering either event',True)
   page.remove_listener('request',view_trace)
+  # EVT-02: independent synthetic lifecycle; preserve every existing venue and ticket fixture.
+  click('close')
+  life=str(uuid.uuid4());life_slug='qa-event-lifecycle-122';life_title='رویداد آزمایشی تغییر وضعیت'
+  start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=3)
+  api('manage/save',{'id':life,'version':0,'title':life_title,'venue':'سالن آزمایشی','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':5,'slug':life_slug,'summary':'داده مصنوعی','price_irr':'125000','publish_open':True},csrf)
+  def life_event():return next(x for x in api('manage/list',{},csrf)['events'] if x['id']==life)
+  def life_public():return any(e['slug']==life_slug for e in api('public/events')['events'])
+  def life_action(card,label):
+   outer=card.locator('details').first
+   if not outer.evaluate('e=>e.open'):outer.locator('summary').first.click()
+   nested=card.get_by_text('تنظیم جداگانه انتشار و ثبت‌نام',exact=True)
+   if not nested.evaluate('e=>e.parentElement.open'):nested.click()
+   return card.get_by_role('button',name=label,exact=True)
+  page.reload();card=page.locator('#cards .event-card').filter(has_text=life_title)
+  expect(card).to_be_visible();original=life_event();assert original['visibility']=='public' and original['registration_status']=='open' and life_public()
+  card.get_by_role('button',name='ویرایش',exact=True).click();expect(page.locator('#editor')).to_be_visible()
+  page.locator('#title').fill('ویرایش قدیمی آزمایشی')
+  # A separate tab legitimately commits unpublish, without closing registration.
+  other=ctx.new_page()
+  try:
+   other.goto(origin+'/events.html?manage=1');other_card=other.locator('#cards .event-card').filter(has_text=life_title)
+   expect(other_card).to_be_visible()
+   other.once('dialog',lambda dialog:dialog.accept());life_action(other_card,'خروج از انتشار').click()
+   expect(other_card).to_contain_text('منتشرنشده');expect(other.locator('#note')).to_contain_text('تغییر وضعیت رویداد ثبت شد')
+  finally:other.close()
+  page.bring_to_front();expect(page.locator('#save')).to_be_enabled();expect(page.locator('#title')).to_have_value('ویرایش قدیمی آزمایشی')
+  unpublished=life_event();assert unpublished['version']==original['version']+1 and unpublished['visibility']=='draft' and unpublished['registration_status']=='open' and not life_public()
+  check('EVT-02 actual unpublish changes visibility only and leaves registration status unchanged',True)
+  page.locator('#save').click();expect(page.locator('#event-pending')).to_be_visible()
+  expect(page.locator('#event-pending-check')).to_be_focused();expect(page.locator('#title')).to_have_value('ویرایش قدیمی آزمایشی');expect(page.locator('#save')).to_be_disabled()
+  marker=api('manage/pending',{},csrf)['pending'];assert marker['id']==life and marker['version']==original['version']
+  assert life_event()==unpublished and api('manage/receipt',{'key':marker['key']},csrf)['recorded'] is False
+  for width in (390,1440):
+   page.set_viewport_size({'width':width,'height':900});page.locator('#event-pending-check').scroll_into_view_if_needed()
+   assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+   page.screenshot(path=str(out/f'event-stale-edit-{width}.png'),animations='disabled')
+  page.locator('#event-pending details > summary').click();page.once('dialog',lambda dialog:dialog.accept());page.locator('#event-pending-fence').click()
+  expect(page.locator('#event-pending')).to_be_hidden();expect(card).to_be_visible()
+  assert api('manage/receipt',{'key':marker['key']},csrf)['fenced'] is True and life_event()==unpublished
+  check('EVT-02 actual stale edit cannot overwrite newer version, preserves draft while unresolved and fences exact request',True)
+  page.once('dialog',lambda dialog:dialog.accept());life_action(card,'انتشار عمومی').click()
+  expect(card).to_contain_text('منتشرشده');expect(page.locator('#note')).to_contain_text('تغییر وضعیت رویداد ثبت شد')
+  published=life_event();assert published['version']==unpublished['version']+1 and published['registration_status']=='open' and life_public()
+  # Ordinary local cash fixture, no real gateway or provider; two real reservations.
+  typ=api('registration/catalog',{'event':life},csrf)['types'][0]['id']
+  def life_hold(last):return api('hold',{'event':life,'type':typ,'first':'آزمایش','last':last,'phone':None,'source':'in_person','quantity':1,'key':uuid.uuid4().hex},csrf)
+  confirmed=life_hold('قطعی');held=life_hold('در انتظار')
+  rid=confirmed['reservation_id'];api('confirm',{'event':life,'reservation':rid,'amount_irr':confirmed['amount_irr'],'method':'cash','reference':None,'key':uuid.uuid4().hex},csrf)
+  token=api('ticket/retrieve',{'event':life,'reservation':rid},csrf)['token'];before_report=api('report/summary',{'event':life},csrf)
+  assert before_report['confirmed_bookings']==1 and before_report['held_bookings']==1 and before_report['finance']['receipts_irr']=='125000'
+  cancel_calls=[]
+  def cancel_trace(req):
+   if req.method=='POST' and is_route(req.url,'manage/action'):
+    body=req.post_data_json
+    if body.get('id')==life and body.get('action')=='cancel':cancel_calls.append(body)
+  def cancel_button():
+   outer=card.locator('details').first
+   if not outer.evaluate('e=>e.open'):outer.locator('summary').first.click()
+   return card.get_by_role('button',name='لغو رویداد',exact=True)
+  prompts=[]
+  def decline_cancel(dialog):
+   prompts.append(dialog.type)
+   if dialog.type=='prompt':dialog.accept('علت مصنوعی')
+   else:
+    assert 'وجه خودکار برنمی‌گردد' in dialog.message;dialog.dismiss()
+  page.on('request',cancel_trace);page.on('dialog',decline_cancel)
+  try:
+   cancel_button().click()
+  finally:page.remove_listener('dialog',decline_cancel)
+  assert prompts==['prompt','confirm'] and not cancel_calls and all(life_event()[k]==published[k] for k in ('id','version','status','visibility','registration_status'))
+  def accept_cancel(dialog):
+   if dialog.type=='prompt':dialog.accept('علت مصنوعی')
+   else:
+    assert 'قابل بازگشت نیست' in dialog.message and 'وجه خودکار برنمی‌گردد' in dialog.message;dialog.accept()
+  page.on('dialog',accept_cancel)
+  try:
+   cancel_button().click()
+   expect(card).to_contain_text('لغوشده');expect(page.locator('#note')).to_contain_text('بازپرداخت‌ها را جداگانه بررسی کنید')
+  finally:page.remove_listener('dialog',accept_cancel);page.remove_listener('request',cancel_trace)
+  assert len(cancel_calls)==1
+  cancelled=life_event();assert cancelled['status']=='cancelled' and cancelled['visibility']=='archived' and cancelled['registration_status']=='closed' and cancelled['version']==published['version']+1 and not life_public()
+  after_report=api('report/summary',{'event':life},csrf)
+  assert after_report['confirmed_bookings']==0 and after_report['held_bookings']==0 and after_report['cancelled_bookings']==2
+  for k in ('receipts_irr','refunds_irr','net_irr'):assert after_report['finance'][k]==before_report['finance'][k]
+  assert api('qr/preview',{'event':life,'token':token},csrf)['status']=='invalid'
+  rows=api('registration/page',{'event':life,'after':None,'limit':20},csrf)['rows']
+  assert {x['id']:x['status'] for x in rows}=={rid:'cancelled',held['reservation_id']:'cancelled'}
+  expect(card.get_by_role('button',name='ویرایش',exact=True)).to_have_count(0)
+  for width in (390,1440):
+   page.set_viewport_size({'width':width,'height':900});card.scroll_into_view_if_needed()
+   assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+   page.screenshot(path=str(out/f'event-cancelled-{width}.png'),animations='disabled')
+  check('EVT-02 actual explicit cancellation revokes QR and cancels held/confirmed bookings, preserves exact receipts and no automatic refund',True)
   check('browser no script errors',not errors);(out/'venue-visual-metrics.json').write_text(json.dumps({'measurements':findings,'errors':errors,'synthetic':True,'seat_sales_enabled':sales_enabled},indent=2));browser.close()
