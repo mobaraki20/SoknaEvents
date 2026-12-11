@@ -77,14 +77,35 @@ trait Appearance {
   self::id($id);$b=$this->activeBrand('installation');if($b['organizer_logo_id']!==$id)return null;
   $a=$this->assetDescriptor('installation',$id);return $a?$this->readImage($root,$a):null;
  }
+ // Display metadata belongs to the event/asset association, not the immutable JPEG.
+ // The nullable additive migration is optional until the signed catalog is activated.
+ private function mediaDetailsAvailable():bool{
+  return (int)$this->q("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='event_media' AND IS_NULLABLE='YES' AND DATA_TYPE='varchar' AND ((COLUMN_NAME='display_text' AND CHARACTER_MAXIMUM_LENGTH=999) OR (COLUMN_NAME='display_frame' AND CHARACTER_MAXIMUM_LENGTH=40))")->fetchColumn()===2;
+ }
+ private static function mediaDetailsInput(array $d):array{
+  self::fields($d,['alt','caption','fit','x','y']);
+  foreach(['alt'=>120,'caption'=>180] as $k=>$max){if(!is_string($d[$k])||strlen($d[$k])>720)throw new RuntimeException('invalid media details');$d[$k]=trim($d[$k]);if($d[$k]!==''&&!self::privateNote($d[$k],$max))throw new RuntimeException('invalid media details');}
+  if(!in_array($d['fit'],['contain','cover'],true)||!is_int($d['x'])||!is_int($d['y'])||min($d['x'],$d['y'])<0||max($d['x'],$d['y'])>100)throw new RuntimeException('invalid media details');
+  // ASCII storage is deliberate: event_media can inherit a legacy database charset.
+  $encoded=base64_encode(json_encode(['alt'=>$d['alt'],'caption'=>$d['caption']],JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES));
+  if(strlen($encoded)>999)throw new RuntimeException('invalid media details');
+  return ['details'=>['alt'=>$d['alt'],'caption'=>$d['caption'],'fit'=>$d['fit'],'x'=>$d['x'],'y'=>$d['y']],'display_text'=>$encoded,'display_frame'=>$d['fit'].':'.$d['x'].':'.$d['y']];
+ }
+ private static function mediaDetailsRow(array $r):array{
+  $d=['alt'=>'','caption'=>'','fit'=>'contain','x'=>50,'y'=>50];
+  if($r['display_text']!==null){$raw=base64_decode($r['display_text'],true);if($raw===false||base64_encode($raw)!==$r['display_text'])throw new RuntimeException('invalid media details');$t=json_decode($raw,true,8,JSON_THROW_ON_ERROR);if(!is_array($t))throw new RuntimeException('invalid media details');self::fields($t,['alt','caption']);$d=array_replace($d,$t);}
+  if($r['display_frame']!==null){if(!preg_match('/^(contain|cover):(0|[1-9][0-9]?|100):(0|[1-9][0-9]?|100)$/D',$r['display_frame'],$m))throw new RuntimeException('invalid media details');$d['fit']=$m[1];$d['x']=(int)$m[2];$d['y']=(int)$m[3];}
+  return self::mediaDetailsInput($d)['details'];
+ }
  private function eventMediaRows(string $event,string $org):array{
-  $rows=$this->q("SELECT a.id,m.role,m.sort_order FROM event_media m JOIN media_assets a ON a.id=m.asset_id WHERE m.event_id=? AND a.org_id=? AND a.status='ready' AND a.access_class='public_derivative' AND a.mime='image/jpeg' ORDER BY m.role,m.sort_order",[$event,$org])->fetchAll(PDO::FETCH_ASSOC);
-  foreach($rows as &$r)$r['sort_order']=(int)$r['sort_order'];unset($r);return $rows;
+  $metadata=$this->mediaDetailsAvailable();$extra=$metadata?",m.display_text,m.display_frame":"";
+  $rows=$this->q("SELECT a.id,m.role,m.sort_order".$extra." FROM event_media m JOIN media_assets a ON a.id=m.asset_id WHERE m.event_id=? AND a.org_id=? AND a.status='ready' AND a.access_class='public_derivative' AND a.mime='image/jpeg' ORDER BY m.role,m.sort_order",[$event,$org])->fetchAll(PDO::FETCH_ASSOC);
+  foreach($rows as &$r){$r['sort_order']=(int)$r['sort_order'];if($metadata){$r['details']=self::mediaDetailsRow($r);unset($r['display_text'],$r['display_frame']);}}unset($r);return $rows;
  }
  public function manageMedia(string $actor,string $epoch,string $event):array{
   return $this->atomic(function()use($actor,$epoch,$event){
    $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$content=$this->row('SELECT visibility FROM event_public_content WHERE event_id=?',[$event]);
-   return ['version'=>(int)$ev['version'],'status'=>$ev['status'],'visibility'=>$content['visibility']??null,'images'=>$this->eventMediaRows($event,$ev['org_id'])];
+   return ['version'=>(int)$ev['version'],'status'=>$ev['status'],'visibility'=>$content['visibility']??null,'images'=>$this->eventMediaRows($event,$ev['org_id'])]+($this->mediaDetailsAvailable()?['details_editable'=>true]:[]);
   });
  }
  public function changeMedia(string $actor,string $epoch,string $event,int $version,string $op,?string $asset,?string $image,string $root,?string $receiptKey=null):array{
@@ -109,6 +130,22 @@ trait Appearance {
    return $this->managementFinish('manage-media',$actor,$receiptKey,['id'=>$event,'version'=>$version+1]);
   });
  }
+ public function updateMediaDetails(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','version','asset','details','receipt_key']);
+  $event=self::id($b['event']);$asset=self::id($b['asset']);$version=$b['version'];$key=$b['receipt_key'];
+  if(!is_int($version)||$version<1||$version>=2147483647||!is_string($key)||!is_array($b['details']))throw new RuntimeException('invalid media details');
+  $key=$this->managementKey($key);$d=self::mediaDetailsInput($b['details']);
+  return $this->atomic(function()use($actor,$epoch,$event,$asset,$version,$key,$d){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');
+   $prior=$this->managementStart('manage-media',$actor,$key,$event,$version,[$event,$version,'details',$asset,$d['details']]);if($prior!==null)return $prior;
+   if((int)$ev['version']!==$version||!in_array($ev['status'],['draft','scheduled'],true))throw new RuntimeException('stale or immutable event');
+   if(!$this->mediaDetailsAvailable()||!$this->assetDescriptor($ev['org_id'],$asset)||!$this->row('SELECT asset_id FROM event_media WHERE event_id=? AND asset_id=?',[$event,$asset]))throw new RuntimeException('image unavailable');
+   $this->q('UPDATE event_media SET display_text=?,display_frame=? WHERE event_id=? AND asset_id=?',[$d['display_text'],$d['display_frame'],$event,$asset]);
+   $this->q('UPDATE events SET version=version+1 WHERE id=?',[$event]);
+   $this->audit($ev,$actor,'event.media.details','event',$event,self::uuid(),$this->moment(),['asset'=>$asset,'version'=>$version+1]);
+   return $this->managementFinish('manage-media',$actor,$key,['id'=>$event,'version'=>$version+1]);
+  });
+ }
  // Reuse the existing association table; never rewrite or duplicate the image bytes.
  public function layoutMedia(string $actor,string $epoch,array $b):array{
   self::fields($b,['event','version','cover','gallery','receipt_key']);
@@ -129,14 +166,16 @@ trait Appearance {
    $this->q('DELETE FROM event_media WHERE event_id=?',[$event]);
    if($cover!==null)$this->q('INSERT INTO event_media(event_id,asset_id,role,sort_order) VALUES(?,?,?,0)',[$event,$cover,'cover']);
    foreach($gallery as $i=>$id)$this->q('INSERT INTO event_media(event_id,asset_id,role,sort_order) VALUES(?,?,?,?)',[$event,$id,'gallery',$i]);
+   if($this->mediaDetailsAvailable())foreach($rows as $r){$d=self::mediaDetailsInput($r['details']);$this->q('UPDATE event_media SET display_text=?,display_frame=? WHERE event_id=? AND asset_id=?',[$d['display_text'],$d['display_frame'],$event,$r['id']]);}
    $this->q('UPDATE events SET version=version+1 WHERE id=?',[$event]);
    $this->audit($ev,$actor,'event.media.layout','event',$event,self::uuid(),$this->moment(),['cover'=>$cover,'gallery'=>$gallery,'version'=>$version+1]);
    return $this->managementFinish('manage-media',$actor,$key,['id'=>$event,'version'=>$version+1]);
   });
  }
  public function publishedMedia():array{
-  $rows=$this->q("SELECT c.slug,a.id,m.role,m.sort_order,a.width,a.height FROM event_media m JOIN events e ON e.id=m.event_id JOIN event_public_content c ON c.event_id=e.id JOIN media_assets a ON a.id=m.asset_id AND a.org_id=e.org_id WHERE c.visibility='public' AND c.publish_at<=UTC_TIMESTAMP(6) AND e.status IN('scheduled','active') AND e.ends_at>UTC_TIMESTAMP(6) AND a.status='ready' AND a.access_class='public_derivative' AND a.mime='image/jpeg' ORDER BY c.slug,m.role,m.sort_order LIMIT 1801")->fetchAll(PDO::FETCH_ASSOC);
-  if(count($rows)>1800)throw new RuntimeException('media list limit');foreach($rows as &$r){$r['sort_order']=(int)$r['sort_order'];$r['width']=(int)$r['width'];$r['height']=(int)$r['height'];}unset($r);return ['images'=>$rows];
+  $metadata=$this->mediaDetailsAvailable();$extra=$metadata?",m.display_text,m.display_frame":"";
+  $rows=$this->q("SELECT c.slug,a.id,m.role,m.sort_order,a.width,a.height".$extra." FROM event_media m JOIN events e ON e.id=m.event_id JOIN event_public_content c ON c.event_id=e.id JOIN media_assets a ON a.id=m.asset_id AND a.org_id=e.org_id WHERE c.visibility='public' AND c.publish_at<=UTC_TIMESTAMP(6) AND e.status IN('scheduled','active') AND e.ends_at>UTC_TIMESTAMP(6) AND a.status='ready' AND a.access_class='public_derivative' AND a.mime='image/jpeg' ORDER BY c.slug,m.role,m.sort_order LIMIT 1801")->fetchAll(PDO::FETCH_ASSOC);
+  if(count($rows)>1800)throw new RuntimeException('media list limit');foreach($rows as &$r){$r['sort_order']=(int)$r['sort_order'];$r['width']=(int)$r['width'];$r['height']=(int)$r['height'];if($metadata){$r['details']=self::mediaDetailsRow($r);unset($r['display_text'],$r['display_frame']);}}unset($r);return ['images'=>$rows];
  }
  public function eventImage(?string $actor,?string $epoch,string $id,string $root):?string{
   self::id($id);
