@@ -370,6 +370,48 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             csv_text=Path(downloaded.value.path()).read_text(encoding='utf-8-sig')
             assert 'ظرفیت کل' in csv_text and 'رویداد آزمایشی ساده' in csv_text and ('دریافتی خالص' in csv_text)==financial and reads==[eid]*6
             check(db+' REP-02 fresh authorized CSV works after cancelled export '+('financial' if financial else 'restricted reader'),True)
+            # REP-01/02/03: corrupt only the HTTP aggregate after a real authorized read.
+            # The real database is unchanged; neither invalid screen nor output is accepted.
+            def summary_url(value):
+                u=urllib.parse.urlsplit(value);return u.path.endswith('/api/report/summary') or urllib.parse.parse_qs(u.query).get('route')==['report/summary']
+            p.evaluate("""()=>{const q=window.__euxAggregateTest={click:HTMLAnchorElement.prototype.click,print:window.print,downloads:0,prints:0};HTMLAnchorElement.prototype.click=function(){if(this.download==='event-summary.csv'){q.downloads++;return;}return q.click.call(this);};window.print=()=>q.prints++;}""")
+            try:
+                for control,kind in [('report-csv','categories'),('report-print','ledger' if financial else 'attendance')]:
+                    actual=[]
+                    def inconsistent_summary(route):
+                        response=route.fetch();assert response.ok;d=response.json()
+                        assert d['event']==eid and (d['finance'] is not None)==financial
+                        assert d['paid_people']+d['free_people']+d['invited_people']==d['confirmed_people']
+                        assert d['remaining_people']==d['confirmed_people']-d['admitted_people']
+                        if financial:assert int(d['finance']['net_irr'])==int(d['finance']['receipts_irr'])-int(d['finance']['refunds_irr'])
+                        actual.append(d)
+                        if kind=='categories':bad=dict(d,paid_people=d['paid_people']+1)
+                        elif kind=='attendance':bad=dict(d,remaining_people=d['remaining_people']+1)
+                        else:bad=dict(d,finance=dict(d['finance'],net_irr=str(int(d['finance']['net_irr'])+1)))
+                        route.fulfill(response=response,json=bad)
+                    p.route(summary_url,inconsistent_summary)
+                    try:
+                        p.locator('#'+control).click()
+                        expect(p.locator('#report')).to_be_hidden()
+                        expect(p.locator('#note')).to_contain_text('آمار گزارش ناسازگار است')
+                        expect(p.locator('#refresh')).to_be_visible();expect(p.locator('#refresh')).to_be_enabled()
+                        expect(p.locator('#report-print-snapshot')).to_have_count(0)
+                        assert len(actual)==1 and p.evaluate("()=>{const q=window.__euxAggregateTest;return q.downloads===0&&q.prints===0;}")
+                        if evidence is not None and kind=='categories':
+                            view=p.viewport_size
+                            for width in (390,1440):
+                                p.set_viewport_size({'width':width,'height':900})
+                                p.locator('#note').scroll_into_view_if_needed()
+                                assert p.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+                                p.screenshot(path=str(evidence/(db+'-report-invalid-'+('financial' if financial else 'reader')+'-'+str(width)+'.png')),animations='disabled')
+                            p.set_viewport_size(view)
+                    finally:p.unroute(summary_url,inconsistent_summary)
+                    p.locator('#refresh').click();expect(p.locator('#report')).to_be_visible();expect(p.locator('#event')).to_have_value(eid)
+                    expect(p.locator('#finance')).to_be_visible() if financial else expect(p.locator('#finance')).to_be_hidden()
+                    expect(p.locator('#note')).not_to_contain_text('آمار گزارش ناسازگار است')
+                check(db+' REP-01/02/03 inconsistent real summary response rejected before render or export; authorized recovery '+('financial' if financial else 'restricted reader'),True)
+            finally:
+                p.evaluate("()=>{const q=window.__euxAggregateTest;HTMLAnchorElement.prototype.click=q.click;window.print=q.print;delete window.__euxAggregateTest;window.dispatchEvent(new Event('afterprint'));}")
         finally:p.remove_listener('request',record)
     page.goto(url);expect(page.locator('#public-status')).to_have_text('فعلاً رویدادی منتشر نشده است.');expect(page.locator('#manage-entry')).to_be_visible();check(db+' root public even with manager session',page.locator('#login').count()==0);page.locator('#manage-entry').click();expect(page.locator('#new')).to_be_visible()
     page.locator('#new').click();expect(page.locator('#editor')).to_be_visible();expect(page.locator('#overview')).to_be_hidden();page.locator('#title').fill('رویداد آزمایشی ساده');page.locator('#venue').fill('سالن نمونه');page.locator('#capacity').fill('30');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('افزایش')).click();expect(page.locator('#capacity')).to_have_value('31');page.locator('.quantity-control').filter(has=page.locator('#capacity')).get_by_role('button',name=re.compile('کاهش')).click();expect(page.locator('#capacity')).to_have_value('30')
@@ -994,7 +1036,34 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     confirmed=api('confirm',{'event':eid,'reservation':delta_res,'amount_irr':delta_hold['amount_irr'],'method':'cash','reference':None,'key':uuid.uuid4().hex});assert confirmed['status']=='confirmed'
     delta_token=api('ticket/retrieve',{'event':eid,'reservation':delta_res})['token']
     page.goto(urllib.parse.urljoin(url,shortcuts['staff']));expect(page.locator('#event')).to_have_value(eid);manual_source(page)
-    page.locator('#token').fill(delta_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('معتبر');expect(page.locator('#remaining-limit')).to_have_text('۳')
+    # ADM-01/02: use this real confirmed group before its first admission; only the HTTP status is inconsistent.
+    def preview_delta_url(value):
+        u=urllib.parse.urlsplit(value);return u.path.endswith('/api/qr/preview') or urllib.parse.parse_qs(u.query).get('route')==['qr/preview']
+    preview_delta_reads=[];preview_delta_writes=[]
+    def preview_delta_trace(req):
+        u=urllib.parse.urlsplit(req.url)
+        if req.method=='POST' and (u.path.endswith('/api/qr/admit') or urllib.parse.parse_qs(u.query).get('route')==['qr/admit']):preview_delta_writes.append(True)
+    def wrong_preview_status(route):
+        preview_delta_reads.append(route.request.post_data_json)
+        response=route.fetch();assert response.ok;d=response.json()
+        assert d['status']=='valid' and d['admitted']==0 and d['remaining']==3
+        route.fulfill(response=response,json=dict(d,status='used') if len(preview_delta_reads)==1 else d)
+    page.on('request',preview_delta_trace);page.route(preview_delta_url,wrong_preview_status)
+    try:
+        page.locator('#token').fill(delta_token);page.locator('#scan button[type=submit]').click()
+        expect(page.locator('#preview-retry')).to_be_focused();expect(page.locator('#result')).to_be_hidden();expect(page.locator('#admit')).to_be_hidden()
+        expect(page.locator('#scan-note')).to_contain_text('هیچ ورودی ثبت نشده است')
+        view=page.viewport_size
+        for width in (390,1440):
+            page.set_viewport_size({'width':width,'height':900});expect(page.locator('#preview-retry')).to_be_focused();page.locator('#preview-retry').scroll_into_view_if_needed()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+            if evidence is not None:page.screenshot(path=str(evidence/(db+'-adm-preview-inconsistent-'+str(width)+'.png')),animations='disabled')
+        page.set_viewport_size(view)
+        page.locator('#preview-retry').click();expect(page.locator('#ticket-status')).to_have_text('معتبر');expect(page.locator('#remaining-limit')).to_have_text('۳')
+        expect(page.locator('#result-heading')).to_be_focused();assert len(preview_delta_reads)==2 and preview_delta_reads[0]==preview_delta_reads[1] and not preview_delta_writes
+        check(db+' ADM-01/02 inconsistent real preview status rejects result and exact read retry does not admit',True)
+    finally:
+        page.unroute(preview_delta_url,wrong_preview_status);page.remove_listener('request',preview_delta_trace)
     delta_relay=ctx.new_page();delta_relay.goto(asset('events-public.html'));delta_calls=[];outcome_calls=[]
     def delta_url(value):
         u=urllib.parse.urlsplit(value);return u.path.endswith('/api/qr/admit') or urllib.parse.parse_qs(u.query).get('route')==['qr/admit']
