@@ -1695,6 +1695,37 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             assert forbidden==403
             if evidence is not None:p.screenshot(path=str(evidence/(db+'-scoped-reg-exact-receipt.png')),animations='disabled')
             check(db+' REG-01/02 limited registration rejects capacity and restores exact original receipt across allowed event switch without replay or foreign access',True)
+            # CRM-01: use the same limited session and existing three disposable
+            # events. Shared mobile is not an identity merge; forbidden event
+            # is deliberately populated with the same mobile.
+            mobile='+989120000000';history_ids={}
+            for e,phone,first,last in [(event_a,'09120000000','نام اول','شماره مشترک'),(event_b,mobile,'نام دوم','شماره مشترک'),(forbidden_event,'00989120000000','خارج از مجوز','نباید دیده شود')]:
+                typ=reference[e][0]['id'];h=api('hold',{'event':e,'type':typ,'first':first,'last':last,'phone':phone,'source':'in_person','quantity':1,'key':uuid.uuid4().hex})
+                assert h['amount_irr']==scoped_price_irr;history_ids[e]=h['reservation_id']
+                if e==event_b:api('confirm',{'event':e,'reservation':h['reservation_id'],'amount_irr':scoped_price_irr,'method':'cash','reference':None,'key':uuid.uuid4().hex})
+            near=api('hold',{'event':event_b,'type':reference[event_b][0]['id'],'first':'شماره نزدیک','last':'نباید دیده شود','phone':'09120000001','source':'in_person','quantity':1,'key':uuid.uuid4().hex})
+            assert near['amount_irr']==scoped_price_irr
+            prior={e:api('report/summary',{'event':e}) for e in fresh}
+            def contact(body):
+                return p.evaluate("""async body=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/registration/contact',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)});return [r.status,await r.json()]}""",body)
+            status,profile=contact({'event':event_a,'phone':mobile,'after':None});assert status==200 and profile['phone']==mobile and profile['next'] is None
+            assert set(x['id'] for x in profile['rows'])=={history_ids[event_a],history_ids[event_b]} and len(profile['rows'])==2
+            assert {x['event']:x['status'] for x in profile['rows']}=={event_a:'held',event_b:'confirmed'}
+            assert all(set(x)=={'id','event','title','starts_at','first','last','status','quantity','admitted_count'} and x['quantity']==1 and x['admitted_count']==0 for x in profile['rows'])
+            assert contact({'event':forbidden_event,'phone':mobile,'after':None})[0]==403
+            assert contact({'event':event_a,'phone':'0912','after':None})[0]==400
+            p.locator('#jump-sale').click();expect(p.locator('#hold')).to_be_visible()
+            p.locator('#phone').fill('۰۹۱۲۰۰۰۰۰۰۰');p.locator('#first').fill('نام دستی');p.locator('#last').fill('حفظ شود')
+            p.locator('#contact-lookup').click();expect(p.locator('#contact-rows article')).to_have_count(2)
+            expect(p.locator('#contact-rows')).not_to_contain_text('خارج از مجوز');expect(p.locator('#contact-rows')).not_to_contain_text('شماره نزدیک');expect(p.locator('#first')).to_have_value('نام دستی');expect(p.locator('#last')).to_have_value('حفظ شود')
+            if evidence is not None:p.screenshot(path=str(evidence/(db+'-crm-scoped-history-390.png')),animations='disabled')
+            pick=p.locator('#contact-rows article').filter(has_text='نام دوم').get_by_role('button',name='استفاده از این نام')
+            p.once('dialog',lambda d:d.dismiss());pick.click();expect(p.locator('#first')).to_have_value('نام دستی')
+            p.once('dialog',lambda d:d.accept());pick.click();expect(p.locator('#first')).to_have_value('نام دوم');expect(p.locator('#last')).to_have_value('شماره مشترک');expect(p.locator('#contact-history')).to_be_hidden()
+            p.locator('#contact-lookup').click();expect(p.locator('#contact-rows article')).to_have_count(2);p.locator('#phone').fill('۰۹۱۲۰۰۰۰۰۰۱');expect(p.locator('#contact-history')).to_be_hidden();expect(p.locator('#contact-rows article')).to_have_count(0)
+            for e in fresh:
+                now=api('report/summary',{'event':e});assert now['held_people']==prior[e]['held_people'] and now['confirmed_people']==prior[e]['confirmed_people'] and now['finance']==prior[e]['finance']
+            check(db+' CRM-01 exact mobile cross-event history respects limited ACL, distinguishes shared number names, explicit form selection without writes',True)
         finally:limited.close()
 
 
