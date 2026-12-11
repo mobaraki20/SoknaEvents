@@ -656,7 +656,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         assert dims[new_ids[0]]==(720,1000) and dims[new_ids[1]]==(600,1000)
         check(db+' EVT-03 two previewed files uploaded once each with exact receipt versions and phone orientation',True)
         page.locator('#media-close').click();expect(media_opener).to_be_focused()
-        guest_media=ctx.new_page()
+        guest_media_ctx=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900});guest_media=guest_media_ctx.new_page()
         try:
             guest_media.goto(asset('events-public.html')+'#'+media_event['slug'])
             expect(guest_media.locator('.public-media-grid button')).to_have_count(8)
@@ -673,7 +673,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 if evidence is not None:guest_media.screenshot(path=str(evidence/(db+'-media-public-viewer-'+str(width)+'.png')),animations='disabled')
                 guest_media.keyboard.press('Escape');expect(guest_media.locator('#media-viewer')).to_be_hidden();expect(poster_button).to_be_focused()
             check(db+' PUB-01 actual public album and viewer preserve responsive fit navigation and Escape focus',True)
-        finally:guest_media.close()
+        finally:guest_media_ctx.close()
         page.remove_listener('request',media_trace)
     # A committed lifecycle mutation followed by a failed read must never look like an uncommitted write.
     e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id']
