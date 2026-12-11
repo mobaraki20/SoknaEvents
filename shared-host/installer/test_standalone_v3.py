@@ -529,7 +529,8 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     # A committed lifecycle mutation followed by a failed read must never look like an uncommitted write.
     e=next(x for x in api('manage/list',{})['events'] if x['title']=='رویداد آزمایشی ساده');eid=e['id']
     card=page.locator('#cards .event-card').filter(has_text='رویداد آزمایشی ساده')
-    card.locator('details > summary').first.click();card.get_by_text('تنظیم جداگانه انتشار و ثبت‌نام',exact=True).click()
+    if not card.locator('details').first.evaluate('e=>e.open'):card.locator('details > summary').first.click()
+    card.get_by_text('تنظیم جداگانه انتشار و ثبت‌نام',exact=True).click()
     def event_list_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['manage/list']
     prior=len(changes);page.route(event_list_url,lambda route:route.abort('failed'));page.once('dialog',lambda dialog:dialog.accept());card.get_by_role('button',name='بستن ثبت‌نام',exact=True).click()
     expect(page.locator('#event-write-receipt')).to_be_visible();expect(page.locator('#event-write-message')).to_contain_text('تغییر وضعیت رویداد ثبت شد');expect(page.locator('#event-write-retry')).to_be_focused();expect(card.get_by_role('button',name='ویرایش',exact=True)).to_be_disabled();assert len(changes)==prior+1;shot('event-write-read-outage')
