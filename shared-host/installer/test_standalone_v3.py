@@ -1198,10 +1198,10 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         # Do not consume a second reauthentication attempt later in the same fixture.
         from datetime import datetime,timedelta
         from zoneinfo import ZoneInfo
-        fresh=[];start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=3)
+        fresh=[];scoped_price_irr='650000';start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=3)
         for i in range(3):
             mid=str(uuid.uuid4());title='آزمایش محدوده ثبت‌نام '+str(i+1)
-            created=api('manage/save',{'id':mid,'version':0,'title':title,'venue':'سالن نمونه','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':5,'slug':'scoped-reg-'+str(i+1),'summary':'','price_irr':'650000'})
+            created=api('manage/save',{'id':mid,'version':0,'title':title,'venue':'سالن نمونه','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':5,'slug':'scoped-reg-'+str(i+1),'summary':'','price_irr':scoped_price_irr})
             assert created['id']==mid and created['version']==1
             for v,act in enumerate(('schedule','open','publish'),1):
                 changed=api('manage/action',{'id':mid,'version':v,'action':act});assert changed['version']==v+1
@@ -1653,6 +1653,8 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             caps=p.evaluate("async()=>await fetch('api/session').then(r=>r.json())")
             assert caps['authenticated'] and caps['nav_registration'] and not caps['nav_reports'] and not caps.get('ticket_management',False)
             expect(p.locator('#event option[value="'+event_a+'"]')).to_have_count(1);expect(p.locator('#event option[value="'+event_b+'"]')).to_have_count(1);expect(p.locator('#event option[value="'+forbidden_event+'"]')).to_have_count(0)
+            reference={e:api('registration/catalog',{'event':e})['types'] for e in fresh}
+            assert all(len(types)==1 and types[0]['price_irr']==scoped_price_irr for types in reference.values()),reference
             before={e:api('report/summary',{'event':e}) for e in fresh}
             assert all(x['held_people']==0 and x['confirmed_people']==0 for x in before.values())
             p.locator('#event').select_option(event_a);expect(p.locator('#hold')).to_be_visible()
@@ -1672,7 +1674,12 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             p.evaluate("""()=>{const q=window.__scopedRegDelta={original:window.fetch,count:0};window.fetch=async(...args)=>{const u=new URL(String(args[0]),location.href),r=await q.original(...args);if((u.pathname.endsWith('/api/hold')||u.searchParams.get('route')==='hold')&&args[1]?.method==='POST'){q.count++;if(q.count===1){q.body=JSON.parse(args[1].body);q.status=r.status;q.result=await r.clone().json();throw Error('QA lost actual response');}}return r;};}""")
             p.locator('#submit-hold').click();expect(p.locator('#pending-review-check')).to_be_enabled()
             lost=p.evaluate("()=>({body:window.__scopedRegDelta.body,status:window.__scopedRegDelta.status,result:window.__scopedRegDelta.result})")
-            assert lost['status']==200 and lost['result']['status']=='held' and lost['result']['quantity']==1 and lost['result']['amount_irr']=='6500000'
+            # Independently read the committed line total before deciding whether the response is correct.
+            stored=api('registration/page',{'event':event_a,'after':None,'limit':20,'query':'آزمایش نقش محدود رد ظرفیت و رسید'})['rows']
+            witness={'http':lost['status'],'response_status':lost['result'].get('status'),'response_quantity':lost['result'].get('quantity'),'response_irr':lost['result'].get('amount_irr'),'catalog_irr':reference[event_a][0]['price_irr'],'stored_rows':len(stored),'stored_irr':[x['amount_irr'] for x in stored],'stored_discount_irr':[x['discount_irr'] for x in stored]}
+            print('SCOPED_REG_AMOUNT_WITNESS '+json.dumps(witness,sort_keys=True),flush=True)
+            assert lost['status']==200 and lost['result']['status']=='held' and lost['result']['quantity']==1 and lost['result']['amount_irr']==scoped_price_irr,witness
+            assert lost['body']['type']==reference[event_a][0]['id'] and len(stored)==1 and stored[0]['id']==lost['result']['reservation_id'] and stored[0]['quantity']==1 and stored[0]['amount_irr']==scoped_price_irr and stored[0]['discount_irr']=='0' and stored[0]['status']=='held',witness
             assert len(writes)==2 and writes[0]['key']!=writes[1]['key'] and writes[1]==lost['body'] and lost['body']['event']==event_a
             marker={'event':event_a,'key':lost['body']['key']};read_marker="JSON.parse(sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1'))"
             assert p.evaluate(read_marker)==marker;expect(p.locator('#submit-hold')).to_be_disabled()
@@ -1681,7 +1688,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             p.locator('#pending-review-check').click();expect(p.locator('#pending-review')).to_be_hidden();expect(p.locator('#event')).to_have_value(event_a);expect(p.locator('#note')).to_contain_text('رسید ثبت درخواست قبلی تأیید شد')
             assert receipts==[{'event':event_a,'operation':'hold','key':marker['key'],'reservation':None}] and len(writes)==2 and p.evaluate(read_marker) is None
             rows=api('registration/page',{'event':event_a,'after':None,'limit':20,'query':'آزمایش نقش محدود رد ظرفیت و رسید'})['rows']
-            assert len(rows)==1 and rows[0]['id']==lost['result']['reservation_id'] and rows[0]['status']=='held' and rows[0]['amount_irr']=='6500000'
+            assert len(rows)==1 and rows[0]['id']==lost['result']['reservation_id'] and rows[0]['status']=='held' and rows[0]['amount_irr']==scoped_price_irr and rows[0]['quantity']==1 and rows[0]['discount_irr']=='0'
             for e in fresh:
                 report=api('report/summary',{'event':e});assert report['held_people']==(1 if e==event_a else 0) and report['confirmed_people']==0 and report['finance']==before[e]['finance']
             forbidden=p.evaluate("""async event=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/registration/catalog',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify({event})});return r.status}""",forbidden_event)
