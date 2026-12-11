@@ -102,6 +102,20 @@ trait ReadBoundary {
  }
  /** Bound fixed-window rate counters. Server-derived IP only, never proxy headers.
   * Each attempt commits before expensive password verification. Lock keys in sorted order. */
+ public function publicTicketLinkSlot(string $remote,string $secret):bool{
+  if(strlen($secret)<32||filter_var($remote,FILTER_VALIDATE_IP)===false)return false;
+  $key=hash_hmac('sha256','ticket-link-ip:'.bin2hex(inet_pton($remote)),$secret);
+  return $this->atomic(function()use($key){
+   $now=$this->moment();$at=new DateTimeImmutable($now,new DateTimeZone('UTC'));$cut=$at->modify('-5 minutes')->format('Y-m-d H:i:s.u');
+   if(random_int(1,32)===1)$this->q('DELETE FROM login_windows WHERE opened_at<? ORDER BY opened_at LIMIT 100',[$at->modify('-1 day')->format('Y-m-d H:i:s.u')]);
+   $this->q('INSERT INTO login_windows(rate_key,opened_at,attempts) VALUES(?,?,0) ON DUPLICATE KEY UPDATE rate_key=rate_key',[$key,$now]);
+   $r=$this->row('SELECT * FROM login_windows WHERE rate_key=? FOR UPDATE',[$key]);
+   if($r['opened_at']<=$cut)$this->q('UPDATE login_windows SET opened_at=?,attempts=1 WHERE rate_key=?',[$now,$key]);
+   elseif((int)$r['attempts']>=30)return false;
+   else $this->q('UPDATE login_windows SET attempts=attempts+1 WHERE rate_key=?',[$key]);
+   return true;
+  });
+ }
  public function loginSlot(string $username,string $remote,string $secret):bool{
   if(strlen($username)>128||strlen($secret)<32||filter_var($remote,FILTER_VALIDATE_IP)===false)throw new RuntimeException('invalid credentials');
   // Always acquire the IP row before the username row. Exhausted IPs cannot

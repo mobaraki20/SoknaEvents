@@ -125,6 +125,11 @@ GATEWAY;
     try{$s=$c->loginStaff($b['username'],$b['password'],$this->dummy,time());}catch(RuntimeException){$this->json(401,['error'=>'credentials']);}
     $this->fresh();$_SESSION=$s;$this->json(200,['authenticated'=>true,'csrf'=>$s['csrf']]);
    }
+   if($path==='/api/public/ticket-link'){
+    if(strlen($raw)>512||!$c->publicTicketLinkSlot($_SERVER['REMOTE_ADDR']??'',$this->rateSecret))$this->json(429,['error'=>'rate_limit']);
+    try{$ticket=$c->retrieveLinkedTicket($b,$this->ring,$this->mediaDir);}catch(RuntimeException|\TypeError|\ValueError){$ticket=null;}
+    $this->json($ticket===null?404:200,$ticket??['error'=>'not_found']);
+   }
    if(!$auth)$this->json(401,['error'=>'unauthorized']);
    if($path==='/api/logout'){self::fields($b,[]);$this->fresh();$this->json(200,['authenticated'=>false,'csrf'=>$_SESSION['csrf']]);}
    if($path==='/api/maintenance/routine-bootstrap'){self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,$this->routineBootstrap());}
@@ -198,6 +203,7 @@ GATEWAY;
     '/api/ticket/reissue-prepare'=>$this->managerReissueEnabled?$c->prepareTicketReissue($a,$e,$b):null,
     '/api/ticket/reissue-review'=>$this->managerReissueEnabled?$c->reviewTicketReissue($a,$e,$b):null,
     '/api/ticket/retrieve'=>$this->checked($b,['event','reservation'],fn()=>$c->retrieveTicket($a,$e,$b['event'],$b['reservation'],$this->ring,null,$this->mediaDir)),
+    '/api/ticket/link'=>$c->prepareTicketLink($a,$e,$b,$this->ring),
     '/api/qr/preview'=>$this->checked($b,['event','token'],fn()=>$c->previewQr($a,$e,$b['event'],$b['token'])),
     '/api/qr/admit'=>$this->checked($b,array_key_exists('expected_admitted',$b)?['event','token','quantity','key','expected_admitted']:['event','token','quantity','key'],function()use($c,$a,$e,$b){if(array_key_exists('expected_admitted',$b)&&!is_int($b['expected_admitted']))throw new RuntimeException('invalid fields');return $c->admitQr($a,$e,$b['event'],$b['token'],$b['quantity'],$b['key'],$b['expected_admitted']??null);}),
     '/api/qr/outcome'=>$this->checked($b,['event','key'],fn()=>$c->admissionOutcome($a,$e,$b['event'],$b['key'])),

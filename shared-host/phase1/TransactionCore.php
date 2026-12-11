@@ -645,6 +645,37 @@ final class TransactionCore {
   });
  }
 
+ /** An independently scoped bearer link, valid only for the current unconsumed ticket. */
+ public function prepareTicketLink(string $actor,string $epoch,array $b,TicketKeyring $ring):array{
+  self::fields($b,['event','reservation']);$event=self::id($b['event']);$res=self::id($b['reservation']);
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$ring){
+   $ev=$this->lockScope($actor,$epoch,$event,'tickets.distribute');
+   if(!$this->paymentCandidate||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$this->moment())throw new RuntimeException('ticket unavailable');
+   $r=$this->row("SELECT booking_code,status,quantity,admitted_count FROM reservations WHERE id=? AND event_id=? FOR UPDATE",[$res,$event]);
+   if(!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']>=(int)$r['quantity'])throw new RuntimeException('ticket unavailable');
+   $t=$this->row("SELECT id,token_hash,key_version,token_ciphertext FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);
+   if(!$t)throw new RuntimeException('ticket unavailable');$crypto=$ring->forVersion($t['key_version']);
+   if(!hash_equals($t['token_hash'],hash('sha256',$crypto->decrypt($t['token_ciphertext'],$event,$res))))throw new RuntimeException('ticket unavailable');
+   $proof=$crypto->linkProof($event,$res,$t['token_hash']);
+   $this->audit($ev,$actor,'ticket.link_prepared','ticket',$t['id'],self::uuid(),$this->moment());
+   return ['event'=>$event,'reservation'=>$res,'proof'=>$proof,'booking_code'=>$r['booking_code']];
+  });
+ }
+ public function retrieveLinkedTicket(array $b,TicketKeyring $ring,?string $mediaRoot=null):?array{
+  self::fields($b,['event','reservation','proof']);$event=self::id($b['event']);$res=self::id($b['reservation']);$proof=$b['proof'];
+  if(!is_string($proof)||!preg_match('/^[a-f0-9]{64}$/D',$proof)||!$this->paymentCandidate)return null;
+  return $this->atomic(function()use($event,$res,$proof,$ring,$mediaRoot){
+   $actor=self::PUBLIC_AUDIT_ACTOR;$u=$this->row('SELECT * FROM users WHERE id=? FOR UPDATE',[$actor]);
+   if(!$u||$u['username']!==self::PUBLIC_AUDIT_NAME||(int)$u['enabled']!==0||(string)$u['auth_epoch']!=='1'||$this->row('SELECT 1 FROM user_roles WHERE user_id=? LIMIT 1',[$actor])||$this->row('SELECT 1 FROM event_access WHERE user_id=? LIMIT 1',[$actor]))return null;
+   $ev=$this->row('SELECT * FROM events WHERE id=? FOR UPDATE',[$event]);
+   if(!$ev||$ev['org_id']!==$u['org_id']||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$this->moment())return null;
+   $r=$this->row("SELECT status,quantity,admitted_count FROM reservations WHERE id=? AND event_id=? FOR UPDATE",[$res,$event]);
+   if(!$r||$r['status']!=='confirmed'||(int)$r['admitted_count']>=(int)$r['quantity'])return null;
+   $t=$this->row("SELECT token_hash,key_version FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);
+   if(!$t||!hash_equals($ring->forVersion($t['key_version'])->linkProof($event,$res,$t['token_hash']),$proof))return null;
+   return $this->ticketMaterial($ev,$actor,$event,$res,$ring,null,$mediaRoot,'public.ticket.link_requested');
+  });
+ }
  /** Same historical material projection as staff distribution. Caller owns event/reservation locks. */
  private function ticketMaterial(array $ev,string $actor,string $event,string $res,TicketCrypto|TicketKeyring $crypto,?string $keyVersion,?string $mediaRoot,string $action):array{
    $t=$this->row("SELECT t.*,b.display_name,b.product_name,b.org_id,b.revision,b.profile_json,b.organizer_logo_id FROM tickets t JOIN brand_profiles b ON b.id=t.brand_profile_id WHERE t.reservation_id=? AND t.event_id=? AND t.status='active' AND b.org_id=? FOR UPDATE",[$res,$event,$ev['org_id']]);
