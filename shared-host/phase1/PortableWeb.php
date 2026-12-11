@@ -90,7 +90,13 @@ GATEWAY;
    $auth=is_string($a)&&is_string($e)&&is_int($_SESSION['expires']??null)&&$_SESSION['expires']>time()&&$c->valid($a,$e);
    $stale=$a!==null&&!$auth;if($stale)$this->fresh();
    if($method==='GET'&&$path==='/api/session')$this->json(200,['authenticated'=>$auth,'csrf'=>$_SESSION['csrf'],'nav_events'=>$auth&&$c->feature($a,$e,'events.manage'),'nav_registration'=>$auth&&$c->feature($a,$e,'reservations.write'),'nav_admission'=>$auth&&$c->feature($a,$e,'admission.confirm:event'),'nav_reports'=>$auth&&$c->feature($a,$e,'reports.read'),'staff_admin'=>$auth&&$c->feature($a,$e,'iam.manage'),'staff_lifecycle'=>$auth&&$c->feature($a,$e,'iam.manage'),'brand_settings'=>$auth&&$c->feature($a,$e,'brand.manage'),'maintenance'=>$this->backup!==null&&$auth&&$c->canMaintain($a,$e)]+($this->managerReissueEnabled?['ticket_management'=>$auth&&$c->feature($a,$e,'iam.manage')]:[])+($this->smsReportEnabled?['sms_report'=>$auth&&$c->feature($a,$e,'reports.read')]:[])+($this->providerStatus!==null?['provider_settings'=>$auth&&$c->canMaintain($a,$e)]:[])+($this->smsPoll!==null?['sms_poll'=>$auth&&$c->feature($a,$e,'events.manage')&&$c->feature($a,$e,'reports.read')]:[])+($this->paymentPoll!==null?['payment_poll'=>$auth&&$c->feature($a,$e,'iam.manage')&&$c->feature($a,$e,'reports.finance')]:[]));
-   if($method==='GET'&&$path==='/api/media/image')$this->image($c->eventImage($auth?$a:null,$auth?$e:null,$_GET['id']??'',$this->mediaDir));
+   if($method==='GET'&&$path==='/api/media/image'){
+    $variant=$_GET['variant']??'full';$id=$_GET['id']??'';
+    if(!is_string($id)||!in_array($variant,['full','thumb'],true))$this->json(400,['error'=>'fields']);
+    $raw=$c->eventImage($auth?$a:null,$auth?$e:null,$id,$this->mediaDir);
+    if(session_status()===PHP_SESSION_ACTIVE)session_write_close();
+    $this->image($raw!==null&&$variant==='thumb'?ImageCodec::thumbnail($raw):$raw);
+   }
    if($method!=='POST')$this->json(405,['error'=>'method']);
    if(($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->json(403,['error'=>'origin']);
    if($stale)$this->json(401,['error'=>'unauthorized']);

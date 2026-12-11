@@ -19,6 +19,18 @@ final class ImageCodec {
   ob_start();try{$ok=imagejpeg($image,null,$quality);$bytes=ob_get_contents();}finally{ob_end_clean();}
   if(!$ok||!is_string($bytes)||strlen($bytes)<1)throw new RuntimeException('image output');return $bytes;
  }
+ // A bounded, on-demand derivative of an already authorized and hash-verified JPEG.
+ // No second stored asset, extra backup inventory or public cache that outlives publication.
+ public static function thumbnail(string $raw):string{
+  if(!extension_loaded('gd'))return $raw;
+  $info=@getimagesizefromstring($raw);
+  if($info===false||$info[2]!==IMAGETYPE_JPEG||$info[0]<1||$info[1]<1||max($info[0],$info[1])>1600||strlen($raw)>1048576)throw new RuntimeException('image derivative');
+  if(max($info[0],$info[1])<=640)return $raw;
+  $source=@imagecreatefromstring($raw);if($source===false)throw new RuntimeException('image decode');
+  $scale=640/max($info[0],$info[1]);$w=max(1,(int)floor($info[0]*$scale));$h=max(1,(int)floor($info[1]*$scale));
+  $image=imagecreatetruecolor($w,$h);if(!$image||!imagecopyresampled($image,$source,0,0,0,0,$w,$h,$info[0],$info[1]))throw new RuntimeException('image resize');
+  return self::encode($image,80);
+ }
  public static function derivative(string $encoded):array {
   if(!extension_loaded('gd'))throw new RuntimeException('image processing unavailable');
   if(strlen($encoded)>5592408)throw new RuntimeException('image size');
