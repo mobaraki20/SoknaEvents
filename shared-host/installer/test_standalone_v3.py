@@ -24,6 +24,17 @@ def exercise(package,inventory,modes,request,fields,tablecount,root,check,port=N
         st,raw,headers=request(host,prefix+'/');check(db+' normal destination opens wizard',st==303 and headers.get('Location')=='setup.php' or st==200 and b'url=setup.php' in raw)
         st,raw,headers=request(host,endpoint);check(db+' ordinary address opens three-step wizard before writes',st==200 and b'data-ready="1"' in raw and b'id="wizard"' in raw and all(x not in raw for x in (b'name="token"',b'name="routing_proof"',b'name="root_proof"',b'id="install-key-file"')) and not root(web).exists() and tablecount(db)==0)
         check(db+' verified assets use exact hash and SRI',all(('?v='+manifest['files'][n]['sha256']).encode() in raw for n in ('setup-assets/setup.js','setup-assets/setup.css','setup-assets/tokens.css')) and raw.count(b'integrity="sha256-')==3 and b'id="setup-client-required"' in raw)
+        # Exact signed guide in the new v3 transport (not the historical five-step wizard).
+        pv=manifest['product_version'];iv=manifest['installer_version']
+        assert pv==inv['product_version'] and iv==inv['installer_version']
+        assert ('data-product-version="'+pv+'"').encode() in raw and ('data-installer-version="'+iv+'"').encode() in raw
+        gs,guide,gh=request(host,prefix+'/guide.php')
+        assert gs==200 and h(files['guide.php'])==manifest['files']['guide.php']['sha256']
+        assert ('<bdi>'+pv+'</bdi>').encode() in guide and ('<bdi>'+iv+'</bdi>').encode() in guide
+        assert 'سه مرحله نصب'.encode() in guide and 'PHP 8.3'.encode() in guide
+        assert b'php_version' in guide and b'host_settings_conflict' in guide and b'database_connection' in guide
+        assert b'install-token.txt' not in guide and b'@PRODUCT_VERSION@' not in guide and b'@INSTALLER_VERSION@' not in guide
+        check(db+' INS-04 exact v3 guide versions and INS-02 host PHP DB remediation text',True)
         cookieHeader=headers['Set-Cookie'];cookie=cookieHeader.split(';')[0];auth=ajax|{'Cookie':cookie};check(db+' standard browser session cookie protected',all(x in cookieHeader.lower() for x in ('secure','httponly','samesite=strict')) and 'path='+prefix+'/' in cookieHeader.lower())
         data=fields(db);data.pop('token',None);data['mode']='install'
         dbfields={k:v for k,v in data.items() if k not in ('brand','admin_user','admin_password')}|{'mode':'test'}
@@ -65,6 +76,8 @@ def exercise(package,inventory,modes,request,fields,tablecount,root,check,port=N
         st,raw,headers=request(host,api('login'),extra={'Cookie':sess,'X-CSRF-Token':session['csrf']},jsonbody={'username':data['admin_user'],'password':data['admin_password']});check(db+' manager login via actual selected transport',st==200 and json.loads(raw)['authenticated'])
         st,raw,_=request(host,api('release'));check(db+' active version matches signed v3 payload',st==200 and json.loads(raw)['product_version']==inv['product_version'])
         check(db+' selected transport persisted and wizard cleaned',not (web/'setup.php').exists() and ((root(web)/'routing-mode.json').exists()==(mode=='direct')) and request(host,prefix+'/install.php')[0]==409)
+        gs,retained,_=request(host,prefix+'/guide.php')
+        check(db+' INS-04 exact signed v3 guide retained after cleanup',gs==200 and retained==guide)
         check(db+' provider activation remains blocked',request(host,api('customer/session'))[0]==404)
     check('v3 exact archive unchanged',h(p.read_bytes())==inv['package_sha256'])
     return {'package_sha256':inv['package_sha256'],'source_commit':inv['source_commit'],'destinations':[m[3] for m in modes],'production_authorized':False}
@@ -109,10 +122,51 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
                 cfg=fields(db)|{'admin_password':'abcdefgh'}
                 if evidence is not None:evidence.mkdir(parents=True,exist_ok=True);page.screenshot(path=str(evidence/(db+'-database.png')))
                 for name in ['db_host','db_port','db_name','db_user','db_password']:page.locator(f'[name="{name}"]').fill(cfg[name])
-                page.locator('#db-test').click();expect(page.locator('#db-result')).to_have_class(re.compile(r'\bsuccess\b'));page.locator('#next').click()
+                # Actual wrong password, correction, and retry against this disposable v3 database.
+                page.locator('[name=db_password]').fill('wrong-disposable-password')
+                page.locator('#db-test').click()
+                expect(page.locator('#db-result')).to_have_class(re.compile(r'\\berror\\b'))
+                expect(page.locator('#client-error')).to_be_visible();expect(page.locator('#client-code')).to_have_text('database_connection')
+                expect(page.locator('#db-result')).to_contain_text('دیتابیس')
+                expect(page.locator('[data-step="2"]')).to_be_visible()
+                assert 'wrong-disposable-password' not in page.locator('#client-error').inner_text()
+                if evidence is not None:page.screenshot(path=str(evidence/(db+'-v3-db-error.png')),animations='disabled')
+                page.locator('[name=db_password]').fill(cfg['db_password'])
+                expect(page.locator('#client-error')).to_be_hidden()
+                expect(page.locator('#db-result')).to_contain_text('آزمون اتصال را دوباره انجام دهید')
+                for name in ['db_host','db_port','db_name','db_user']:expect(page.locator(f'[name="{name}"]')).to_have_value(cfg[name])
+                if db=='sz_v3_browser_direct':
+                    # Hold the genuine response in the browser, then edit the input.
+                    # Never synthesize a server success or resend a mutation.
+                    page.evaluate("""()=>{const q=window.__qaDbTest={original:window.fetch,seen:false,release:null,status:0};
+                        window.fetch=async(...args)=>{const r=await q.original(...args);if(new URL(String(args[0]),location.href).pathname.endsWith('/setup.php')&&args[1]?.body?.get('mode')==='test'){q.status=r.status;q.seen=true;await new Promise(resolve=>q.release=resolve);}return r;};}""")
+                    page.locator('#db-test').click();page.wait_for_function('window.__qaDbTest.seen')
+                    assert page.evaluate('window.__qaDbTest.status')==200
+                    page.locator('[name=db_password]').fill('wrong-after-response')
+                    page.evaluate("()=>{const q=window.__qaDbTest;window.fetch=q.original;q.release();}")
+                    expect(page.locator('#db-test')).to_be_enabled()
+                    expect(page.locator('#db-result')).to_have_class(re.compile(r'\\bsubtle\\b'))
+                    expect(page.locator('#db-result')).to_contain_text('آزمون اتصال را دوباره انجام دهید')
+                    expect(page.locator('[data-step="2"]')).to_be_visible()
+                    page.locator('[name=db_password]').fill(cfg['db_password'])
+                    check(db+' INS-02 stale actual DB response cannot validate edited fields',True)
+                page.locator('#db-test').click();expect(page.locator('#db-result')).to_have_class(re.compile(r'\\bsuccess\\b'))
+                expect(page.locator('#client-error')).to_be_hidden()
+                if evidence is not None:page.screenshot(path=str(evidence/(db+'-v3-db-retry.png')),animations='disabled')
+                check(db+' INS-02 actual DB error correction preserves fields and succeeds on explicit retry',True)
+                page.locator('#next').click()
                 for name in ['brand','admin_user','admin_password']:page.locator(f'[name="{name}"]').fill(cfg[name])
                 page.locator('[name=admin_password]').fill('1234567');page.locator('#next').click();expect(page.locator('[data-step="3"]')).to_be_visible();page.locator('[name=admin_password]').fill(cfg['admin_password']);page.locator('#next').click();check(db+' seven rejected eight plain characters accepted',True);page.locator('#install-submit').click();expect(page.locator('#enter')).to_be_visible(timeout=60000);
                 if evidence is not None:page.screenshot(path=str(evidence/(db+'-installed.png')))
+                # A bookmarked former installation entry must now lead to the installed product.
+                legacy=ctx.new_page()
+                try:
+                    legacy.goto(url+'index.php',wait_until='domcontentloaded')
+                    expect(legacy.locator('#manage-entry')).to_be_visible()
+                    expect(legacy.locator('#wizard')).to_have_count(0)
+                    legacy.locator('#manage-entry').click();expect(legacy.locator('#login')).to_be_visible()
+                    check(db+' INS-04 former index entry leads to installed manager login, not wizard',True)
+                finally:legacy.close()
                 page.locator('#enter').click();expect(page.locator('#login')).to_be_visible()
                 # First visit after a real empty installation: no inferred pending operation or management controls.
                 def clean_login():
