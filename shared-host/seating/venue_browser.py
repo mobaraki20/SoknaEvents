@@ -14,6 +14,46 @@ def exercise(port,form,out,check,sales_enabled=False):
   page.locator('#username').fill(form['admin_user']);page.locator('#password').fill(form['admin_password']);page.locator('#login button').click();expect(page.locator('#venue-open')).to_be_visible();page.set_viewport_size({'width':390,'height':844});page.locator('#venue-open').click();expect(page.locator('#venue-panel')).to_be_visible();expect(page.locator('#venue-empty')).to_be_visible();expect(page.locator('#venue-map-scroll')).to_be_hidden();expect(page.locator('#venue-row-tools')).to_be_hidden();expect(page.locator('#venue-save-tools')).to_be_hidden();page.screenshot(path=str(out/'venue-empty-390.png'),full_page=True);check('mobile initial hall creation displays guidance and no irrelevant canvas or row tool',True)
   def fill(n,v):page.locator('#venue-'+n).fill(str(v))
   def click(n):page.locator('#venue-'+n).click()
+  # VEN-02: actual installed editable 1200-seat draft; never save this temporary draft.
+  dense_writes=[]
+  def dense_trace(req):
+   u=urllib.parse.urlsplit(req.url);route=urllib.parse.parse_qs(u.query).get('route',[''])[0] or u.path.split('/api/')[-1]
+   if req.method=='POST' and route in ('venues/save','venues/attach','venues/detach','manage/action','manage/save'):dense_writes.append(route)
+  page.on('request',dense_trace)
+  try:
+   fill('name','نقشه متراکم آزمایشی');fill('location','فقط پیش‌نویس');fill('section-name','جایگاه متراکم');click('section-add');fill('row-count',30);fill('seat-count',40);click('rows-add')
+   seats=page.locator('#venue-map button[data-place]');expect(seats).to_have_count(1200)
+   expect(page.locator('#venue-keyboard-hint')).to_be_visible()
+   expect(page.locator('#venue-map button[data-place][tabindex="0"]')).to_have_count(1)
+   expect(page.locator('#venue-map button[data-place][tabindex="-1"]')).to_have_count(1199)
+   for width in (390,1440):
+    page.set_viewport_size({'width':width,'height':900})
+    seats.first.focus()
+    arrow=seats.nth(1).evaluate("(b)=>b.getBoundingClientRect().left>b.parentElement.querySelector('button[data-place]').getBoundingClientRect().left?'ArrowRight':'ArrowLeft'")
+    page.keyboard.press(arrow);expect(seats.nth(1)).to_be_focused()
+    page.keyboard.press('ArrowDown');expect(seats.nth(41)).to_be_focused()
+    expect(page.locator('#venue-map button[aria-pressed=true]')).to_have_count(0)
+    page.keyboard.press('Space');expect(seats.nth(41)).to_have_attribute('aria-pressed','true')
+    page.keyboard.press('Enter');expect(page.locator('#venue-map button[aria-pressed=true]')).to_have_count(0)
+    page.keyboard.press('End');expect(seats.last).to_be_focused()
+    key=seats.last.get_attribute('data-place');assert key
+    page.keyboard.press('Tab');assert page.evaluate("!document.activeElement.closest('#venue-map')")
+    page.keyboard.press('Shift+Tab');expect(seats.last).to_be_focused()
+    page.keyboard.press('Home');expect(seats.first).to_be_focused()
+    page.keyboard.press(arrow);expect(seats.nth(1)).to_be_focused()
+    focus_key=seats.nth(1).get_attribute('data-place');click('zoom-in')
+    expect(page.locator('#venue-map button[tabindex="0"]')).to_have_attribute('data-place',focus_key)
+    expect(page.locator('#venue-zoom-in')).to_be_focused()
+    page.locator('#venue-map button[tabindex="0"]').focus()
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
+    page.screenshot(path=str(out/f'venue-dense-keyboard-{width}.png'),animations='disabled')
+   assert not dense_writes
+   check('VEN-02 actual 1200-seat editable map has one seat tabstop, directional focus, native selection and exit without writes',True)
+   page.once('dialog',lambda dialog:dialog.accept());click('new');expect(page.locator('#venue-empty')).to_be_visible();expect(seats).to_have_count(0);expect(page.locator('#venue-keyboard-hint')).to_be_hidden()
+   assert not dense_writes
+   check('VEN-02 discarding temporary dense map leaves no saved revision or event mutation',True)
+  finally:page.remove_listener('request',dense_trace)
+  page.set_viewport_size({'width':390,'height':844})
   fill('name','سالن تئاتر آزمایشی سکنا');fill('location','سالن نمونه · داده آزمایشی');fill('section-name','جایگاه اصلی');click('section-add');expect(page.locator('#venue-row-tools')).to_be_visible();expect(page.locator('#venue-row-count')).to_be_focused();expect(page.locator('#venue-section-select-field')).to_be_hidden();fill('row-count',2);fill('seat-count',10);page.locator('#venue-placement summary').click();fill('aisle-after',5);click('rows-add');expect(page.locator('#venue-row-label')).to_have_value('C');click('rows-add');expect(page.locator('#venue-row-label')).to_have_value('E');check('two successive automatic row batches continue labels and avoid overlap',True)
   expect(page.locator('.venue-seat')).to_have_count(40);expect(page.locator('#venue-map-scroll')).to_be_visible();expect(page.locator('#venue-save-tools')).to_be_visible();expect(page.locator('#venue-seat-status-tools')).to_be_hidden();expect(page.locator('#venue-floor-field')).to_be_hidden();page.locator('.venue-seat').first.click();expect(page.locator('#venue-seat-status-tools')).to_be_visible();click('seats-block');expect(page.locator('.venue-seat.blocked')).to_have_count(1);expect(page.locator('.venue-seat.blocked')).to_have_attribute('aria-label',re.compile('مسدود'));click('clear-select');expect(page.locator('#venue-seat-status-tools')).to_be_hidden();check('map actions depend on selection; blocked state has accessible text',True)
   # Local validation must leave the actual draft intact before any versioned write.
