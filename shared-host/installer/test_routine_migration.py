@@ -166,7 +166,10 @@ def run_migration(root, cfg, scratch, php, env, source, check, http=None, browse
                 b=pw.chromium.launch(**opts);errors=[];ctx=b.new_context(ignore_https_errors=True,viewport={'width':390,'height':900});q=ctx.new_page();q.on('pageerror',lambda e:errors.append(str(e)));q.goto(url);expect(q.locator('#reauth')).to_be_visible();q.locator('#login-user').fill(cfg['admin_user']);q.locator('#login-password').fill(cfg['admin_password']);q.locator('#login-button').click();expect(q.locator('#another')).to_be_visible();q.locator('#another').click()
                 def shot(page,name):
                     for width in (390,1440):
-                        page.set_viewport_size({'width':width,'height':900});page.evaluate('document.fonts.ready');check('migration '+name+' RTL viewport '+str(width),page.evaluate("document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+1"));page.screenshot(path=str(evidence/f'{name}-{width}.png'),full_page=True,animations='disabled')
+                        page.set_viewport_size({'width':width,'height':900});page.evaluate('document.fonts.ready');check('migration '+name+' RTL viewport '+str(width),page.evaluate("document.documentElement.dir==='rtl'&&document.documentElement.scrollWidth<=innerWidth+1"))
+                        if name=='media-details-preview':
+                            check('media details save remains visible at '+str(width),page.locator('#media-details-save').evaluate("e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1&&r.left>=0&&r.right<=innerWidth+1&&r.height>=44}"))
+                        page.screenshot(path=str(evidence/f'{name}-{width}.png'),full_page=True,animations='disabled')
                     page.set_viewport_size({'width':390,'height':900})
                 q.locator('#archive').set_input_files({'name':'migration-fixture.zip','mimeType':'application/zip','buffer':raw});expect(q.locator('#migration-note')).to_be_visible();expect(q.locator('#verified')).to_contain_text('۲');expect(q.locator('#start')).to_be_enabled();shot(q,'migration-preview')
                 aborted=[]
