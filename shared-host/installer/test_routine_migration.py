@@ -13,6 +13,62 @@ def media_fixture_png():
     pixels=b''.join(b'\x00'+bytes(v for x in range(w) for v in (30+x,70+y,150)) for y in range(h))
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
 
+def verify_media_install_restore(root,cfg,schema_hash,event,reservation,php,env,check):
+    """Actual Installer and encrypted recovery core on separate empty CI databases.
+    No release profile is qualified by this check alone; source schema is the verified signed slot.
+    """
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    assert cfg['db_name']=='sz_v3_nested' and cfg['db_host']=='127.0.0.1' and cfg['db_user']=='sz_qa'
+    with tempfile.TemporaryDirectory(prefix='eux-media-install-recovery-') as name:
+        script=r'''declare(strict_types=1);
+if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES')throw new RuntimeException('CI only');
+$d=json_decode(stream_get_contents(STDIN),true,16,JSON_THROW_ON_ERROR);
+$root=$argv[1];$work=$argv[2];if(realpath($work)!==$work||!is_dir($work)||(fileperms($work)&0077)!==0)throw new RuntimeException('fixture workspace');
+require $root.'/control/Slots.php';
+$core=(new \SoknaEvents\Update\Slots($root))->activeCore();
+require $core.'/TransactionCore.php';require $core.'/Installer.php';require $core.'/Maintenance.php';
+use SoknaEvents\Install\Installer;use SoknaEvents\Recovery\Maintenance;use SoknaEvents\SharedHost\TransactionCore;use SoknaEvents\TicketKeyring;
+function must($v,string $why):void{if(!$v)throw new RuntimeException($why);}
+$cfg=(new Installer($root))->readPrivate('config.json');$schema=file_get_contents($core.'/schema.sql');
+must($cfg['schema']===$d['schema']&&hash('sha256',$schema)===$d['schema'],'signed schema identity');
+must($cfg['db']['db_name']==='sz_v3_nested'&&$cfg['db']['db_host']==='127.0.0.1'&&$cfg['db']['db_user']==='sz_qa','fixture database identity');
+[$p,$payment,$allocated]=Installer::installedConnection($cfg,$core.'/schema.sql');
+function target(string $work,string $name,string $token):string{$dir=$work.'/'.$name;must(mkdir($dir,0700),'target private');file_put_contents($dir.'/install-token.json',json_encode(['sha256'=>hash('sha256',$token)]));chmod($dir.'/install-token.json',0600);return $dir;}
+function actor(PDO $p):array{$u=$p->query("SELECT u.id,u.auth_epoch FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE r.name='installation-manager' AND u.enabled=1")->fetchAll(PDO::FETCH_ASSOC);must(count($u)===1,'manager identity');return [$u[0]['id'],(string)$u[0]['auth_epoch']];}
+function projection(PDO $p,array $cfg,string $root,string $event,string $res,bool $payment,bool $allocated):array{
+ [$a,$epoch]=actor($p);$c=new TransactionCore($p,$payment,$allocated);
+ $media=$c->manageMedia($a,$epoch,$event);$public=$c->publishedMedia();$pixels=[];
+ foreach($media['images'] as $m){$raw=$c->eventImage($a,$epoch,$m['id'],$root.'/media');must(is_string($raw),'image unavailable');$pixels[$m['id']]=hash('sha256',$raw);}
+ $ticket=$c->retrieveTicket($a,$epoch,$event,$res,new TicketKeyring($cfg['keys'],'initial'),null,$root.'/media');
+ $report=$c->eventReport($a,$epoch,$event,$root.'/media');
+ return ['media'=>$media,'public'=>$public,'pixels'=>$pixels,'ticket'=>$ticket,'finance'=>$report['finance'],'confirmed'=>$report['confirmed_people']];
+}
+$source=projection($p,$cfg,$root,$d['event'],$d['reservation'],$payment,$allocated);
+must(($source['media']['details_editable']??false)===true&&count($source['media']['images'])===2,'source details');
+must($source['media']['images'][0]['details']===['alt'=>'پوستر فارسی آزمایشی','caption'=>'توضیح عمومی تصویر','fit'=>'cover','x'=>20,'y'=>80],'source exact metadata');
+$token=bin2hex(random_bytes(32));$fresh=target($work,'fresh',$token);$b=$cfg['db'];$b['db_name']='sz_media_clean';$b+=['admin_user'=>'qa-media-manager','admin_password'=>'Disposable QA fresh media 1405!','brand'=>'آزمون رسانه'];
+$i=new Installer($fresh);$install=$i->run($b,$token,'https://localhost:8443','/qa-media',$schema);
+must($install['installed']===true&&$install['tables']===31,'fresh installer');
+$f=$i->readPrivate('config.json');[$q,$qp,$qa]=Installer::installedConnection($f,$core.'/schema.sql');
+must($f['schema']===$d['schema']&&$qp&&$qa,'fresh schema contract');
+$columns=$q->query("SELECT COLUMN_NAME,IS_NULLABLE,CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='event_media' AND COLUMN_NAME IN('display_text','display_frame') ORDER BY COLUMN_NAME")->fetchAll(PDO::FETCH_ASSOC);
+must(count($columns)===2&&$columns[0]['COLUMN_NAME']==='display_frame'&&(int)$columns[0]['CHARACTER_MAXIMUM_LENGTH']===40&&$columns[1]['COLUMN_NAME']==='display_text'&&(int)$columns[1]['CHARACTER_MAXIMUM_LENGTH']===999&&$columns[0]['IS_NULLABLE']==='YES'&&$columns[1]['IS_NULLABLE']==='YES','fresh columns');
+$lock=Maintenance::lock($root,true);$password='Synthetic media backup verification 1405!';
+try{$backup=Maintenance::capture($p,$root,$cfg,$password); }finally{flock($lock,LOCK_UN);fclose($lock);}
+must($backup['receipt']['verified']===true&&$backup['receipt']['schema']===$d['schema']&&hash_file('sha256',$backup['path'])===$backup['receipt']['sha256'],'encrypted backup identity');
+$token=bin2hex(random_bytes(32));$rest=target($work,'restored',$token);$b=$cfg['db'];$b['db_name']='sz_media_restore';
+$i=new Installer($rest);$restore=$i->restore($b,$token,'https://localhost:8443','/qa-media-restore',$schema,$backup['path'],$password);must($restore['installed']===true,'fresh restore');
+$r=$i->readPrivate('config.json');[$rp,$rpay,$ralloc]=Installer::installedConnection($r,$core.'/schema.sql');
+$actual=projection($rp,$r,$rest,$d['event'],$d['reservation'],$rpay,$ralloc);
+must($actual===$source,'restored details, original image hashes, ticket and ledger identity');
+$state=$i->readPrivate('install-state.json');must($state['recovery_source']['archive_sha256']===$backup['receipt']['sha256'],'restore receipt binding');
+echo json_encode(['fresh_tables'=>$install['tables'],'schema'=>$d['schema'],'backup_sha256'=>$backup['receipt']['sha256'],'backup_bytes'=>$backup['receipt']['bytes'],'image_hashes'=>array_values($source['pixels']),'metadata_preserved'=>true,'ticket_preserved'=>true,'finance_preserved'=>true],JSON_THROW_ON_ERROR);
+'''
+        # The validated slot supplies every class and the schema; no production credential or data is exported.
+        result=json.loads(subprocess.check_output([*php,'-r',script,str(root),name],input=json.dumps({'schema':schema_hash,'event':event,'reservation':reservation}).encode(),env=env,timeout=90))
+        check('actual fresh installer core and encrypted restore preserve signed media schema, focal, captions, JPEG, ticket and ledger',result['fresh_tables']==31 and result['schema']==schema_hash and result['metadata_preserved'] and result['ticket_preserved'] and result['finance_preserved'])
+        return result
+
 def run_migration(root, cfg, scratch, php, env, source, check, http=None, browser=None):
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
     assert (http is None)!=(browser is None) and scratch=='sz_migration_plan' and cfg['db_name'] in ('sz_v3_nested','sz_v3_browser_direct') and cfg['db_host']=='127.0.0.1' and cfg['db_user']=='sz_qa'
@@ -30,6 +86,7 @@ def run_migration(root, cfg, scratch, php, env, source, check, http=None, browse
     check('routine migration exact scratch fingerprint uses actual '+plan_data['engine'],True)
     steps=plan_data['steps'];new_schema=schema.rstrip()+b'\n'+(';\n'.join(ddl)+';\n').encode();target_hash=sha(new_schema)
     plan={'format':'sokna-events-migration-plan-v1','product':'sokna-events','from':state['schema'],'to':target_hash,'steps':steps}
+    media_recovery=None
     with tempfile.TemporaryDirectory(prefix='eux08-migration-') as name:
         d=Path(name);d.chmod(0o700)
         for k in ('core','ui','engine'):shutil.copytree(root/k,d/k)
@@ -98,6 +155,7 @@ def run_migration(root, cfg, scratch, php, env, source, check, http=None, browse
                 st,body,_=request(host,api_path('media/image')+'&id='+mid);assert st==200 and hashlib.sha256(body).hexdigest()==digest
             assert api('ticket/retrieve',{'event':eid,'reservation':res})==ticket and api('report/summary',{'event':eid})['finance']==finance
             check('actual signed media migration preserves image bytes, text and focal on promotion; invalid or foreign details fail without mutation',True)
+            media_recovery=verify_media_install_restore(root,cfg,target_hash,eid,res,php,env,check)
         else:
             from playwright.sync_api import sync_playwright,expect
             port,host,prefix,evidence=browser;assert host=='v3-browser-direct.qa.invalid' and prefix==''
@@ -144,4 +202,4 @@ def run_migration(root, cfg, scratch, php, env, source, check, http=None, browse
                 check('actual migrated media details UI saves Persian text and nondestructive focal frame and reopens stored values',not errors)
                 ctx.close();b.close()
     final=json.loads((root/'release-state.json').read_text());check('migration exact target persisted with no previous code rollback and journal closed',final['current']==target and final['schema']==target_hash and final['previous'] is None and not (root/'migration-journal.json').exists())
-    return {'engine':plan_data['engine'],'archive_sha256':archive_hash,'target_schema':target_hash,'plan_sha256':sha(json.dumps(plan,separators=(',',':')).encode()),'steps':len(steps),'source_commit':commit,'production_authorized':False}
+    return {'engine':plan_data['engine'],'archive_sha256':archive_hash,'target_schema':target_hash,'plan_sha256':sha(json.dumps(plan,separators=(',',':')).encode()),'steps':len(steps),'source_commit':commit,'media_recovery':media_recovery,'production_authorized':False}
