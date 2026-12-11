@@ -56,3 +56,5 @@
 .staff-ticket-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.staff-ticket-heading h2{margin:0}.staff-ticket-heading #ticket-close{min-height:44px}
 
 #contact-history{border:1px solid var(--sc-border);padding:10px;border-radius:8px}#contact-history .actions{justify-content:space-between;align-items:center}#contact-history h3{margin:0}#contact-history .contact-history-row{min-width:0;overflow-wrap:anywhere}#contact-history .contact-history-row p{margin:0}#contact-lookup{min-height:44px;margin-block-start:4px}
+
+.ticket-message-preview{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;max-width:100%;margin:0;padding:12px;border:1px solid var(--line,#d5dedb);border-radius:8px;font:inherit;line-height:1.75;direction:rtl}
