@@ -135,8 +135,8 @@ trait Appearance {
   });
  }
  public function publishedMedia():array{
-  $rows=$this->q("SELECT c.slug,a.id,m.role,m.sort_order FROM event_media m JOIN events e ON e.id=m.event_id JOIN event_public_content c ON c.event_id=e.id JOIN media_assets a ON a.id=m.asset_id AND a.org_id=e.org_id WHERE c.visibility='public' AND c.publish_at<=UTC_TIMESTAMP(6) AND e.status IN('scheduled','active') AND e.ends_at>UTC_TIMESTAMP(6) AND a.status='ready' AND a.access_class='public_derivative' AND a.mime='image/jpeg' ORDER BY c.slug,m.role,m.sort_order LIMIT 1801")->fetchAll(PDO::FETCH_ASSOC);
-  if(count($rows)>1800)throw new RuntimeException('media list limit');foreach($rows as &$r)$r['sort_order']=(int)$r['sort_order'];unset($r);return ['images'=>$rows];
+  $rows=$this->q("SELECT c.slug,a.id,m.role,m.sort_order,a.width,a.height FROM event_media m JOIN events e ON e.id=m.event_id JOIN event_public_content c ON c.event_id=e.id JOIN media_assets a ON a.id=m.asset_id AND a.org_id=e.org_id WHERE c.visibility='public' AND c.publish_at<=UTC_TIMESTAMP(6) AND e.status IN('scheduled','active') AND e.ends_at>UTC_TIMESTAMP(6) AND a.status='ready' AND a.access_class='public_derivative' AND a.mime='image/jpeg' ORDER BY c.slug,m.role,m.sort_order LIMIT 1801")->fetchAll(PDO::FETCH_ASSOC);
+  if(count($rows)>1800)throw new RuntimeException('media list limit');foreach($rows as &$r){$r['sort_order']=(int)$r['sort_order'];$r['width']=(int)$r['width'];$r['height']=(int)$r['height'];}unset($r);return ['images'=>$rows];
  }
  public function eventImage(?string $actor,?string $epoch,string $id,string $root):?string{
   self::id($id);
