@@ -27,6 +27,29 @@ trait ReadBoundary {
    foreach($rows as &$r){$r['price_irr']=(string)$r['price_irr'];$r['complimentary_allowed']=$guest;$r['discount_allowed']=$discount;}unset($r);$map=$this->seatingView($ev,$this->moment());return ['types'=>$rows]+($map?['seating'=>$map]:[]);
   });
  }
+ /** Exact mobile lookup, scoped to the operator's currently authorized events.
+  * A shared/recycled phone is a search key, not an asserted person identity.
+  * No writes, financial amounts, private notes or public enumeration.
+  */
+ public function contactHistory(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','phone','after']);$event=self::id($b['event']);
+  $phone=$b['phone'];$after=$b['after'];
+  if(!is_string($phone)||!preg_match('/^\+989[0-9]{9}$/D',$phone))throw new RuntimeException('invalid contact');
+  if($after!==null){
+   if(!is_array($after))throw new RuntimeException('invalid contact cursor');self::fields($after,['created_at','id']);self::id($after['id']);
+   if(!is_string($after['created_at'])||!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$/D',$after['created_at']))throw new RuntimeException('invalid contact cursor');
+  }
+  $tail=substr($phone,3);$numbers=[$phone,'0'.$tail,'0098'.$tail,'98'.$tail];
+  return $this->atomic(function()use($actor,$epoch,$event,$phone,$after,$numbers){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
+   $args=[$actor,$ev['org_id'],...$numbers];$cursor='';
+   if($after!==null){$cursor=' AND (r.created_at<? OR (r.created_at=? AND r.id<?))';array_push($args,$after['created_at'],$after['created_at'],$after['id']);}
+   $rows=$this->q("SELECT r.id,r.event_id AS event,e.title,e.starts_at,r.first_name_snapshot AS first,r.last_name_snapshot AS last,r.status,r.quantity,r.admitted_count,r.expires_at,r.created_at FROM event_access a JOIN events e ON e.id=a.event_id JOIN reservations r ON r.event_id=e.id WHERE a.user_id=? AND e.org_id=? AND r.phone_snapshot IN (?,?,?,?)".$cursor." ORDER BY r.created_at DESC,r.id DESC LIMIT 51",$args)->fetchAll(PDO::FETCH_ASSOC);
+   $next=count($rows)>50?['created_at'=>$rows[49]['created_at'],'id'=>$rows[49]['id']]:null;$rows=array_slice($rows,0,50);$now=$this->moment();
+   foreach($rows as &$r){$r['quantity']=(int)$r['quantity'];$r['admitted_count']=(int)$r['admitted_count'];if($r['status']==='held'&&$r['expires_at']!==null&&$r['expires_at']<=$now)$r['status']='expired';$r['starts_at']=self::iso($r['starts_at']);unset($r['expires_at'],$r['created_at']);}unset($r);
+   return ['phone'=>$phone,'rows'=>$rows,'next'=>$next];
+  });
+ }
  public function registrationPage(string $actor,string $epoch,string $event,?string $after,int $limit,?string $query=null):array{
   if($after!==null)self::id($after);if($limit<1||$limit>50)throw new RuntimeException('invalid limit');
   $query=$query===null?'':trim($query);if(strlen($query)>640||!preg_match('//u',$query))throw new RuntimeException('invalid query');

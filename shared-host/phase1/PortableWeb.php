@@ -180,6 +180,7 @@ GATEWAY;
     '/api/registration/catalog'=>$this->checked($b,['event'],fn()=>$c->registrationCatalog($a,$e,$b['event'])),
     '/api/registration/receipt'=>$c->staffOperationReceipt($a,$e,$b),
     '/api/registration/recent'=>$this->checked($b,['event'],fn()=>$c->recentStaffRegistration($a,$e,$b['event'])),
+    '/api/registration/contact'=>$c->contactHistory($a,$e,$b),
     '/api/registration/page'=>$this->checked($b,array_key_exists('query',$b)?['event','after','limit','query']:['event','after','limit'],fn()=>$c->registrationPage($a,$e,$b['event'],$b['after'],$b['limit'],$b['query']??null)),
     '/api/sms/report'=>$this->smsReportEnabled?$c->smsReport($a,$e,$b):null,
     '/api/payment/detail'=>$this->managerReissueEnabled?$c->paymentDetail($a,$e,$b):null,
