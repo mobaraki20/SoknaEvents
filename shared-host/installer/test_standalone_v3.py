@@ -31,7 +31,7 @@ def exercise(package,inventory,modes,request,fields,tablecount,root,check,port=N
         gs,guide,gh=request(host,prefix+'/guide.php')
         assert gs==200 and h(files['guide.php'])==manifest['files']['guide.php']['sha256']
         assert ('<bdi>'+pv+'</bdi>').encode() in guide and ('<bdi>'+iv+'</bdi>').encode() in guide
-        assert 'سه مرحله نصب'.encode() in guide and 'PHP 8.3'.encode() in guide
+        assert 'سه مرحله نصب'.encode() in guide and 'PHP وب ۶۴ بیتی نسخه 8.3 یا بالاتر'.encode() in guide
         assert b'php_version' in guide and b'host_settings_conflict' in guide and b'database_connection' in guide
         assert b'install-token.txt' not in guide and b'@PRODUCT_VERSION@' not in guide and b'@INSTALLER_VERSION@' not in guide
         check(db+' INS-04 exact v3 guide versions and INS-02 host PHP DB remediation text',True)
