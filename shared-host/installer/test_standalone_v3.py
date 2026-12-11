@@ -136,14 +136,37 @@ def browser_exercise(port,fields,modes,check,evidence=None,admission_fixture=Non
                 expect(page.locator('#db-result')).to_contain_text('آزمون اتصال را دوباره انجام دهید')
                 for name in ['db_host','db_port','db_name','db_user']:expect(page.locator(f'[name="{name}"]')).to_have_value(cfg[name])
                 if db=='sz_v3_browser_direct':
-                    # Hold the genuine response in the browser, then edit the input.
-                    # Never synthesize a server success or resend a mutation.
-                    page.evaluate("""()=>{const q=window.__qaDbTest={original:window.fetch,seen:false,release:null,status:0};
-                        window.fetch=async(...args)=>{const r=await q.original(...args);if(new URL(String(args[0]),location.href).pathname.endsWith('/setup.php')&&args[1]?.body?.get('mode')==='test'){q.status=r.status;q.seen=true;await new Promise(resolve=>{q.release=resolve;document.body.dataset.qaDbResponseHeld='yes';});}return r;};}""")
-                    page.locator('#db-test').click();expect(page.locator('body')).to_have_attribute('data-qa-db-response-held','yes')
-                    assert page.evaluate('window.__qaDbTest.status')==200
-                    page.locator('[name=db_password]').fill('wrong-after-response')
-                    page.evaluate("()=>{const q=window.__qaDbTest;window.fetch=q.original;delete document.body.dataset.qaDbResponseHeld;q.release();}")
+                    # Reuse the installed acceptance harness's loopback relay pattern.
+                    # One real POST; delay only delivery of its unmodified response.
+                    import time
+                    held=[]; observed=[]
+                    def setup_test_url(value):
+                        return urllib.parse.urlsplit(value).path.endswith('/setup.php')
+                    def hold_db_response(route):
+                        req=route.request;u=urllib.parse.urlsplit(req.url)
+                        if req.method!='POST' or urllib.parse.parse_qs(req.post_data or '').get('mode')!=['test']:
+                            route.continue_();return
+                        assert u.scheme=='https' and u.hostname.endswith('.qa.invalid') and u.port
+                        observed.append(True);assert len(observed)==1
+                        headers=req.all_headers();headers['host']=u.netloc
+                        dst=urllib.parse.urlunsplit(('https','127.0.0.1:'+str(u.port),u.path,u.query,''))
+                        response=route.fetch(url=dst,headers=headers,max_redirects=0,timeout=20000)
+                        held.append((route,response))
+                    page.route(setup_test_url,hold_db_response)
+                    try:
+                        with page.expect_request(lambda req:req.method=='POST' and setup_test_url(req.url) and urllib.parse.parse_qs(req.post_data or '').get('mode')==['test']):
+                            page.locator('#db-test').click()
+                        deadline=time.monotonic()+25
+                        while not held and time.monotonic()<deadline:page.wait_for_timeout(50)
+                        assert len(held)==1 and len(observed)==1, 'DB test request observed without exactly one held upstream response'
+                        route,response=held[0]
+                        assert response.status==200 and response.json()['ok'] is True
+                        expect(page.locator('#db-test')).to_be_disabled()
+                        page.locator('[name=db_password]').fill('wrong-after-response')
+                        expect(page.locator('#db-result')).to_contain_text('آزمون اتصال را دوباره انجام دهید')
+                        route.fulfill(response=response)
+                    finally:
+                        page.unroute(setup_test_url,hold_db_response)
                     expect(page.locator('#db-test')).to_be_enabled()
                     expect(page.locator('#db-result')).to_have_class('notice subtle')
                     expect(page.locator('#db-result')).to_contain_text('آزمون اتصال را دوباره انجام دهید')
