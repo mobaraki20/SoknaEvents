@@ -112,13 +112,31 @@ def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,
     assert linked(newer,200)['reservation']==res
     sql("UPDATE sz_media_zip_restore.events SET starts_at=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,ends_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,registration_from=NULL,registration_to=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,admission_from=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,admission_to=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR WHERE id='"+event+"'")
     assert linked(newer,404)=={'error':'not_found'}
-    # 9 public link requests above; verify the independent 30-per-window bound.
-    attempts=9
+    # Registration closure stops new sales, not already issued tickets. Entire
+    # event cancellation revokes them; use a separate event without admissions.
+    e2=str(uuid.uuid4());start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=3)
+    ra('manage/save',{'id':e2,'version':0,'title':'سیاست اعتبار بلیت','venue':'نمونه','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':3,'slug':'media-link-cancel','summary':'داده مصنوعی','price_irr':'650000'})
+    for v,act in enumerate(('schedule','open','publish'),1):ra('manage/action',{'id':e2,'version':v,'action':act})
+    t2=ra('registration/catalog',{'event':e2})['types'][0]['id'];r2=ra('hold',{'event':e2,'type':t2,'first':'نمونه','last':'لغو رویداد','phone':None,'source':'in_person','quantity':1,'key':uuid.uuid4().hex})['reservation_id'];b2={'event':e2,'reservation':r2}
+    ra('confirm',b2|{'amount_irr':'650000','method':'cash','reference':None,'key':uuid.uuid4().hex})
+    l2=ra('ticket/link',b2);m2=ra('ticket/retrieve',b2);f2=ra('report/summary',{'event':e2})['finance']
+    version=next(x['version'] for x in ra('manage/list',{})['events'] if x['id']==e2)
+    closed=ra('manage/action',{'id':e2,'version':version,'action':'close'})
+    assert linked(l2,200)==m2 and ra('ticket/link',b2)['proof']==l2['proof']
+    st,_,_=request(dh,rp('hold'),extra=rt,jsonbody={'event':e2,'type':t2,'first':'نمونه','last':'فروش بسته','phone':None,'source':'in_person','quantity':1,'key':uuid.uuid4().hex});assert st in (400,409)
+    cancelled_event=ra('manage/action',{'id':e2,'version':closed['version'],'action':'cancel','reason':'آزمون لغو کل رویداد','key':uuid.uuid4().hex})
+    assert cancelled_event['status']=='cancelled' and cancelled_event['revoked_tickets']==1
+    assert linked(l2,404)=={'error':'not_found'}
+    assert request(dh,rp('ticket/link'),extra=rt,jsonbody=b2)[0]==400
+    assert ra('report/summary',{'event':e2})['finance']['receipts_irr']==f2['receipts_irr']
+    check('ticket link survives registration closure and fails after actual whole event cancellation; no new sale or implicit refund',True)
+    # 11 public link requests above; verify independent 30-per-window bound.
+    attempts=11
     for _ in range(30-attempts):assert linked(newer,404)=={'error':'not_found'}
     assert linked(newer,429)=={'error':'rate_limit'}
     check('actual secure link invalidated by reissue, cancel/refund, complete admission and event end; rate limit enforced; old manual status not transferred',True)
     check('actual new-profile ZIP clean install and independent encrypted ZIP restore retain metadata, JPEG, ticket and finance',True)
-    receipt.update({'schema_profile':inv['schema_profile'],'schema_sha256':inv['schema_sha256'],'restored':True,'backup_sha256':sha(backup),'image_sha256':before['image_sha256'],'metadata_preserved':True,'ticket_preserved':True,'finance_preserved':True,'template_and_manual_preserved':True,'link_lifecycle_and_rate_limit':True})
+    receipt.update({'schema_profile':inv['schema_profile'],'schema_sha256':inv['schema_sha256'],'restored':True,'backup_sha256':sha(backup),'image_sha256':before['image_sha256'],'metadata_preserved':True,'ticket_preserved':True,'finance_preserved':True,'template_and_manual_preserved':True,'link_lifecycle_and_rate_limit':True,'registration_close_event_cancel':True})
     return receipt
 
 def verify_media_install_restore(root,cfg,schema_hash,event,reservation,php,env,check):
