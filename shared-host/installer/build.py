@@ -48,20 +48,22 @@ if len(version)!=1 or installer.count("public const BUILD_ID='unbound';")!=1:rai
 product_version=version[0];build_id=qa_commit or private_commit or "unbound"
 (core/"Installer.php").write_text(installer.replace("public const BUILD_ID='unbound';",f"public const BUILD_ID='{build_id}';"))
 schema_profile=os.environ.get("SOKNA_FACTORY_SCHEMA","legacy-v1")
-media_profile=schema_profile=="allocation-media-v6"
-allocation=schema_profile in ("allocation-v5","allocation-media-v6")
+crm_profile=schema_profile=="allocation-crm-v7"
+media_profile=schema_profile in ("allocation-media-v6","allocation-crm-v7")
+allocation=schema_profile in ("allocation-v5","allocation-media-v6","allocation-crm-v7")
+if crm_profile and not qa_commit:raise RuntimeError("CRM candidate is disposable QA only until exact migration and recovery qualification")
 if media_profile and (not standalone or control_profile!="versioned-v2"):raise RuntimeError("media schema requires standalone ZIP and versioned control")
-if schema_profile not in ("legacy-v1","payment-v2","delivery-v3","venue-v4","allocation-v5","allocation-media-v6"):raise RuntimeError("schema profile")
-if schema_profile in ("payment-v2","delivery-v3","venue-v4","allocation-v5","allocation-media-v6"):
+if schema_profile not in ("legacy-v1","payment-v2","delivery-v3","venue-v4","allocation-v5","allocation-media-v6","allocation-crm-v7"):raise RuntimeError("schema profile")
+if schema_profile in ("payment-v2","delivery-v3","venue-v4","allocation-v5","allocation-media-v6","allocation-crm-v7"):
  if not qa_commit and not (private_commit and schema_profile in ("delivery-v3","allocation-v5","allocation-media-v6")):raise RuntimeError("candidate schema requires explicit QA or private owner test profile")
  schema=subprocess.check_output(["php","-r",r'require $argv[1];echo \SoknaEvents\Install\Installer::canonicalPaymentSchema(file_get_contents($argv[2]),file_get_contents($argv[3]));',str(ins/"Installer.php"),str(src/"schema.sql"),"shared-host/payment/candidate.sql"])
  (core/"schema.sql").write_bytes(schema)
  for name in ["CheckoutRequest.php","CustomerIdentity.php","CustomerRuntime.php","CustomerWeb.php","FileOtpStore.php","OtpLab.php","OtpSmsSender.php","SmsContract.php"]:shutil.copyfile(Path("shared-host/public-identity")/name,core/name)
  for name in ["PaymentDecision.php","PaymentCoordinator.php","CustomerPayment.php","ZarinpalGateway.php"]:shutil.copyfile(Path("shared-host/payment")/name,core/name)
-if schema_profile in ("delivery-v3","venue-v4","allocation-v5","allocation-media-v6"):
+if schema_profile in ("delivery-v3","venue-v4","allocation-v5","allocation-media-v6","allocation-crm-v7"):
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/sms/candidate.sql").read_bytes())
  for name in ["TicketSmsService.php","KavenegarTicketGateway.php","ProviderSettings.php"]:shutil.copyfile(Path("shared-host/sms")/name,core/name)
-if schema_profile in ("venue-v4","allocation-v5","allocation-media-v6"):
+if schema_profile in ("venue-v4","allocation-v5","allocation-media-v6","allocation-crm-v7"):
  if not qa_commit and not (private_commit and allocation):raise RuntimeError("venue planning candidate is CI only until release qualified")
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/seating/candidate.sql").read_bytes())
 if allocation:
@@ -75,6 +77,10 @@ if allocation:
   ddl=[x.strip() for x in ';'.join(line for line in (src/"media-display-migration.sql").read_text().splitlines() if not line.startswith('--')).split(';') if x.strip()]
   if ddl!=["ALTER TABLE event_media ADD COLUMN display_text VARCHAR(999) NULL","ALTER TABLE event_media ADD COLUMN display_frame VARCHAR(40) NULL"]:raise RuntimeError("media migration contract")
   (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes().rstrip()+b"\n"+(";\n".join(ddl)+";\n").encode())
+ if crm_profile:
+  ddl=(src/"contact-profiles-migration.sql").read_bytes()
+  if re.findall(rb'^CREATE TABLE ([a-z_]+) \(',ddl,re.M)!=[b'contact_profiles',b'contact_reservations']:raise RuntimeError("CRM catalog")
+  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+ddl)
 for name in ["SecureEnvelope.php","BusinessSnapshot.php","Maintenance.php","BackupPolicy.php","BackupWorker.php","backup-worker.php"]:shutil.copyfile(Path("shared-host/recovery")/name,core/name)
 (web/".htaccess").write_text("""Options -Indexes -MultiViews
 DirectoryIndex index.php

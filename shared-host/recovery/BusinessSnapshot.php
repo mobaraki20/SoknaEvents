@@ -12,6 +12,7 @@ final class BusinessSnapshot {
  public const DELIVERY_FORMAT='sokna-events-business-v3';
  public const VENUE_FORMAT='sokna-events-business-venue-v4';
  public const ALLOCATION_FORMAT='sokna-events-business-allocation-v5';
+ public const CRM_FORMAT='sokna-events-business-crm-v7';
  /** Only two explicitly reviewed catalogs. The schema must be the trusted local contract,
   * never the schema supplied by the uploaded archive. */
  private static function catalog(string $schema):array{
@@ -22,6 +23,9 @@ final class BusinessSnapshot {
   $v=preg_match('/^CREATE TABLE venue_layouts \(/m',$schema)===1;$e=preg_match('/^CREATE TABLE event_seating \(/m',$schema)===1;
   $allocation=preg_match('/^CREATE TABLE seat_allocations \(/m',$schema)===1;
   if($v!==$e||($v&&!$sms)||($allocation&&!$v))self::fail('schema mismatch');
+  $contacts=preg_match('/^CREATE TABLE contact_profiles \(/m',$schema)===1;$links=preg_match('/^CREATE TABLE contact_reservations \(/m',$schema)===1;
+  if($contacts!==$links||$contacts&&!$allocation)self::fail('schema mismatch');
+  if($contacts)return [self::CRM_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating','seat_allocations','contact_profiles','contact_reservations']];
   if($allocation)return [self::ALLOCATION_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating','seat_allocations']];
   if($v)return [self::VENUE_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating']];
   if($sms)return [self::DELIVERY_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts']];
@@ -168,13 +172,17 @@ final class BusinessSnapshot {
   $actor='00000000-0000-4000-8000-ffffffffffff';
   $u=$p->query("SELECT id,username,enabled,auth_epoch FROM users WHERE id='$actor' OR username='__sokna_public_audit__'")->fetchAll(PDO::FETCH_ASSOC);
   if(count($u)>1||($u&&($u[0]['id']!==$actor||$u[0]['username']!=='__sokna_public_audit__'||(int)$u[0]['enabled']!==0||(string)$u[0]['auth_epoch']!=='1'||(int)$p->query("SELECT COUNT(*) FROM user_roles WHERE user_id='$actor'")->fetchColumn()!==0||(int)$p->query("SELECT COUNT(*) FROM event_access WHERE user_id='$actor'")->fetchColumn()!==0)))self::fail('public audit principal mismatch');
-  if(!in_array($format,[self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT],true))return;
+  if(!in_array($format,[self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT,self::CRM_FORMAT],true))return;
   if($format===self::VENUE_FORMAT){
    // This is a draft-only planning profile. Recovery must not reopen sales or accept a previously sold layout.
    if((int)$p->query("SELECT COUNT(*) FROM event_seating s JOIN events e ON e.id=s.event_id JOIN ticket_types t ON t.id=s.base_type_id WHERE s.org_id<>e.org_id OR t.event_id<>e.id OR t.enabled<>1 OR e.status NOT IN('draft','cancelled') OR e.registration_status<>'closed' OR EXISTS(SELECT 1 FROM reservations r WHERE r.event_id=e.id)")->fetchColumn()!==0)self::fail('venue planning boundary mismatch');
   }
-  if($format===self::ALLOCATION_FORMAT)self::validateAllocations($p);
-  if(in_array($format,[self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT],true)){
+  if(in_array($format,[self::ALLOCATION_FORMAT,self::CRM_FORMAT],true))self::validateAllocations($p);
+  if($format===self::CRM_FORMAT){
+   if((int)$p->query('SELECT COUNT(*) FROM contact_profiles c JOIN events e ON e.id=c.origin_event_id WHERE e.org_id<>c.org_id')->fetchColumn()!==0||(int)$p->query('SELECT COUNT(*) FROM contact_reservations l JOIN events e ON e.id=l.event_id JOIN users u ON u.id=l.linked_by WHERE e.org_id<>l.org_id OR u.org_id<>l.org_id')->fetchColumn()!==0)self::fail('contact scope mismatch');
+   foreach($p->query('SELECT phone,first_name,last_name FROM contact_profiles') as $c)if(!preg_match('/^\+989[0-9]{9}$/D',$c['phone'])||trim($c['first_name'])===''||trim($c['last_name'])==='')self::fail('contact profile mismatch');
+  }
+  if(in_array($format,[self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT,self::CRM_FORMAT],true)){
    if((int)$p->query("SELECT COUNT(*) FROM ticket_sms_attempts a JOIN reservations r ON r.id=a.reservation_id WHERE a.actor_id<>'00000000-0000-4000-8000-ffffffffffff' OR r.source<>'web' OR r.created_by IS NOT NULL OR r.phone_snapshot IS NULL OR a.recipient_mask<>CONCAT('0',SUBSTRING(r.phone_snapshot,4,3),'*****',RIGHT(r.phone_snapshot,2)) OR (a.state='requesting' AND (a.message_id IS NOT NULL OR a.checked_at IS NOT NULL)) OR (a.state<>'requesting' AND a.checked_at IS NULL)")->fetchColumn()!==0)self::fail('sms evidence mismatch');
   }
   if(!$u)self::fail('public audit principal missing');

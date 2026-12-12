@@ -50,6 +50,91 @@ trait ReadBoundary {
    return ['phone'=>$phone,'rows'=>$rows,'next'=>$next];
   });
  }
+ /** Independent CRM profiles are available only with the exact additive schema.
+  * Phone is a lookup key, never a unique person identifier or automatic association. */
+ private function contactSchema():bool{
+  return (int)$this->q("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN('contact_profiles','contact_reservations')")->fetchColumn()===2;
+ }
+ private static function contactMobile(mixed $phone):string{
+  if(!is_string($phone)||!preg_match('/^\+989[0-9]{9}$/D',$phone))throw new RuntimeException('invalid contact');
+  return $phone;
+ }
+ private function visibleContact(string $actor,string $org,string $id,bool $lock=false):?array{
+  return $this->row("SELECT c.* FROM contact_profiles c WHERE c.id=? AND c.org_id=? AND (EXISTS(SELECT 1 FROM event_access a WHERE a.user_id=? AND a.event_id=c.origin_event_id) OR EXISTS(SELECT 1 FROM contact_reservations l JOIN event_access a ON a.event_id=l.event_id AND a.user_id=? WHERE l.contact_id=c.id AND l.org_id=c.org_id))".($lock?' FOR UPDATE':''),[$id,$org,$actor,$actor]);
+ }
+ private function canEditContact(string $actor,array $c):bool{
+  return $this->hasPermission($actor,$c['origin_event_id'],'events.manage')&&!$this->row("SELECT 1 FROM contact_reservations l WHERE l.contact_id=? AND l.org_id=? AND NOT EXISTS(SELECT 1 FROM event_access a WHERE a.user_id=? AND a.event_id=l.event_id) LIMIT 1",[$c['id'],$c['org_id'],$actor]);
+ }
+ private function contactProjection(string $actor,array $c):array{
+  return ['id'=>$c['id'],'first'=>$c['first_name'],'last'=>$c['last_name'],'phone'=>$c['phone'],'version'=>(int)$c['version'],'editable'=>$this->canEditContact($actor,$c)];
+ }
+ public function contactProfiles(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','phone','after']);$event=self::id($b['event']);$phone=self::contactMobile($b['phone']);$after=$b['after']===null?null:self::id($b['after']);
+  return $this->atomic(function()use($actor,$epoch,$event,$phone,$after){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
+   if(!$this->contactSchema())return ['available'=>false,'profiles'=>[],'next'=>null,'can_create'=>false];
+   $args=[$ev['org_id'],$phone,$actor,$actor];if($after!==null)$args[]=$after;
+   $rows=$this->q("SELECT c.* FROM contact_profiles c WHERE c.org_id=? AND c.phone=? AND (EXISTS(SELECT 1 FROM event_access a WHERE a.user_id=? AND a.event_id=c.origin_event_id) OR EXISTS(SELECT 1 FROM contact_reservations l JOIN event_access a ON a.event_id=l.event_id AND a.user_id=? WHERE l.contact_id=c.id AND l.org_id=c.org_id))".($after===null?'':' AND c.id>?')." ORDER BY c.id LIMIT 51",$args)->fetchAll(PDO::FETCH_ASSOC);
+   return ['available'=>true,'profiles'=>array_map(fn($c)=>$this->contactProjection($actor,$c),array_slice($rows,0,50)),'next'=>count($rows)>50?$rows[49]['id']:null,'can_create'=>$this->hasPermission($actor,$event,'events.manage')];
+  });
+ }
+ public function contactDetail(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','contact','after']);$event=self::id($b['event']);$id=self::id($b['contact']);$after=$b['after']===null?null:self::id($b['after']);
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$after){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');if(!$this->contactSchema())throw new RuntimeException('contact unavailable');
+   $c=$this->visibleContact($actor,$ev['org_id'],$id);if(!$c)throw new RuntimeException('forbidden');
+   $args=[$id,$ev['org_id'],$actor];if($after!==null)$args[]=$after;
+   $rows=$this->q("SELECT r.id,r.event_id AS event,e.title,e.starts_at,r.first_name_snapshot AS first,r.last_name_snapshot AS last,r.status,r.quantity,r.admitted_count,r.expires_at FROM contact_reservations l JOIN reservations r ON r.id=l.reservation_id AND r.event_id=l.event_id JOIN events e ON e.id=l.event_id AND e.org_id=l.org_id JOIN event_access a ON a.event_id=l.event_id WHERE l.contact_id=? AND l.org_id=? AND a.user_id=?".($after===null?'':' AND r.id>?')." ORDER BY r.id LIMIT 51",$args)->fetchAll(PDO::FETCH_ASSOC);
+   $next=count($rows)>50?$rows[49]['id']:null;$rows=array_slice($rows,0,50);$now=$this->moment();
+   foreach($rows as &$r){$r['quantity']=(int)$r['quantity'];$r['admitted_count']=(int)$r['admitted_count'];if($r['status']==='held'&&$r['expires_at']!==null&&$r['expires_at']<=$now)$r['status']='expired';$r['starts_at']=self::iso($r['starts_at']);unset($r['expires_at']);}unset($r);
+   return ['profile'=>$this->contactProjection($actor,$c),'rows'=>$rows,'next'=>$next];
+  });
+ }
+ public function saveContact(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','contact','version','first','last','phone','key']);$event=self::id($b['event']);$id=self::id($b['contact']);$v=$b['version'];$key=$b['key'];$phone=self::contactMobile($b['phone']);
+  if(!is_int($v)||$v<0||$v>=2147483647||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key)||!is_string($b['first'])||!is_string($b['last']))throw new RuntimeException('invalid contact');
+  $first=trim($b['first']);$last=trim($b['last']);if(!self::privateNote($first,80)||!self::privateNote($last,80))throw new RuntimeException('invalid contact');
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$v,$key,$phone,$first,$last){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'reservations.write');
+   if(!$this->contactSchema())throw new RuntimeException('contact unavailable');
+   $c=$this->visibleContact($actor,$ev['org_id'],$id,true);
+   if($v>0&&(!$c||!$this->canEditContact($actor,$c)))throw new RuntimeException('forbidden');
+   if($v===0&&$c&&!$this->canEditContact($actor,$c))throw new RuntimeException('forbidden');
+   $now=$this->moment();$old=$this->idem('contact-save',$actor,$key,[$event,$id,$v,$first,$last,$phone],$now);if($old!==null)return $old;
+   if($v===0){if($this->row('SELECT id FROM contact_profiles WHERE id=? FOR UPDATE',[$id]))throw new RuntimeException('stale contact');
+    $this->q('INSERT INTO contact_profiles(id,org_id,origin_event_id,first_name,last_name,phone,version,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)',[$id,$ev['org_id'],$event,$first,$last,$phone,$now,$now]);
+   }else{if((int)$c['version']!==$v)throw new RuntimeException('stale contact');
+    $this->q('UPDATE contact_profiles SET first_name=?,last_name=?,phone=?,version=version+1,updated_at=? WHERE id=? AND org_id=?',[$first,$last,$phone,$now,$id,$ev['org_id']]);
+   }
+   $result=['id'=>$id,'version'=>$v+1];$this->audit($ev,$actor,$v===0?'contact.created':'contact.updated','contact',$id,$key,$now,$result);
+   return $this->finish('contact-save',$actor,$key,$result);
+  });
+ }
+ public function contactLinkState(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','reservation']);$event=self::id($b['event']);$res=self::id($b['reservation']);
+  return $this->atomic(function()use($actor,$epoch,$event,$res){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');if(!$this->contactSchema()||!$this->row('SELECT id FROM reservations WHERE id=? AND event_id=?',[$res,$event]))throw new RuntimeException('forbidden');
+   $c=$this->row('SELECT c.* FROM contact_reservations l JOIN contact_profiles c ON c.id=l.contact_id AND c.org_id=l.org_id WHERE l.reservation_id=? AND l.event_id=? AND l.org_id=?',[$res,$event,$ev['org_id']]);
+   return ['contact'=>$c?$this->contactProjection($actor,$c):null,'editable'=>$this->hasPermission($actor,$event,'events.manage')];
+  });
+ }
+ public function linkContact(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','reservation','contact','previous','confirmed','key']);$event=self::id($b['event']);$res=self::id($b['reservation']);$id=$b['contact']===null?null:self::id($b['contact']);$previous=$b['previous']===null?null:self::id($b['previous']);$key=$b['key'];
+  if($b['confirmed']!==true||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key)||$id===$previous)throw new RuntimeException('invalid contact link');
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$id,$previous,$key){
+   $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'reservations.write');
+   if(!$this->contactSchema()||!$this->row('SELECT id FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]))throw new RuntimeException('forbidden');
+   $l=$this->row('SELECT contact_id FROM contact_reservations WHERE reservation_id=? AND event_id=? AND org_id=? FOR UPDATE',[$res,$event,$ev['org_id']]);
+   $locks=array_values(array_unique(array_filter([$id,$l['contact_id']??null])));sort($locks);
+   foreach($locks as $cid)if(!$this->visibleContact($actor,$ev['org_id'],$cid,true))throw new RuntimeException('forbidden');
+   $now=$this->moment();$old=$this->idem('contact-link',$actor,$key,[$event,$res,$id,$previous],$now);if($old!==null)return $old;
+   if(($l['contact_id']??null)!==$previous)throw new RuntimeException('stale contact link');
+   if($l)$this->q('DELETE FROM contact_reservations WHERE reservation_id=? AND event_id=? AND org_id=?',[$res,$event,$ev['org_id']]);
+   if($id!==null)$this->q('INSERT INTO contact_reservations(reservation_id,event_id,contact_id,org_id,linked_by,linked_at) VALUES(?,?,?,?,?,?)',[$res,$event,$id,$ev['org_id'],$actor,$now]);
+   $result=['reservation'=>$res,'contact'=>$id];$this->audit($ev,$actor,'contact.link_changed','reservation',$res,$key,$now,['previous'=>$previous,'contact'=>$id]);
+   return $this->finish('contact-link',$actor,$key,$result);
+  });
+ }
  public function registrationPage(string $actor,string $epoch,string $event,?string $after,int $limit,?string $query=null):array{
   if($after!==null)self::id($after);if($limit<1||$limit>50)throw new RuntimeException('invalid limit');
   $query=$query===null?'':trim($query);if(strlen($query)>640||!preg_match('//u',$query))throw new RuntimeException('invalid query');

@@ -131,7 +131,8 @@ final class Installer {
   preg_match_all('/^CREATE TABLE ([a-z_]+) \(/m',$schema,$m);$expected=$m[1];sort($expected);
   $actual=[];foreach($p->query('SELECT TABLE_NAME,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchAll(PDO::FETCH_ASSOC) as $row){if($row['TABLE_TYPE']!=='BASE TABLE')throw new RuntimeException('schema mismatch');$actual[]=$row['TABLE_NAME'];}sort($actual);
   if($actual!==$expected)throw new RuntimeException('schema mismatch');
-  $allocated=count($expected)===31&&count(array_intersect(['venue_layouts','event_seating','seat_allocations','ticket_sms_attempts','payment_intents','payment_observations'],$expected))===6;
+  $crm=count(array_intersect(['contact_profiles','contact_reservations'],$expected));if($crm!==0&&($crm!==2||count($expected)!==33))throw new RuntimeException('schema mismatch');
+  $allocated=(count($expected)===31&&$crm===0||count($expected)===33&&$crm===2)&&count(array_intersect(['venue_layouts','event_seating','seat_allocations','ticket_sms_attempts','payment_intents','payment_observations'],$expected))===6;
   return [$p,self::schemaHasPayment($schema),$allocated];
  }
  public static function ensureAuditPrincipal(PDO $p):void{

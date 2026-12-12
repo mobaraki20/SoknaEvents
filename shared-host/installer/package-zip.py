@@ -34,7 +34,7 @@ else:
  inner=subprocess.run(['php','-r',php],input=json.dumps(values|{'secret':b64(secret),'token':token.decode()}).encode(),capture_output=True,check=True).stdout
 import io
 with zipfile.ZipFile(io.BytesIO(inner)) as z:
- m=json.loads(z.read('MANIFEST.json'));assert z.testzip() is None and (m['schema_profile']=='allocation-v5' or standalone and m['schema_profile']=='allocation-media-v6') and m['control_profile']=='versioned-v2'
+ m=json.loads(z.read('MANIFEST.json'));assert z.testzip() is None and (m['schema_profile']=='allocation-v5' or standalone and m['schema_profile'] in ('allocation-media-v6','allocation-crm-v7')) and m['control_profile']=='versioned-v2'
  assert set(z.namelist())==set(m['files'])|{'MANIFEST.json'}|{x+'/' for x in m['directories']}
  assert all(len(z.read(n))==v['bytes'] and sha(z.read(n))==v['sha256'] for n,v in m['files'].items())
  assert z.read('private/release-trust.pub').decode()==values['PUBLIC_KEY'] and json.loads(z.read('private/update-recovery.json'))['sha256']==sha(recovery)
@@ -61,7 +61,8 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
  else:
   assert versions==[product_version] and builds==[build_id] and build_id==m['source_commit'],'product identity mismatch'
  product_label=product_version or 'نسخه تاریخی (بدون شماره محصول)'
- schema=z.read('private/core/schema.sql');assert len(re.findall(rb'^CREATE TABLE ',schema,re.M))==31
+ schema=z.read('private/core/schema.sql');schema_tables=33 if m['schema_profile']=='allocation-crm-v7' else 31;assert len(re.findall(rb'^CREATE TABLE ',schema,re.M))==schema_tables
+ if m['schema_profile']=='allocation-crm-v7':assert m['factory_profile']=='disposable-ci-v1' and schema.endswith((source/'shared-host/phase1/contact-profiles-migration.sql').read_bytes())
  schema_sha=sha(schema)
  if m['schema_profile']=='allocation-media-v6':
   assert schema.endswith(b'ALTER TABLE event_media ADD COLUMN display_text VARCHAR(999) NULL;\nALTER TABLE event_media ADD COLUMN display_frame VARCHAR(40) NULL;\n')
@@ -154,6 +155,6 @@ with zipfile.ZipFile(out,'x',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
   i=zipfile.ZipInfo(n,date_time=(2026,12,5,0,0,0));i.external_attr=0o100644<<16;i.compress_type=zipfile.ZIP_DEFLATED;z.writestr(i,b,compresslevel=9)
 out.chmod(0o600)
 with zipfile.ZipFile(out) as z:assert z.testzip() is None and set(z.namelist())==set(files)
-inv={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'minimum_php_id':80300,'package_sha256':sha(out.read_bytes()),'package_bytes':out.stat().st_size,'source_commit':m['source_commit'],'inner_payload_sha256':manifest['inner_archive_sha256'],'inner_wrapper_sha256':manifest['inner_wrapper_sha256'],'schema_tables':31,'control_profile':'versioned-v2','outer_files':[{'path':n,'bytes':len(b),'sha256':sha(b)} for n,b in sorted(files.items())],'inner_product_files':inner_inventory,'inner_directories':m['directories'],'note':'Standalone signed code-only distribution; runtime private credentials are not shipped.' if standalone else 'Private paths describe the product after authenticated deployment; no private plaintext is included in outer ZIP.'}
+inv={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'minimum_php_id':80300,'package_sha256':sha(out.read_bytes()),'package_bytes':out.stat().st_size,'source_commit':m['source_commit'],'inner_payload_sha256':manifest['inner_archive_sha256'],'inner_wrapper_sha256':manifest['inner_wrapper_sha256'],'schema_tables':schema_tables,'control_profile':'versioned-v2','outer_files':[{'path':n,'bytes':len(b),'sha256':sha(b)} for n,b in sorted(files.items())],'inner_product_files':inner_inventory,'inner_directories':m['directories'],'note':'Standalone signed code-only distribution; runtime private credentials are not shipped.' if standalone else 'Private paths describe the product after authenticated deployment; no private plaintext is included in outer ZIP.'}
 inv.update({'schema_profile':m['schema_profile'],'schema_sha256':schema_sha})
 inventory.write_text(json.dumps(inv,ensure_ascii=False,indent=2));print(json.dumps({k:inv[k] for k in ('package_sha256','package_bytes','source_commit','inner_payload_sha256','inner_wrapper_sha256','schema_tables')}))
