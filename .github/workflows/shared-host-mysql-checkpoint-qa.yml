@@ -1,0 +1,56 @@
+name: UPD08 MySQL browser checkpoint witness
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths: ['shared-host/installer/test_mysql_checkpoint_137.py','.github/workflows/shared-host-mysql-checkpoint-qa.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  checkpoint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      db:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root-only
+          MYSQL_ROOT_HOST: '%'
+        ports: [3306/tcp]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s --health-timeout 4s --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 2e26bfd49b729b68f4dc188b2cb069c61ba9a25a
+          path: accepted-source
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-setup-zip-1
+          run-id: 48973391492
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/accepted-zip
+      - name: MySQL checkpoint only, reuse accepted exact package
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-zip php8.3-gd php8.3-mbstring php8.3-curl apache2 openssl default-mysql-client media-types python3-venv
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check playwright
+          "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
+          mkdir -p "$RUNNER_TEMP/receipt"
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" DB_PORT="$DB_PORT" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/venv/bin/python" shared-host/installer/test_mysql_checkpoint_137.py "$RUNNER_TEMP/accepted-zip" "$PWD/accepted-source" "$RUNNER_TEMP/receipt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mysql-checkpoint-qa-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt/
+          if-no-files-found: warn
