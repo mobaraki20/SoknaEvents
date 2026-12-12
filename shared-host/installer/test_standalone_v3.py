@@ -423,11 +423,11 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 expect(p.locator('#report-print-snapshot')).to_be_visible()
                 expect(p.locator('body > main')).to_be_hidden()
                 assert p.locator('#report-print-snapshot').evaluate("e=>getComputedStyle(e).direction==='rtl' && getComputedStyle(e).fontFamily.includes('Vazirmatn')")
+                assert p.locator('#report-print-snapshot .report-metric small').first.evaluate("e=>parseFloat(getComputedStyle(e).fontSize)>=12")
                 raw=p.pdf(prefer_css_page_size=True,print_background=True,display_header_footer=False)
                 assert raw.startswith(b'%PDF-') and len(raw)>1000 and b'%%EOF' in raw[-128:]
                 # Fixed short report fixture must fit without reducing type size.
                 assert len(re.findall(rb'/Type\s*/Page\b',raw))==1, 'short report spills onto another sheet'
-                assert p.locator('#report-print-snapshot .report-metric small').first.evaluate("e=>parseFloat(getComputedStyle(e).fontSize)>=12")
                 if evidence is not None:
                     (evidence/(db+'-report-print-'+('financial' if financial else 'reader')+'-'+kind+'.pdf')).write_bytes(raw)
                 check(db+' REP-03 real Chromium A4 PDF '+('financial' if financial else 'restricted reader')+' '+kind,True)
