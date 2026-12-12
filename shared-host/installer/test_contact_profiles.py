@@ -160,6 +160,7 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
         host,prefix=src[:2];route=prefix+'/routine-update.php'
         def call(action=None,body=None,upload=False,expected=200):
             st,b,_=request(host,route if action else route+'?status=1',{'action':action,**(body or {})} if action else None,extra=auth,files={'archive':('migration.zip',raw)} if upload else None);assert st==expected,(action,st,b[:400]);return json.loads(b).get('routine')
+        legacy_control=exercise_prior_crm_control(private,raw,src,request,tablecount,check,php,env,repo,d,key,state)
         p=call('inspect',upload=True)['preview'];assert p['mode']=='migration' and p['migration']['steps']==2 and p['archive_sha256']==archive_hash
         s=call('start',{'confirmed':'yes','archive_sha256':archive_hash,'release':p['release']},True);job=s['job']['id'];assert s['state']=='staged' and s['application_available'] and tablecount(src[3])==31
         s=call('next',{'job':job,'phase':s['phase']});assert s['phase']=='migration-0' and not s['application_available'] and not s['can_cancel'] and tablecount(src[3])==31
@@ -202,8 +203,59 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
     assert projection(dest,ra,rt,rp)==before and ra('ticket/link',body)==share and ra('registration/contact-detail',detail)==record
     assert sha((root(dest[2])/'core/schema.sql').read_bytes())==target_hash
     check('CRM migrated installation preserves historical ticket, finance, media, template and explicit CRM identity through independent encrypted restore',True)
-    return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'point_restores':point_receipts,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}
+    return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'point_restores':point_receipts,'prior_control':legacy_control,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}
 
+
+
+
+def exercise_prior_crm_control(private,app_zip,src,request,tablecount,check,php,env,repo,work,key,app_state):
+    """Exact historical control code selected through signed V2, no manual file replacement.
+    The existing v6 source is unchanged; only the selected control differs.
+    """
+    import html,re,subprocess
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and src[3]=='sz_media_zip_clean'
+    old_sha='1666633f25a7ccab12d541380356a7c5252b0283'
+    source=Path(os.environ['SOKNA_QA_PRIOR_CONTROL']).resolve()
+    old_manifest=json.loads((source/'identity.json').read_text())
+    names=('Dispatch.php','FixedGate.php','MigrationJournal.php','Slots.php')
+    sha=lambda b:hashlib.sha256(b).hexdigest()
+    assert old_manifest['source_commit']==old_sha and set(old_manifest['files'])==set(names)
+    assert all(sha((source/n).read_bytes())==old_manifest['files'][n] for n in names)
+    assert b'sokna-events-contact-profiles-migration-v7' not in (source/'MigrationJournal.php').read_bytes()
+    assert b'sokna-events-contact-profiles-migration-v7' in (private/'control/MigrationJournal.php').read_bytes()
+    recovery=sha(('sokna-events-disposable-ci-v1:recovery:'+os.environ['GITHUB_SHA']).encode())
+    assert json.loads((private/'update-recovery.json').read_text())['sha256']==sha(recovery.encode())
+    host,prefix=src[:2]
+    def call(action,archive=None,expected=200):
+        st,b,_=request(host,prefix+'/update.php',{'action':action,'recovery_key':recovery},files={'archive':('signed.zip',archive)} if archive is not None else None)
+        assert st==expected,(action,st)
+        if expected!=200:
+            assert b'id="error"' in b
+            return None
+        m=re.search(rb'<section id="result"[^>]*data-state="([^"]+)"',b);assert m,action
+        return json.loads(html.unescape(m[1].decode()))
+    initial=call('control-status')
+    immutable={n:sha((private/n).read_bytes()) for n in ('release-trust.pub','control-baseline.json','control/ControlAnchor.php','control/EmergencyExport.php','rescue-manifest.json')}
+    app_before=(private/'release-state.json').read_bytes()
+    def signed(directory,state,label):
+        out=work/(label+'.zip')
+        r=json.loads(subprocess.check_output([*php,str(repo/'shared-host/update/build-control.php'),str(directory),state['control_active'],str(state['control_high_water']+1),state['control_installation'],app_state['schema'],app_state['current'],str(key),str(out)],env=env,timeout=40))
+        raw=out.read_bytes();assert sha(raw)==r['archive_sha256']
+        assert call('control-stage',raw)['control_phase']=='staged'
+        prepared=call('control-prepare');assert prepared['control_phase']=='prepared' and prepared['control_recovery_recorded']
+        ready=call('control-probe');assert ready['control_phase']=='ready' and ready['control_active']==r['control_digest'] and ready['control_files_verified']
+        assert (private/'release-state.json').read_bytes()==app_before and tablecount(src[3])==31
+        return ready,r
+    old,old_receipt=signed(source,initial,'historical-control')
+    # The migration package has the correct trust signature, but the prior policy
+    # does not recognize this schema/plan. Reject without touching app state.
+    call('stage',app_zip,expected=400)
+    assert (private/'release-state.json').read_bytes()==app_before and tablecount(src[3])==31 and not (private/'migration-journal.json').exists()
+    assert call('control-status')['control_active']==old['control_active']
+    new,new_receipt=signed(private/'control',old,'crm-control')
+    assert all(sha((private/n).read_bytes())==h for n,h in immutable.items())
+    check('CRM historical control exact bytes reject new signed plan; signed Control V2 upgrade preserves v6 source and immutable trust',True)
+    return {'historical_source_commit':old_sha,'historical_files':old_manifest['files'],'old_control_digest':old['control_active'],'new_control_digest':new['control_active'],'old_archive_sha256':old_receipt['archive_sha256'],'new_archive_sha256':new_receipt['archive_sha256'],'old_rejected_without_ddl':True,'signed_upgrade':True,'immutable_preserved':True}
 
 
 def restore_exact_crm_points(private,points,targets,projection,client,share,before,body,request,fields,tablecount,root,check,php,env):

@@ -36,6 +36,24 @@ jobs:
           cp "$RUNNER_TEMP/fixture-crm/setup.zip" "$RUNNER_TEMP/zip-input/setup-crm-v3.zip"
           cp "$RUNNER_TEMP/fixture-crm/inventory.json" "$RUNNER_TEMP/zip-input/inventory-crm-v3.json"
           sha256sum "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/setup-media-v3.zip"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1666633f25a7ccab12d541380356a7c5252b0283
+          path: qa-historical-control
+          sparse-checkout: shared-host/update
+          persist-credentials: false
+      - name: Bind exact historical control source for compatibility exercise
+        run: |
+          set -euo pipefail
+          test "$(git -C qa-historical-control rev-parse HEAD)" = 1666633f25a7ccab12d541380356a7c5252b0283
+          mkdir "$RUNNER_TEMP/zip-input/historical-control"
+          for f in Dispatch.php FixedGate.php MigrationJournal.php Slots.php; do cp "qa-historical-control/shared-host/update/$f" "$RUNNER_TEMP/zip-input/historical-control/$f"; done
+          python3 - <<'PY'
+          import os,json,hashlib
+          from pathlib import Path
+          d=Path(os.environ['RUNNER_TEMP'])/'zip-input/historical-control'
+          (d/'identity.json').write_text(json.dumps({'source_commit':'1666633f25a7ccab12d541380356a7c5252b0283','files':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in d.glob('*.php')}},sort_keys=True))
+          PY
       - name: Record producing artifact identity
         id: package_ref
         run: echo "name=exact-setup-zip-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
@@ -88,7 +106,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-fpm php8.3-mysql php8.3-zip php8.3-gd php8.3-mbstring php8.3-curl apache2 openssl default-mysql-client media-types
           python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture"
-          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES SOKNA_QA_NATIVE_PHP=1 SOKNA_QA_EXTERNAL_DB=1 SOKNA_QA_FPM="$SOKNA_QA_FPM" SOKNA_QA_LEGACY_WRAPPER="$RUNNER_TEMP/zip-input/fixture.php" SOKNA_QA_V3_PACKAGE="$RUNNER_TEMP/zip-input/setup-v3.zip" SOKNA_QA_V3_INVENTORY="$RUNNER_TEMP/zip-input/inventory-v3.json" SOKNA_QA_MEDIA_PACKAGE="$RUNNER_TEMP/zip-input/setup-media-v3.zip" SOKNA_QA_MEDIA_INVENTORY="$RUNNER_TEMP/zip-input/inventory-media-v3.json" SOKNA_QA_CRM_PACKAGE="$RUNNER_TEMP/zip-input/setup-crm-v3.zip" SOKNA_QA_CRM_INVENTORY="$RUNNER_TEMP/zip-input/inventory-crm-v3.json" GITHUB_SHA="$GITHUB_SHA" DB_PORT="$DB_PORT" DB_ENGINE="$DB_ENGINE" python3 shared-host/installer/test-zip-install.py "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/fixture/fixture-keys.zip" "$RUNNER_TEMP/zip-input/inventory.json" / "$RUNNER_TEMP/receipt.json"
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES SOKNA_QA_NATIVE_PHP=1 SOKNA_QA_EXTERNAL_DB=1 SOKNA_QA_FPM="$SOKNA_QA_FPM" SOKNA_QA_LEGACY_WRAPPER="$RUNNER_TEMP/zip-input/fixture.php" SOKNA_QA_V3_PACKAGE="$RUNNER_TEMP/zip-input/setup-v3.zip" SOKNA_QA_V3_INVENTORY="$RUNNER_TEMP/zip-input/inventory-v3.json" SOKNA_QA_MEDIA_PACKAGE="$RUNNER_TEMP/zip-input/setup-media-v3.zip" SOKNA_QA_MEDIA_INVENTORY="$RUNNER_TEMP/zip-input/inventory-media-v3.json" SOKNA_QA_CRM_PACKAGE="$RUNNER_TEMP/zip-input/setup-crm-v3.zip" SOKNA_QA_CRM_INVENTORY="$RUNNER_TEMP/zip-input/inventory-crm-v3.json" SOKNA_QA_PRIOR_CONTROL="$RUNNER_TEMP/zip-input/historical-control" GITHUB_SHA="$GITHUB_SHA" DB_PORT="$DB_PORT" DB_ENGINE="$DB_ENGINE" python3 shared-host/installer/test-zip-install.py "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/fixture/fixture-keys.zip" "$RUNNER_TEMP/zip-input/inventory.json" / "$RUNNER_TEMP/receipt.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zip-receipt-${{ matrix.engine }}-${{ github.run_attempt }}
@@ -110,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/zip-evidence"
-          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_ZIP_BROWSER=1 -e SOKNA_QA_LEGACY_WRAPPER=/input/fixture.php -e SOKNA_QA_V3_PACKAGE=/input/setup-v3.zip -e SOKNA_QA_V3_INVENTORY=/input/inventory-v3.json -e SOKNA_QA_MEDIA_PACKAGE=/input/setup-media-v3.zip -e SOKNA_QA_MEDIA_INVENTORY=/input/inventory-media-v3.json -e SOKNA_QA_CRM_PACKAGE=/input/setup-crm-v3.zip -e SOKNA_QA_CRM_INVENTORY=/input/inventory-crm-v3.json -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/zip-input:/input:ro" -v "$RUNNER_TEMP/zip-evidence:/evidence" debian:trixie-slim bash -euxc '
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_ZIP_BROWSER=1 -e SOKNA_QA_LEGACY_WRAPPER=/input/fixture.php -e SOKNA_QA_V3_PACKAGE=/input/setup-v3.zip -e SOKNA_QA_V3_INVENTORY=/input/inventory-v3.json -e SOKNA_QA_MEDIA_PACKAGE=/input/setup-media-v3.zip -e SOKNA_QA_MEDIA_INVENTORY=/input/inventory-media-v3.json -e SOKNA_QA_CRM_PACKAGE=/input/setup-crm-v3.zip -e SOKNA_QA_CRM_INVENTORY=/input/inventory-crm-v3.json -e SOKNA_QA_PRIOR_CONTROL=/input/historical-control -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/zip-input:/input:ro" -v "$RUNNER_TEMP/zip-evidence:/evidence" debian:trixie-slim bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 python3-venv ca-certificates media-types chromium libatomic1 poppler-utils
@@ -255,6 +273,9 @@ jobs:
           for v in r.values():
            u=v['standalone_v3']['media_zip']['crm_upgrade'];assert u['target_schema']==ci['schema_sha256'] and u['source_schema']==media_inv['schema_sha256'] and u['schema_tables']==33 and u['historical_unchanged'] is True and u['restored'] is True and u['production_authorized'] is False
            assert all(re.fullmatch(r'[a-f0-9]{64}',u[k]) for k in ('archive_sha256','fingerprint','pre_recovery_sha256','post_recovery_sha256','restored_backup_sha256'))
+           pc=u['prior_control'];old=package/'historical-control';old_id=json.loads((old/'identity.json').read_text())
+           assert old_id['source_commit']==pc['historical_source_commit']=='1666633f25a7ccab12d541380356a7c5252b0283' and old_id['files']==pc['historical_files'] and set(old_id['files'])=={'Dispatch.php','FixedGate.php','MigrationJournal.php','Slots.php'} and all(hashlib.sha256((old/n).read_bytes()).hexdigest()==h for n,h in old_id['files'].items())
+           assert pc['old_rejected_without_ddl'] is True and pc['signed_upgrade'] is True and pc['immutable_preserved'] is True and pc['old_control_digest']!=pc['new_control_digest'] and all(re.fullmatch(r'[a-f0-9]{64}',pc[k]) for k in ('old_control_digest','new_control_digest','old_archive_sha256','new_archive_sha256'))
            points=u['point_restores'];assert len(points)==2
            for p,t,ph,sh in zip(points,(31,33),(u['pre_recovery_sha256'],u['post_recovery_sha256']),(u['source_schema'],u['target_schema'])):
             assert p['tables']==t and p['point_sha256']==ph and p['schema_sha256']==sh and p['historical_unchanged'] is True and p['restored'] is True and p['transport']=='disposable_fixture_rewrap' and re.fullmatch(r'[a-f0-9]{64}',p['portable_sha256'])
