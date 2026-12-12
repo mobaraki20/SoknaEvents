@@ -245,7 +245,7 @@ jobs:
           for v in r.values():
            media=v['standalone_v3']['media_zip']
            assert media['package_sha256']==media_zip_hash and media['schema_sha256']==media_inv['schema_sha256'] and media['source_commit']==os.environ['GITHUB_SHA'] and media['schema_profile']=='allocation-media-v6' and media['destinations']==['sz_media_zip_clean']
-           assert all(media[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved')) and media['production_authorized'] is False
+           assert all(media[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved','template_and_manual_preserved','link_lifecycle_and_rate_limit')) and media['production_authorized'] is False
            assert all(re.fullmatch(r'[a-f0-9]{64}',media[n]) for n in ('backup_sha256','image_sha256'))
           for k in ('mysql-8.0','mariadb-10.6'):
            m=r[k]['standalone_v3']['routine_migration']; rec=m['media_recovery']

@@ -1773,6 +1773,8 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             p.locator('#jump-sale').click();expect(p.locator('#hold')).to_be_visible()
             p.locator('#phone').fill('۰۹۱۲۰۰۰۰۰۰۰');p.locator('#first').fill('نام دستی');p.locator('#last').fill('حفظ شود')
             p.locator('#contact-lookup').click();expect(p.locator('#contact-rows article')).to_have_count(2)
+            expect(p.locator('#contact-title')).to_be_focused();expect(p.locator('#contact-title')).to_be_in_viewport()
+            check(db+' CRM-01 contact history result receives visible keyboard focus after read without changing draft',True)
             expect(p.locator('#contact-rows')).not_to_contain_text('خارج از مجوز');expect(p.locator('#contact-rows')).not_to_contain_text('شماره نزدیک');expect(p.locator('#first')).to_have_value('نام دستی');expect(p.locator('#last')).to_have_value('حفظ شود')
             if evidence is not None:p.screenshot(path=str(evidence/(db+'-crm-scoped-history-390.png')),animations='disabled')
             pick=p.locator('#contact-rows article').filter(has_text='نام دوم').get_by_role('button',name='استفاده از این نام')

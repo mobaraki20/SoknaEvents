@@ -69,7 +69,9 @@ async function loadContact(more=false){
  $('contact-rows').replaceChildren(...d.rows.map(contactCard));state.next=d.next;show('contact-more',!!state.next);$('contact-status').textContent=d.rows.length?(more?'صفحه قبلی · ':'')+fmt(d.rows.length)+' سابقه در رویدادهای مجاز': 'سابقه‌ای برای این شماره در رویدادهای مجاز پیدا نشد.';
  }catch{if(auth&&contactState===state&&contactGeneration===generation){$('contact-rows').replaceChildren();state.next=null;show('contact-more',false);$('contact-status').textContent='دریافت سوابق ممکن نشد؛ فقط همین جست‌وجو را دوباره انجام دهید.';}}
 }
-$('contact-lookup').onclick=()=>run(()=>loadContact());$('contact-more').onclick=()=>run(()=>loadContact(true));
+function focusContactResult(event,phone){if(!auth||busy||uncertain||selected!==event||contactPhone()!==phone||$('contact-history').hidden||document.hidden||confirmDraft||adjustDraft||reissueDraft||!$('sale-panel').open)return;const title=$('contact-title');title.focus({preventScroll:true});title.scrollIntoView({block:'center',behavior:'instant'});}
+function contactAction(more=false){if(busy)return;const event=selected,phone=contactPhone();run(()=>loadContact(more)).then(()=>focusContactResult(event,phone));}
+$('contact-lookup').onclick=()=>contactAction();$('contact-more').onclick=()=>contactAction(true);
 lifecycle.on(window,'pagehide',clearContact);lifecycle.on(document,'visibilitychange',()=>{if(document.hidden)clearContact();});
 async function selectEvent(receiptId=null){clear();if(receiptId){searchText=receiptId;$('search-query').value=receiptId;}selected=$('event').value;const e=events.find(x=>x.id===selected);if(!e)return;await readCatalog(true);await page();if(receiptId)$('sale-panel').open=false;}
 // A successful mutation is never reclassified as unknown by a subsequent read failure.
