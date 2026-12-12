@@ -28,11 +28,18 @@ final class EmergencyExport {
  public static function export(string $root,string $password,string $mode='pinned'):array{
   $lock=Slots::runtimeLock($root,true);$work=null;
   try{
-   if(!in_array($mode,['pinned','automatic','control'],true))throw new RuntimeException('recovery unavailable');
+   if(!in_array($mode,['pinned','automatic','control','post-migration'],true))throw new RuntimeException('recovery unavailable');
    $s=(new Slots($root))->state();$j=(new MigrationJournal($root))->state();$v=self::read($root.'/backup-vault.json',1024);
    if(($v['format']??null)!==1||!is_string($v['password']??null)||!preg_match('/^[a-f0-9]{64}$/D',$v['password'])||($v['id']??null)!==hash('sha256',$v['password']))throw new RuntimeException('recovery unavailable');
    // During migration, automatic selection uses source schema, not partially published config.
-   if($mode==='control'){
+   if($mode==='post-migration'){
+    // Only the exact published destination point. Do not select by age, or
+    // use source-schema data from a migration that is not yet complete.
+    if($j!==null||$s['phase']!=='ready')throw new RuntimeException('recovery unavailable');
+    $point=self::read($root.'/post-migration-recovery.json',4096);
+    if(count($point)!==3||($point['format']??null)!==1||($point['schema']??null)!==$s['schema']||!is_array($point['recovery']??null)||count($point['recovery'])!==2)throw new RuntimeException('recovery unavailable');
+    $pin=$point['recovery'];
+   }elseif($mode==='control'){
     require_once __DIR__.'/ControlAnchor.php';$pin=(new ControlAnchor($root))->state()['recovery'];
    }else $pin=$mode==='pinned'?($j['recovery']??$s['recovery']):self::automatic($root,$j['from']??$s['schema'],$v);
    $pattern=$mode!=='automatic'?'/^sokna-recovery-[a-f0-9]{32}\.skb$/D':'/^sokna-backup-[a-f0-9]{32}\.skb$/D';
@@ -41,6 +48,9 @@ final class EmergencyExport {
    if(($r['name']??null)!==$pin['name']||($r['kind']??null)!==($mode!=='automatic'?'recovery':'automatic')||($r['verified']??null)!==true||($r['sha256']??null)!==$pin['sha256']||!is_file($path)||is_link($path)||(fileperms($path)&0077)!==0||filesize($path)!==($r['bytes']??null)||hash_file('sha256',$path)!==$pin['sha256'])throw new RuntimeException('recovery unavailable');
    if(!is_string($v['password']??null)||!preg_match('/^[a-f0-9]{64}$/D',$v['password'])||($v['id']??null)!==hash('sha256',$v['password'])||($r['vault_id']??null)!==$v['id'])throw new RuntimeException('recovery unavailable');
    $hash=$r['schema']??null;if(!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash)||!is_string($r['release']??null))throw new RuntimeException('recovery unavailable');
+   if($mode==='post-migration'){
+    $cfg=self::read($root.'/config.json');if(($cfg['schema']??null)!==$s['schema']||$hash!==$s['schema']||($cfg['release']??null)!==$r['release'])throw new RuntimeException('recovery unavailable');
+   }
    $schema=self::read($store.'/schema-'.$hash.'.json',1048576)['schema']??null;if(!is_string($schema)||hash('sha256',$schema)!==$hash)throw new RuntimeException('recovery unavailable');
    $rescue=$root.'/rescue';(new Slots($root))->verifyRescue();require_once $rescue.'/TicketKeyring.php';require_once $rescue.'/Maintenance.php';
    \SoknaEvents\Recovery\maintenance_secure_backup_validate_passphrase($password);
@@ -53,7 +63,7 @@ final class EmergencyExport {
    \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($export,$verify,$password);
    if(hash_file('sha256',$plain)!==hash_file('sha256',$verify))throw new RuntimeException('recovery unavailable');
    unlink($plain);unlink($verify);
-   return ['path'=>$export,'work'=>$work,'name'=>'sokna-recovery-export-'.bin2hex(random_bytes(16)).'.skb','schema'=>$hash,'created_at'=>$r['created_at'],'kind'=>$mode,'sha256'=>hash_file('sha256',$export),'bytes'=>filesize($export)];
+   return ['path'=>$export,'work'=>$work,'name'=>'sokna-recovery-export-'.bin2hex(random_bytes(16)).'.skb','schema'=>$hash,'created_at'=>$r['created_at'],'kind'=>$mode,'source_sha256'=>$pin['sha256'],'sha256'=>hash_file('sha256',$export),'bytes'=>filesize($export)];
   }catch(Throwable $e){if($work!==null)\SoknaEvents\Recovery\Maintenance::clean($work);throw $e;}
   finally{flock($lock,LOCK_UN);fclose($lock);}
  }

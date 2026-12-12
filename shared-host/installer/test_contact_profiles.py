@@ -110,7 +110,7 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup),'browser_visual':visual,'dense_report':dense_report}
 
 
-def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,before,inventory,request,fields,tablecount,root,check,php,env,repo,point_targets):
+def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,before,inventory,request,fields,tablecount,root,check,php,env,repo,point_targets,port=None,evidence=None):
     """Actual signed v6 -> v7 routine update, with both recovery points and exact fresh catalog."""
     import re,shutil,subprocess,tempfile
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
@@ -191,7 +191,9 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
     st,export,headers=request(src[0],path('maintenance/backup'),form,extra={'Cookie':auth['Cookie']});assert st==200 and export.startswith(b'SOKNA-SKB1\n') and sha(export)==headers['X-Backup-SHA256'] and headers['X-Backup-Source-SHA256']==post_hash and headers['X-Backup-Schema']==target_hash and headers['X-Backup-Kind']=='post-migration' and int(headers['X-Backup-Created-At'])==post[0]['created_at']
     assert verified(post[0],target_hash)==post_hash and verified(pin,state['schema'])==pre
     check('CRM authorized manager HTTP export of exact post-migration point; anonymous and bad CSRF denied, source bytes preserved',True)
-    point_receipts=restore_exact_crm_points(private,[(pin,pre,state['schema'],31),(post[0],post_hash,target_hash,33)],point_targets,projection,client,share,before,body,request,fields,tablecount,root,check,php,env,post_export=export)
+    points=[(pin,pre,state['schema'],31),(post[0],post_hash,target_hash,33)]
+    emergency_exports,emergency_receipt=exercise_emergency_points(private,src,points,export,bp,request,check,php,env,port,evidence)
+    point_receipts=restore_exact_crm_points(points,point_targets,projection,client,share,before,body,request,fields,tablecount,root,check,emergency_exports,bp)
     assert projection(src,api,auth,path)==before and api('ticket/link',body)==share
     phone='+989120000001';contact=str(uuid.uuid4());query={'event':event,'phone':phone,'after':None}
     assert api('registration/contact-profiles',query)['profiles']==[]
@@ -213,7 +215,7 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
     assert projection(dest,ra,rt,rp)==before and ra('ticket/link',body)==share and ra('registration/contact-detail',detail)==record
     assert sha((root(dest[2])/'core/schema.sql').read_bytes())==target_hash
     check('CRM migrated installation preserves historical ticket, finance, media, template and explicit CRM identity through independent encrypted restore',True)
-    return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'point_restores':point_receipts,'post_export_sha256':sha(export),'post_export_authorized':True,'webroot_unchanged':True,'prior_control':legacy_control,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}
+    return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'point_restores':point_receipts,'post_export_sha256':sha(export),'post_export_authorized':True,'emergency_export':emergency_receipt,'webroot_unchanged':True,'prior_control':legacy_control,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}
 
 
 
@@ -268,49 +270,90 @@ def exercise_prior_crm_control(private,app_zip,src,request,tablecount,check,php,
     return {'historical_source_commit':old_sha,'historical_files':old_manifest['files'],'old_control_digest':old['control_active'],'new_control_digest':new['control_active'],'old_archive_sha256':old_receipt['archive_sha256'],'new_archive_sha256':new_receipt['archive_sha256'],'old_rejected_without_ddl':True,'signed_upgrade':True,'immutable_preserved':True}
 
 
-def restore_exact_crm_points(private,points,targets,projection,client,share,before,body,request,fields,tablecount,root,check,php,env,post_export):
-    """The accepted pre-point fixture transport is retained. The post-point
-    bytes now originate exclusively from the real reauthenticated HTTP route.
-    Both restore into independent exact signed destinations.
+def exercise_emergency_points(private,src,points,manager_export,bp,request,check,php,env,port,evidence):
+    """Exact source/destination migration points through the fixed independent web route.
+    Only a disposable source core is intentionally damaged and then restored byte-for-byte.
+    No fixed anchor update, no real customer data, no actual provider calls.
     """
     import subprocess,tempfile,re
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES' and src[3]=='sz_media_zip_clean'
+    sha=lambda b:hashlib.sha256(b).hexdigest()
+    host,prefix=src[:2];route=prefix+'/emergency.php'
+    recovery=sha(('sokna-events-disposable-ci-v1:recovery:'+os.environ['GITHUB_SHA']).encode())
+    assert json.loads((private/'update-recovery.json').read_text())['sha256']==sha(recovery.encode())
+    state=json.loads((private/'release-state.json').read_text());assert state['phase']=='ready' and state['current']=='qa-crm-v7-migrated' and not (private/'migration-journal.json').exists()
+    core=private/'releases'/state['current']/'core/TransactionCore.php';original=core.read_bytes()
+    pointer=private/'post-migration-recovery.json';pointer_bytes=pointer.read_bytes()
+    protected={str(x):sha(x.read_bytes()) for x in [pointer,private/'release-state.json',private/'config.json',private/'control-baseline.json',private/'control/EmergencyExport.php',private/'rescue-manifest.json',*(private/'backups'/p[0]['name'] for p in points)]}
+    exports={};visual=[];browser_digest=None
+    def form(mode,key=recovery,password=bp):return {'mode':mode,'recovery_key':key,'backup_password':password}
+    def plaintext_sha(raw):
+        with tempfile.TemporaryDirectory(prefix='qa140-rescue-compare-') as name:
+            d=Path(name);d.chmod(0o700);f=d/'export.skb';f.write_bytes(raw);f.chmod(0o600)
+            code=r'''require $argv[1].'/rescue/Maintenance.php';\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($argv[2],$argv[3],$argv[4]);echo hash_file('sha256',$argv[3]);'''
+            return subprocess.check_output([*php,'-r',code,str(private),str(f),str(d/'plain.zip'),bp],env=env,text=True,timeout=60).strip()
+    try:
+        core.write_bytes(original+b'\n/* disposable exact QA fault */\n')
+        st,_,_=request(host,prefix+'/api.php?route=session');assert st==503
+        st,body,_=request(host,route);assert st==200 and b'value="post-migration"' in body and recovery.encode() not in body and bp.encode() not in body
+        for mode,point in zip(('pinned','post-migration'),points):
+            st,raw,h=request(host,route,form(mode));assert st==200 and raw.startswith(b'SOKNA-SKB1\n')
+            assert h['X-Backup-Source-SHA256']==point[1] and h['X-Backup-Schema']==point[2] and h['X-Backup-Kind']==mode and h['X-Backup-SHA256']==sha(raw)
+            exports[point[3]]=raw
+        assert plaintext_sha(exports[33])==plaintext_sha(manager_export)
+        check('CRM independent emergency HTTP source and exact destination points with actual damaged active core; manager payload identical',True)
+        st,raw,_=request(host,route,form('post-migration','0'*64));assert st==403 and not raw.startswith(b'SOKNA-SKB1\n') and recovery.encode() not in raw and bp.encode() not in raw
+        try:
+            # Even a valid source archive is not the selected destination point.
+            pointer.write_text(json.dumps({'format':1,'schema':points[1][2],'recovery':{'name':points[0][0]['name'],'sha256':points[0][1]}}))
+            st,raw,_=request(host,route,form('post-migration'));assert st==400 and not raw.startswith(b'SOKNA-SKB1\n') and bp.encode() not in raw
+        finally:pointer.write_bytes(pointer_bytes)
+        check('CRM emergency rejects wrong authority and source substitution without archive or secret reflection',True)
+        if evidence is not None:
+            from playwright.sync_api import sync_playwright,expect
+            assert port and isinstance(port,int);evidence.mkdir(parents=True,exist_ok=True)
+            with sync_playwright() as pw:
+                options={'headless':True,'args':['--no-sandbox','--no-proxy-server','--host-resolver-rules=MAP *.qa.invalid 127.0.0.1, EXCLUDE localhost']}
+                if os.getenv('SOKNA_CHROMIUM'):options['executable_path']=os.environ['SOKNA_CHROMIUM']
+                browser=pw.chromium.launch(**options);ctx=browser.new_context(ignore_https_errors=True,accept_downloads=True,viewport={'width':390,'height':900})
+                try:
+                    page=ctx.new_page();url=f'https://{host}:{port}{route}'
+                    def shot(name):
+                        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
+                        f=evidence/name;page.screenshot(path=str(f),animations='disabled');visual.append({'name':f.name,'sha256':sha(f.read_bytes())})
+                    page.goto(url);selector=page.locator('select[name=mode]');expect(selector).to_be_visible();selector.select_option('post-migration')
+                    expect(page.locator('#point-help')).to_contain_text('هیچ فایل جایگزین صادر نمی‌شود');shot('emergency-post-migration-390.png')
+                    page.locator('input[name=recovery_key]').fill('1'*64);page.locator('input[name=backup_password]').fill(bp);page.get_by_role('button',name='دریافت فایل رمزنگاری‌شده').click()
+                    expect(page.locator('#error')).to_contain_text('کلید مستقل نگهداری معتبر نیست');expect(selector).to_have_value('post-migration');expect(page.locator('input[name=recovery_key]')).to_have_value('');expect(page.locator('input[name=backup_password]')).to_have_value('')
+                    shot('emergency-denied-390.png')
+                    page.set_viewport_size({'width':1440,'height':900});page.goto(url);selector.select_option('post-migration');shot('emergency-post-migration-1440.png')
+                    page.locator('input[name=recovery_key]').fill(recovery);page.locator('input[name=backup_password]').fill(bp)
+                    with page.expect_download(timeout=60000) as downloaded:page.get_by_role('button',name='دریافت فایل رمزنگاری‌شده').click()
+                    raw=Path(downloaded.value.path()).read_bytes();assert raw.startswith(b'SOKNA-SKB1\n') and plaintext_sha(raw)==plaintext_sha(exports[33]);browser_digest=sha(raw)
+                    check('CRM actual independent emergency browser 390/1440, denial without secrets and exact destination download',True)
+                finally:ctx.close();browser.close()
+    finally:core.write_bytes(original)
+    assert sha(core.read_bytes())==sha(original) and all(sha(Path(n).read_bytes())==h for n,h in protected.items())
+    check('CRM emergency export source core restored exactly, pointers and encrypted source archives unchanged',True)
+    return exports,{'source_sha256':points[0][1],'destination_sha256':points[1][1],'source_export_sha256':sha(exports[31]),'destination_export_sha256':sha(exports[33]),'normal_manager_payload_equal':True,'active_core_damaged':True,'source_unchanged':True,'wrong_key_and_substitution_rejected':True,'browser_export_sha256':browser_digest,'visual':visual,'production_authorized':False}
+
+
+def restore_exact_crm_points(points,targets,projection,client,share,before,body,request,fields,tablecount,root,check,exports,bp):
+    """Restore both actual independent emergency HTTP exports into exact signed destinations."""
+    import re
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
     assert [t[3] for t in targets]==['sz_crm_pre_point','sz_crm_post_point']
-    bp='Synthetic CRM exact point portable 1405!'
-    code=r'''$root=$argv[1];$name=$argv[2];$sha=$argv[3];$schemaHash=$argv[4];$work=$argv[5];$pass=$argv[6];
-if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||!preg_match('~^/home/sokna-zip-qa-[^/]+/sokna-events-private-[a-f0-9]{24}$~D',$root)||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$name))throw new RuntimeException('fixture only');
-$cfg=json_decode(file_get_contents($root.'/config.json'),true,32,JSON_THROW_ON_ERROR);
-if(($cfg['db']['db_name']??null)!=='sz_media_zip_clean')throw new RuntimeException('fixture db');
-require $root.'/rescue/TicketKeyring.php';require $root.'/rescue/Maintenance.php';
-$v=json_decode(file_get_contents($root.'/backup-vault.json'),true,8,JSON_THROW_ON_ERROR);$p=$root.'/backups/'.$name;$r=json_decode(file_get_contents($p.'.json'),true,16,JSON_THROW_ON_ERROR);
-$s=json_decode(file_get_contents($root.'/backups/schema-'.$schemaHash.'.json'),true,16,JSON_THROW_ON_ERROR)['schema'];
-if($r['name']!==$name||$r['kind']!=='recovery'||$r['verified']!==true||$r['schema']!==$schemaHash||$r['sha256']!==$sha||hash_file('sha256',$p)!==$sha||$r['vault_id']!==$v['id']||hash('sha256',$v['password'])!==$v['id']||hash('sha256',$s)!==$schemaHash)throw new RuntimeException('point identity');
-try{
- \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($p,$work.'/plain.zip',$v['password']);
- \SoknaEvents\Recovery\BusinessSnapshot::inspectRescue($work.'/plain.zip',$s,$r['release']);
- \SoknaEvents\Recovery\maintenance_secure_backup_encrypt_file($work.'/plain.zip',$work.'/portable.skb',$pass);
- \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($work.'/portable.skb',$work.'/verify.zip',$pass);
- if(hash_file('sha256',$work.'/plain.zip')!==hash_file('sha256',$work.'/verify.zip')||hash_file('sha256',$p)!==$sha)throw new RuntimeException('point transport');
- echo hash_file('sha256',$work.'/portable.skb');
-}finally{foreach(['plain.zip','verify.zip'] as $f)if(is_file($work.'/'.$f))unlink($work.'/'.$f);}'''
     out=[]
     for (point,digest,schema,tables),dest in zip(points,targets):
         assert re.fullmatch('[a-f0-9]{64}',digest) and re.fullmatch('[a-f0-9]{64}',schema)
-        if tables==33:
-            raw=post_export;h=hashlib.sha256(raw).hexdigest()
-            assert raw.startswith(b'SOKNA-SKB1\n')
-        else:
-            with tempfile.TemporaryDirectory(prefix='crm-exact-point-') as name:
-                h=subprocess.check_output([*php,'-r',code,str(private),point['name'],digest,schema,name,bp],env=env,timeout=60).decode()
-                raw=(Path(name)/'portable.skb').read_bytes()
-                assert hashlib.sha256(raw).hexdigest()==h and raw.startswith(b'SOKNA-SKB1\n')
+        raw=exports[tables];h=hashlib.sha256(raw).hexdigest();assert raw.startswith(b'SOKNA-SKB1\n')
         assert restore_exercise(dest,request,fields,tablecount,root,check,raw,bp,expected_tables=tables)
         _,api,auth,path=client(dest)
         assert projection(dest,api,auth,path)==before and api('ticket/link',body)==share
         assert hashlib.sha256((root(dest[2])/'core/schema.sql').read_bytes()).hexdigest()==schema
         if tables==33:assert api('registration/contact-profiles',{'event':body['event'],'phone':'+989120000001','after':None})['profiles']==[]
-        out.append({'point_sha256':digest,'portable_sha256':h,'schema_sha256':schema,'tables':tables,'historical_unchanged':True,'restored':True,'transport':'authenticated_manager_http' if tables==33 else 'disposable_fixture_rewrap'})
-        check('CRM actual '+str(tables)+'-table recovery point independently restored: history and finance unchanged',True)
+        out.append({'point_sha256':digest,'portable_sha256':h,'schema_sha256':schema,'tables':tables,'historical_unchanged':True,'restored':True,'transport':'independent_emergency_http'})
+        check('CRM actual '+str(tables)+'-table emergency recovery point independently restored: history and finance unchanged',True)
     return out
 
 

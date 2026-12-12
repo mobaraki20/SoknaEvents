@@ -2,7 +2,7 @@ name: Shared hosting extracted ZIP installer acceptance
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','shared-host/installer/test_routine_browser.py','shared-host/installer/test_routine_migration.py','shared-host/installer/test_contact_profiles.py','shared-host/installer/test_staff_reconcile_browser.py','shared-host/installer/build.py','shared-host/phase1/PortableWeb.php','shared-host/update/Dispatch.php','shared-host/product-ui/maintenance.js','shared-host/installer/test-litespeed-install.py','.github/workflows/shared-host-zip-install.yml']
+    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/emergency.php','shared-host/update/EmergencyExport.php','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','shared-host/installer/test_routine_browser.py','shared-host/installer/test_routine_migration.py','shared-host/installer/test_contact_profiles.py','shared-host/installer/test_staff_reconcile_browser.py','shared-host/installer/build.py','shared-host/phase1/PortableWeb.php','shared-host/update/Dispatch.php','shared-host/product-ui/maintenance.js','shared-host/installer/test-litespeed-install.py','.github/workflows/shared-host-zip-install.yml']
 permissions:
   contents: read
 jobs:
@@ -276,9 +276,15 @@ jobs:
            pc=u['prior_control'];old=package/'historical-control';old_id=json.loads((old/'identity.json').read_text())
            assert old_id['source_commit']==pc['historical_source_commit']=='1666633f25a7ccab12d541380356a7c5252b0283' and old_id['files']==pc['historical_files'] and set(old_id['files'])=={'Dispatch.php','FixedGate.php','MigrationJournal.php','Slots.php'} and all(hashlib.sha256((old/n).read_bytes()).hexdigest()==h for n,h in old_id['files'].items())
            assert pc['old_rejected_without_ddl'] is True and pc['signed_upgrade'] is True and pc['immutable_preserved'] is True and pc['old_control_digest']!=pc['new_control_digest'] and all(re.fullmatch(r'[a-f0-9]{64}',pc[k]) for k in ('old_control_digest','new_control_digest','old_archive_sha256','new_archive_sha256'))
-           points=u['point_restores'];assert len(points)==2 and u['post_export_authorized'] is True and u['webroot_unchanged'] is True and u['post_export_sha256']==points[1]['portable_sha256']
+           points=u['point_restores'];assert len(points)==2 and u['post_export_authorized'] is True and u['webroot_unchanged'] is True and re.fullmatch(r'[a-f0-9]{64}',u['post_export_sha256'])
+           ee=u['emergency_export'];assert ee['source_sha256']==u['pre_recovery_sha256'] and ee['destination_sha256']==u['post_recovery_sha256'] and ee['source_export_sha256']==points[0]['portable_sha256'] and ee['destination_export_sha256']==points[1]['portable_sha256']
+           assert all(ee[k] is True for k in ('normal_manager_payload_equal','active_core_damaged','source_unchanged','wrong_key_and_substitution_rejected')) and ee['production_authorized'] is False
+           if v is r['php84']:
+            assert re.fullmatch(r'[a-f0-9]{64}',ee['browser_export_sha256']) and {x['name'] for x in ee['visual']}=={'emergency-post-migration-390.png','emergency-denied-390.png','emergency-post-migration-1440.png'}
+            assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in ee['visual'])
+           else:assert ee['browser_export_sha256'] is None and ee['visual']==[]
            for p,t,ph,sh in zip(points,(31,33),(u['pre_recovery_sha256'],u['post_recovery_sha256']),(u['source_schema'],u['target_schema'])):
-            assert p['tables']==t and p['point_sha256']==ph and p['schema_sha256']==sh and p['historical_unchanged'] is True and p['restored'] is True and p['transport']==('disposable_fixture_rewrap' if t==31 else 'authenticated_manager_http') and re.fullmatch(r'[a-f0-9]{64}',p['portable_sha256'])
+            assert p['tables']==t and p['point_sha256']==ph and p['schema_sha256']==sh and p['historical_unchanged'] is True and p['restored'] is True and p['transport']=='independent_emergency_http' and re.fullmatch(r'[a-f0-9]{64}',p['portable_sha256'])
            c=v['standalone_v3']['crm_zip'];assert c['package_sha256']==ch and c['source_commit']==os.environ['GITHUB_SHA'] and c['schema_sha256']==ci['schema_sha256'] and c['destinations']==['sz_crm_clean'] and c['production_authorized'] is False
            assert all(c[n] is True for n in ('independent_identity','explicit_links','acl','historical_unchanged','restored')) and re.fullmatch(r'[a-f0-9]{64}',c['backup_sha256'])
           for v in r.values():
