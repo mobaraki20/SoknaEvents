@@ -203,7 +203,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ls-venv"
           "$RUNNER_TEMP/ls-venv/bin/pip" install --disable-pip-version-check playwright
           "$RUNNER_TEMP/ls-venv/bin/python" -m playwright install --with-deps chromium
-          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" SOKNA_LS_PORT="$SOKNA_LS_PORT" SOKNA_QA_MEDIA_PACKAGE="$RUNNER_TEMP/zip-input/setup-media-v3.zip" SOKNA_QA_MEDIA_INVENTORY="$RUNNER_TEMP/zip-input/inventory-media-v3.json" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/ls-venv/bin/python" shared-host/installer/test-litespeed-install.py "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/inventory-v3.json" "$RUNNER_TEMP/ls-vhost" "$RUNNER_TEMP/ls-evidence/receipt.json"
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" SOKNA_LS_PORT="$SOKNA_LS_PORT" SOKNA_QA_MEDIA_PACKAGE="$RUNNER_TEMP/zip-input/setup-media-v3.zip" SOKNA_QA_MEDIA_INVENTORY="$RUNNER_TEMP/zip-input/inventory-media-v3.json" SOKNA_QA_CRM_PACKAGE="$RUNNER_TEMP/zip-input/setup-crm-v3.zip" SOKNA_QA_CRM_INVENTORY="$RUNNER_TEMP/zip-input/inventory-crm-v3.json" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/ls-venv/bin/python" shared-host/installer/test-litespeed-install.py "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/inventory-v3.json" "$RUNNER_TEMP/ls-vhost" "$RUNNER_TEMP/ls-evidence/receipt.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -281,6 +281,11 @@ jobs:
             assert p['tables']==t and p['point_sha256']==ph and p['schema_sha256']==sh and p['historical_unchanged'] is True and p['restored'] is True and p['transport']=='disposable_fixture_rewrap' and re.fullmatch(r'[a-f0-9]{64}',p['portable_sha256'])
            c=v['standalone_v3']['crm_zip'];assert c['package_sha256']==ch and c['source_commit']==os.environ['GITHUB_SHA'] and c['schema_sha256']==ci['schema_sha256'] and c['destinations']==['sz_crm_clean'] and c['production_authorized'] is False
            assert all(c[n] is True for n in ('independent_identity','explicit_links','acl','historical_unchanged','restored')) and re.fullmatch(r'[a-f0-9]{64}',c['backup_sha256'])
+          for v in r.values():
+           cr=v['standalone_v3']['crm_routes'];assert cr['package_sha256']==ch and cr['source_commit']==os.environ['GITHUB_SHA'] and cr['production_authorized'] is False and cr['destinations']==['sz_crm_sub','sz_crm_nested','sz_crm_scope']
+           assert all(x['schema_sha256']==ci['schema_sha256'] and x['schema_tables']==33 and x['transport']=='direct' for x in cr['routes'])
+           assert cr['acl_transition']=={'fixture':'disposable_scope_and_epoch_transition','stale_sessions_rejected':True,'restricted_metadata_hidden':True,'new_mutation_blocked':True,'receipt_restored':True,'same_identity_once':True}
+          lc=ls['result']['crm_routes'];assert lc['package_sha256']==ch and lc['source_commit']==os.environ['GITHUB_SHA'] and lc['destinations']==['sz_ls_crm'] and lc['routes']==[{'db':'sz_ls_crm','prefix':'/crm','transport':'direct','schema_tables':33,'schema_sha256':ci['schema_sha256']}] and lc['production_authorized'] is False
           cv=r['php84']['standalone_v3']['crm_zip']['browser_visual']
           expected_crm={f'crm-{n}-{w}.png' for w in (320,390,1440) for n in ('shared-phone','profile-history','editor','saved','dense-first')}|{f'crm-uncertain-{w}.png' for w in (320,390)}
           assert len(cv)==len(expected_crm) and {x['name'] for x in cv}==expected_crm

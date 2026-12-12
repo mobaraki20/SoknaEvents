@@ -371,13 +371,13 @@ def exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,ev
                     first=buttons.all_text_contents();seen=list(first);assert len(set(first))==8
                     shot('dense-first')
                     for count in (8,8,8,8,8,3):
-                        loc('contact-profile-more').click();expect(buttons).to_have_count(count);expect(loc('contact-profile-page')).to_be_focused();expect(loc('contact-profile-page')).to_be_in_viewport()
+                        previous=buttons.first.inner_text();loc('contact-profile-more').click();expect(buttons.first).not_to_have_text(previous);expect(buttons).to_have_count(count);expect(loc('contact-profile-page')).to_be_focused();expect(loc('contact-profile-page')).to_be_in_viewport()
                         seen+=buttons.all_text_contents()
                     assert len(seen)==51 and len(set(seen))==51
                     expect(loc('contact-profile-more')).to_be_hidden();expect(loc('contact-profile-previous')).to_be_enabled()
                     buttons.first.click();expect(loc('contact-profile-name')).to_be_focused();expect(loc('contact-profile-name')).to_be_in_viewport();expect(buttons.first).to_have_attribute('aria-pressed','true')
                     for _ in range(6):
-                        loc('contact-profile-previous').click();expect(buttons).to_have_count(8)
+                        previous=buttons.first.inner_text();loc('contact-profile-previous').click();expect(buttons.first).not_to_have_text(previous);expect(buttons).to_have_count(8);expect(loc('contact-profile-page')).to_be_focused()
                     assert buttons.all_text_contents()==first
                     expect(loc('contact-profile-previous')).to_be_hidden()
                     check(f'CRM installed browser {width}: 51 profiles, bounded next/previous, visible selected history focus',True)
@@ -540,3 +540,78 @@ def exercise_dense_report(src,port,cfg,api,roles,client,check,evidence,browser,m
             page.close()
             if not financial:ctx.close()
     return output
+
+def exercise_crm_routing(package,inventory,targets,request,fields,tablecount,root,check,sql=None):
+    """Same exact signed v7 archive on the remaining host topologies.
+    All v3 destinations intentionally use the direct gateway even if rewrite is available.
+    Test only that contract, not claim that v7 selects a different transport.
+    """
+    import urllib.parse
+    receipt=exercise(package,inventory,targets,request,fields,tablecount,root,check)
+    inv=json.loads(Path(inventory).read_text());result=[]
+    for host,prefix,web,db,mode in targets:
+        assert inv['schema_profile']=='allocation-crm-v7' and tablecount(db)==33
+        assert hashlib.sha256((root(web)/'core/schema.sql').read_bytes()).hexdigest()==inv['schema_sha256']
+        assert (root(web)/'routing-mode.json').is_file()
+        result.append({'db':db,'prefix':prefix,'transport':'direct','schema_tables':33,'schema_sha256':inv['schema_sha256']})
+        check(db+' exact v7 schema, chosen direct gateway and private root',True)
+    receipt['routes']=result
+    if sql is not None:
+        target=next(t for t in targets if t[3]=='sz_crm_scope')
+        receipt['acl_transition']=exercise_crm_acl_transition(target,request,fields,sql,check)
+    return receipt
+
+def exercise_crm_acl_transition(target,request,fields,sql,check):
+    """Only on a disposable v7 database. The production IAM roles do not
+    delegate installation-manager. Model the loss/restoration of the exact
+    event scope and epoch through fixture SQL, then exercise real web auth,
+    receipts, ACL and delayed mutation guards without altering the product.
+    """
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    host,prefix,web,db,mode=target;cfg=fields(db)
+    assert db=='sz_crm_scope' and cfg['db_name']==db and cfg['db_user']=='sz_qa' and cfg['db_host']=='127.0.0.1'
+    path=lambda op:prefix+'/api.php?route='+urllib.parse.quote(op,safe='')
+    def login():
+        st,b,h=request(host,path('session'));assert st==200
+        auth={'Cookie':h['Set-Cookie'].split(';')[0],'X-CSRF-Token':json.loads(b)['csrf']}
+        st,b,h=request(host,path('login'),extra=auth,jsonbody={'username':cfg['admin_user'],'password':cfg['admin_password']});assert st==200 and json.loads(b)['authenticated']
+        return {'Cookie':h.get('Set-Cookie',auth['Cookie']).split(';')[0],'X-CSRF-Token':json.loads(b)['csrf']}
+    def call(auth,op,body,status=200):
+        st,b,_=request(host,path(op),extra=auth,jsonbody=body);assert st==status,(op,st,status,b[:150]);return json.loads(b)
+    auth=login()
+    start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=4)
+    events=[str(uuid.uuid4()),str(uuid.uuid4())]
+    for i,e in enumerate(events):
+        call(auth,'manage/save',{'id':e,'version':0,'title':'CRM ACL آزمایشی '+str(i),'venue':'آزمایشگاه','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':3,'slug':'acl-transition-'+str(i),'summary':'داده مصنوعی','price_irr':'650000'})
+    a,b=events
+    phone='+989120000072'
+    command={'event':a,'contact':str(uuid.uuid4()),'version':0,'first':'پرونده محرمانه مصنوعی','last':'آزمایش مجوز','phone':phone,'key':uuid.uuid4().hex}
+    # Commit a mutation, leave its receipt pending as if the response were lost.
+    call(auth,'registration/contact-begin',{'scope':'contact-save','command':command})
+    assert call(auth,'registration/contact-save',command)=={'id':command['contact'],'version':1}
+    actor=sql("SELECT id FROM sz_crm_scope.users WHERE username='qa-manager' AND enabled=1")
+    assert str(uuid.UUID(actor))==actor
+    assert sql(f"SELECT COUNT(*) FROM sz_crm_scope.event_access WHERE user_id='{actor}' AND event_id='{a}'")=='1'
+    # Fixture-only revocation with the same epoch invalidation as ordinary IAM.
+    sql(f"START TRANSACTION;DELETE FROM sz_crm_scope.event_access WHERE user_id='{actor}' AND event_id='{a}';UPDATE sz_crm_scope.users SET auth_epoch=auth_epoch+1 WHERE id='{actor}';COMMIT;")
+    call(auth,'registration/contact-pending',{},401)
+    restricted=login()
+    pending=call(restricted,'registration/contact-pending',{})
+    assert pending=={'available':True,'pending':None,'restricted':True,'outcome':None}
+    assert call(restricted,'registration/contact-profiles',{'event':b,'phone':phone,'after':None})['profiles']==[]
+    call(restricted,'registration/contact-detail',{'event':b,'contact':command['contact'],'after':None},403)
+    call(restricted,'registration/contact-resolve',{'key':command['key'],'fence':True},403)
+    new=command|{'event':b,'contact':str(uuid.uuid4()),'key':uuid.uuid4().hex}
+    call(restricted,'registration/contact-begin',{'scope':'contact-save','command':new},409)
+    sql(f"START TRANSACTION;INSERT INTO sz_crm_scope.event_access(user_id,event_id) VALUES('{actor}','{a}');UPDATE sz_crm_scope.users SET auth_epoch=auth_epoch+1 WHERE id='{actor}';COMMIT;")
+    call(restricted,'registration/contact-pending',{},401)
+    auth=login();pending=call(auth,'registration/contact-pending',{})
+    assert pending['restricted'] is False and pending['pending']['key']==command['key'] and pending['outcome']=={'state':'committed','receipt':{'id':command['contact'],'version':1}}
+    assert call(auth,'registration/contact-resolve',{'key':command['key'],'fence':True})==pending['outcome']
+    assert call(auth,'registration/contact-pending',{})['pending'] is None
+    profiles=call(auth,'registration/contact-profiles',{'event':a,'phone':phone,'after':None,'limit':8})['profiles']
+    assert len(profiles)==1 and profiles[0]['id']==command['contact'] and profiles[0]['version']==1
+    call(auth,'registration/contact-profiles',{'event':a,'phone':phone,'after':None,'limit':51},400)
+    call(auth,'registration/contact-profiles',{'event':a,'phone':phone,'after':None,'limit':None},400)
+    check('CRM actual epoch revocation hides prior intent and data; restoration reveals exact committed receipt, no second mutation',True)
+    return {'fixture':'disposable_scope_and_epoch_transition','stale_sessions_rejected':True,'restricted_metadata_hidden':True,'new_mutation_blocked':True,'receipt_restored':True,'same_identity_once':True}

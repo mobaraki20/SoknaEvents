@@ -110,3 +110,5 @@
  .contact-profile-pager{width:100%;justify-content:space-between}
  #contact-profile-detail,#contact-profile-editor{padding:8px}
 }
+
+@media(min-width:1050px){.contact-profile-layout:has(#contact-profile-list:empty){grid-template-columns:1fr!important}.contact-profile-layout:has(#contact-profile-list:empty) #contact-profile-editor{grid-column:1}}

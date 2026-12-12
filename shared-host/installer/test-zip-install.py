@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    x=p/n
    if not x.parent.exists():mk(x.parent)
    put(x,b)
- v3_modes=[];v3_hosts={};v3_browser=[];v3_restore=None;media_targets=[];crm_targets=[];point_targets=[]
+ v3_modes=[];v3_hosts={};v3_browser=[];v3_restore=None;media_targets=[];crm_targets=[];point_targets=[];crm_route_targets=[]
  if v3_package:
   assert os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
   with zipfile.ZipFile(v3_package) as zv3:v3_entries={n:zv3.read(n) for n in zv3.namelist()};assert zv3.testzip() is None
@@ -119,6 +119,14 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
     if not p.parent.exists():mk(p.parent)
     put(p,b)
  if crm_targets:
+  crm_parent=mk(home/'crm-parent');crm_nested=mk(mk(crm_parent/'nested')/'level2');put(crm_parent/'index.php',b'<?php echo "UNCHANGED CRM PARENT";')
+  crm_route_targets=[('crm-sub.qa.invalid','',mk(home/'crm-sub'),'sz_crm_sub','direct'),('crm-parent.qa.invalid','/nested/level2',crm_nested,'sz_crm_nested','direct'),('crm-scope.qa.invalid','',mk(home/'crm-scope'),'sz_crm_scope','direct')]
+  for host,prefix,dest,db,mode in crm_route_targets:
+   v3_hosts[host]=crm_parent if prefix else dest
+   for n,b in crm_entries.items():
+    p=dest/n
+    if not p.parent.exists():mk(p.parent)
+    put(p,b)
   point_targets=[('crm-pre-point.qa.invalid','',mk(home/'crm-pre-point'),'sz_crm_pre_point','direct'),('crm-post-point.qa.invalid','',mk(home/'crm-post-point'),'sz_crm_post_point','direct')]
   for (host,prefix,dest,db,mode),source_entries in zip(point_targets,(media_entries,crm_entries)):
    v3_hosts[host]=dest
@@ -177,7 +185,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if subprocess.run(cli+['-e','SELECT 1'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
    time.sleep(.15)
   else:raise RuntimeError('DB startup')
-  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+[m[3] for m in media_targets+crm_targets+point_targets]+(['sz_crm_migration_plan'] if crm_targets else [])+([v3_restore[3],'sz_migration_plan','sz_media_clean','sz_media_restore'] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
+  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+[m[3] for m in media_targets+crm_targets+point_targets+crm_route_targets]+(['sz_crm_migration_plan'] if crm_targets else [])+([v3_restore[3],'sz_migration_plan','sz_media_clean','sz_media_restore'] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
   httpsport=port();httpport=port();vhosts={'root.qa.invalid':independent,'events.qa.invalid':sub,'main.qa.invalid':main,'unsafe.qa.invalid':unavailable,'sodium.qa.invalid':nosodium,'limits.qa.invalid':lowlimits,'routing.qa.invalid':norewrite}|v3_hosts
   router=w/'router.php';router.write_text(r'''<?php
   $doc=realpath(getenv('QA_DOC'));$path=explode('?',$_SERVER['REQUEST_URI'],2)[0];$file=realpath('/'.ltrim($path,'/'));
@@ -196,7 +204,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
     release_port(backend);proc=subprocess.Popen(['runuser','-u','www-data','--',*cmd,'-S',f'127.0.0.1:{backend}','-t',str(doc),str(router)],env=e,stdout=log,stderr=log,start_new_session=True)
    procs.append(proc)
    await_listener(proc,[backend],host,w/(host+'.fpm-error.log') if fpm else w/(host+'.log'),'ready to handle connections' if fpm else 'Development Server (http://127.0.0.1:'+str(backend)+') started')
-   common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride {"None" if host in ("routing.qa.invalid","v3-root.qa.invalid","v3-sub.qa.invalid","v3-main.qa.invalid","v3-browser-direct.qa.invalid","v3-restore.qa.invalid","media-clean.qa.invalid","media-restore.qa.invalid") else "All"}\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
+   common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride {"None" if host in ("routing.qa.invalid","v3-root.qa.invalid","v3-sub.qa.invalid","v3-main.qa.invalid","v3-browser-direct.qa.invalid","v3-restore.qa.invalid","media-clean.qa.invalid","media-restore.qa.invalid","crm-clean.qa.invalid","crm-sub.qa.invalid","crm-parent.qa.invalid") else "All"}\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
    if fpm:common=common.replace(f'proxy:http://127.0.0.1:{backend}/',f'proxy:fcgi://127.0.0.1:{backend}')
    configs.append(f'<VirtualHost 127.0.0.1:{httpsport}>\n'+common+f'SSLEngine on\nSSLCertificateFile "{cert}"\nSSLCertificateKeyFile "{key}"\nRequestHeader set X-Sokna-QA-TLS "on"\n</VirtualHost>\n<VirtualHost 127.0.0.1:{httpport}>\n'+common+'RequestHeader set X-Sokna-QA-TLS "off"\n</VirtualHost>\n')
   conf=w/'apache.conf';modules='/usr/lib/apache2/modules/'
@@ -367,8 +375,10 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    v3_receipt['restored']=restore_exercise(v3_restore,request,fields,tablecount,root,check,archive,bp)
    upgrade=None
    if crm_targets:
-    from test_contact_profiles import exercise_crm_zip,exercise_crm_migration
+    from test_contact_profiles import exercise_crm_zip,exercise_crm_migration,exercise_crm_routing
     v3_receipt['crm_zip']=exercise_crm_zip(crm_package,crm_inventory,crm_targets[:2],request,fields,tablecount,root,check,httpsport,evidence=report.parent/'v3-visual' if v3_browser else None)
+    v3_receipt['crm_routes']=exercise_crm_routing(crm_package,crm_inventory,crm_route_targets,request,fields,tablecount,root,check,sql)
+    check('v7 nested destination leaves unrelated parent intact', (crm_parent/'index.php').read_bytes()==b'<?php echo "UNCHANGED CRM PARENT";')
     def upgrade(src,event,res,projection,client,share,before):
      return exercise_crm_migration(src,crm_targets[2],crm_targets[0],event,res,projection,client,share,before,crm_inventory,request,fields,tablecount,root,check,php,env,Path(__file__).resolve().parents[2],point_targets)
    if media_targets:

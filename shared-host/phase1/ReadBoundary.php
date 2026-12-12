@@ -70,7 +70,7 @@ trait ReadBoundary {
   return ['id'=>$c['id'],'first'=>$c['first_name'],'last'=>$c['last_name'],'phone'=>$c['phone'],'version'=>(int)$c['version'],'editable'=>$this->canEditContact($actor,$c),'origin_title'=>$origin['title']??null];
  }
  public function contactProfiles(string $actor,string $epoch,array $b):array{
-  $limit=$b['limit']??50;if(!is_int($limit)||$limit<1||$limit>50)throw new RuntimeException('invalid limit');unset($b['limit']);
+  $limit=array_key_exists('limit',$b)?$b['limit']:50;if(!is_int($limit)||$limit<1||$limit>50)throw new RuntimeException('invalid limit');unset($b['limit']);
   self::fields($b,['event','phone','after']);$event=self::id($b['event']);$phone=self::contactMobile($b['phone']);$after=$b['after']===null?null:self::id($b['after']);
   return $this->atomic(function()use($actor,$epoch,$event,$phone,$after,$limit){
    $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');

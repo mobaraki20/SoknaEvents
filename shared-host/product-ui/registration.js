@@ -57,7 +57,7 @@ function contactReviewView(){
  const m=contactPending,blocked=!contactPendingReady||!!m||contactRestricted;
  show('contact-review',auth&&(!!m||contactRestricted||!contactPendingReady));
  const status=$('contact-review-status');$('contact-review-context').textContent=m?((m.scope==='contact-save'?'ذخیره پرونده':'تغییر پیوند')+(events.find(e=>e.id===m.event)?' · '+events.find(e=>e.id===m.event).title:'')):'';status.textContent=contactRestricted?'مجوز عملیات قبلی در دسترس نیست. از مدیر بخواهید دسترسی لازم را بازگرداند؛ سپس همین نتیجه را بررسی کنید. درخواست قبلی حذف نشده است.':m?(m.outcome.state==='committed'?'ثبت قبلی قطعی است. پیش از تغییر جدید، پیگیری آن را پایان دهید.':'نتیجه درخواست قبلی نامشخص است؛ نبود رسید، دلیل ثبت‌نشدن نیست.'):!contactPendingReady?'وضعیت درخواست‌های مخاطب هنوز تأیید نشده است.':'';
- show('contact-review-finish',!!m&&m.outcome.state==='committed');show('contact-review-fence',!!m&&m.outcome.state==='unknown');
+ show('contact-review-finish',contactPendingReady&&!contactRestricted&&!!m&&m.outcome.state==='committed');show('contact-review-fence',contactPendingReady&&!contactRestricted&&!!m&&m.outcome.state==='unknown');
  const local=auth&&blocked&&!!contactState&&contactState.canCreate===true;
  show('contact-review-inline',local);$('contact-review-inline-status').textContent=local?status.textContent:'';
  for(const id of ['contact-profile-create','contact-profile-edit','contact-profile-save'])$(id).disabled=busy||blocked;
@@ -70,7 +70,7 @@ async function refreshContactPending(){
   if(!auth)return false;
   if(typeof d.available!=='boolean'||typeof d.restricted!=='boolean'||(d.pending!==null&&(!d.pending||!['contact-save','contact-link'].includes(d.pending.scope)||!/^[a-f0-9]{32}$/.test(d.pending.key)||!uuid.test(d.pending.event)||!d.outcome||!['unknown','committed'].includes(d.outcome.state))))throw Error('contact pending');
   contactPending=d.pending===null?null:{...d.pending,outcome:d.outcome};contactRestricted=d.restricted;contactPendingReady=true;
- }catch{contactPendingReady=false;}
+ }catch{contactPending=null;contactRestricted=false;contactPendingReady=false;}
  contactReviewView();return contactPendingReady&&!contactPending&&!contactRestricted;
 }
 function contactWriteAllowed(){return contactPendingReady&&!contactPending&&!contactRestricted;}
@@ -96,7 +96,7 @@ async function writeContact(st,scope,body){
 $('contact-review-check').onclick=()=>run(async()=>{await refreshContactPending();});
 $('contact-review-jump').onclick=focusContactReview;
 async function finishContactReview(fence){
- const m=contactPending;if(!auth||!m||busy)return;
+ const m=contactPending;if(!auth||!contactPendingReady||contactRestricted||!m||busy)return;
  if(!confirm(fence?'درخواست قبلی فقط در صورت ثبت‌نشدن به‌طور قطعی مسدود شود؟ اگر قبلاً ثبت شده، نتیجه ثبت حفظ می‌شود.':'پیگیری ثبت قطعی پایان یابد؟'))return;
  await run(async()=>{
   try{

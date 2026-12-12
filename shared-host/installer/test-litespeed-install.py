@@ -73,6 +73,12 @@ try:
  for _,_,dest,_,_ in targets:extract(dest,media_package)
  result['media_zip']=exercise_media_zip(media_package,media_inventory,targets,request,fields,tablecount,root,check,port,sql)
  check('Native LiteSpeed exact v6 nested install and independent restore preserve both previously installed sites',tablecount('sz_ls_native')==31 and tablecount('sz_ls_browser')==31 and request('localhost','/api.php?route=session')[0]==200 and request('localhost','/browser/api.php?route=session')[0]==200)
+ from test_contact_profiles import exercise_crm_routing
+ crm_package=Path(os.environ['SOKNA_QA_CRM_PACKAGE']);crm_inventory=Path(os.environ['SOKNA_QA_CRM_INVENTORY'])
+ db='sz_ls_crm';sql(f"CREATE DATABASE {db} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;GRANT ALL ON {db}.* TO 'sz_qa'@'%';")
+ dest=doc/'crm';extract(dest,crm_package)
+ result['crm_routes']=exercise_crm_routing(crm_package,crm_inventory,[('localhost','/crm',dest,db,'direct')],request,fields,tablecount,root,check)
+ check('Native LiteSpeed exact v7 installation preserves parent and existing v6 sites',tablecount('sz_ls_native')==31 and tablecount('sz_ls_media_clean')==31 and request('localhost','/api.php?route=session')[0]==200 and request('localhost','/media-clean/api.php?route=session')[0]==200)
 except Exception as exc:
  error=type(exc).__name__+': '+str(exc);raise
 finally:
