@@ -415,6 +415,20 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         return result['body']
     def report_exports(p,financial):
         reads=[]
+        def actual_print_pdf(kind):
+            # Real Chromium print pipeline, using the authorized snapshot created
+            # by the actual UI above. Only the OS print dialog is suppressed.
+            p.emulate_media(media='print')
+            try:
+                expect(p.locator('#report-print-snapshot')).to_be_visible()
+                expect(p.locator('body > main')).to_be_hidden()
+                assert p.locator('#report-print-snapshot').evaluate("e=>getComputedStyle(e).direction==='rtl' && getComputedStyle(e).fontFamily.includes('Vazirmatn')")
+                raw=p.pdf(prefer_css_page_size=True,print_background=True,display_header_footer=False)
+                assert raw.startswith(b'%PDF-') and len(raw)>1000 and b'%%EOF' in raw[-128:]
+                if evidence is not None:
+                    (evidence/(db+'-report-print-'+('financial' if financial else 'reader')+'-'+kind+'.pdf')).write_bytes(raw)
+                check(db+' REP-03 real Chromium A4 PDF '+('financial' if financial else 'restricted reader')+' '+kind,True)
+            finally:p.emulate_media(media='screen')
         def record(req):
             if req.method=='POST' and (urllib.parse.urlsplit(req.url).path.endswith('/api/report/summary') or urllib.parse.parse_qs(urllib.parse.urlsplit(req.url).query).get('route')==['report/summary']):reads.append(req.post_data_json['event'])
         p.on('request',record)
@@ -426,6 +440,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             try:
                 p.locator('#report-print').click();p.wait_for_function('window.__euxPrint!==null')
                 out=p.evaluate('window.__euxPrint');assert 'ظرفیت کل' in out['text'] and 'رویداد آزمایشی ساده' in out['text'] and out['finance']==financial and out['interactive']==0 and 'نمونه آزمایشی' not in out['text']
+                actual_print_pdf('full')
             finally:p.evaluate("()=>{window.print=window.__euxOriginalPrint;delete window.__euxOriginalPrint;delete window.__euxPrint;window.dispatchEvent(new Event('afterprint'));}")
             expect(p.locator('#report-print-snapshot')).to_have_count(0)
             check(db+' freshly authorized CSV and print snapshot '+('financial' if financial else 'restricted reader'),reads==[eid,eid])
@@ -443,6 +458,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             try:
                 p.locator('#report-print').click();p.wait_for_function('window.__euxPrint!==null')
                 out=p.evaluate('window.__euxPrint');assert 'گزارش منتخب حضور' in out['text'] and 'حضور و پذیرش' in out['text'] and 'ظرفیت کل' not in out['text'] and out['finance'] is False and out['interactive']==0
+                actual_print_pdf('selected')
             finally:p.evaluate("()=>{window.print=window.__euxOriginalPrint;delete window.__euxOriginalPrint;delete window.__euxPrint;window.dispatchEvent(new Event('afterprint'));}")
             assert reads==[eid,eid,eid,eid]
             p.locator('#export-capacity').check();p.locator('#export-bookings').check()
