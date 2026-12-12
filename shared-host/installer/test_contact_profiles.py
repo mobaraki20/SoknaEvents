@@ -20,8 +20,17 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
         auth={'Cookie':h['Set-Cookie'].split(';')[0],'X-CSRF-Token':json.loads(raw)['csrf']}
         st,raw,h=request(host,path('login'),extra=auth,jsonbody={'username':user or cfg['admin_user'],'password':password or cfg['admin_password']});assert st==200 and json.loads(raw)['authenticated']
         auth={'Cookie':h.get('Set-Cookie',auth['Cookie']).split(';')[0],'X-CSRF-Token':json.loads(raw)['csrf']}
-        def api(op,body=None,status=200):
+        def raw_api(op,body=None,status=200):
             st,raw,_=request(host,path(op),extra=auth,jsonbody=body);assert st==status,(op,st,status,raw[:200]);return json.loads(raw)
+        seen=set()
+        def api(op,body=None,status=200):
+            if op not in ('registration/contact-save','registration/contact-link') or status in (400,403):return raw_api(op,body,status)
+            if body['key'] in seen:return raw_api(op,body,status)
+            scope=op.split('/')[-1];begin=raw_api('registration/contact-begin',{'scope':scope,'command':body});assert begin['pending']['key']==body['key']
+            result=raw_api(op,body,status)
+            out=raw_api('registration/contact-resolve',{'key':body['key'],'fence':status!=200});assert out['state']==('committed' if status==200 else 'fenced')
+            if status==200:assert out['receipt']==result;seen.add(body['key'])
+            return result
         return cfg,api,auth,path
     cfg,api,auth,path=client(src)
     assert sha((root(src[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']

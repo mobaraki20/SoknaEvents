@@ -61,3 +61,16 @@
 
 /* Independent contact dossier reuses the registration workbench; never the sale fields. */
 #contact-profile-panel{border-block:1px solid var(--sc-border);padding-block:12px;min-width:0}#contact-profile-panel h4,#contact-profile-detail h4{margin:0}#contact-profile-editor{min-width:0;border:1px solid var(--sc-border);border-radius:8px;padding:12px}#contact-profile-list .btn{white-space:normal;overflow-wrap:anywhere;justify-content:flex-start}#contact-profile-status:empty{display:none}#contact-profile-number{overflow-wrap:anywhere;text-align:start}#contact-profile-history .reservation-row{min-width:0}
+
+/* Compact CRM workspace, using existing SCDS control tokens. */
+#contact-history{padding:10px;gap:8px}#contact-history p{margin-block:0}#contact-profile-panel{gap:8px;padding-block:8px}
+#contact-profile-panel .actions{justify-content:flex-start;gap:8px}
+#contact-profile-list{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:6px;max-height:18rem;overflow:auto;overscroll-behavior:contain}
+#contact-profile-list .btn{min-height:44px;text-align:start;justify-content:flex-start;padding:8px 10px}
+#contact-profile-detail,#contact-profile-editor{scroll-margin-block-start:96px;max-width:680px}
+#contact-profile-history,#contact-rows{gap:6px}#contact-profile-history .reservation-row,#contact-rows .reservation-row{padding:10px;gap:4px}
+#contact-profile-history .btn,#contact-rows .btn{justify-self:start;min-height:44px}
+.registration #contact-profile-editor input{min-height:44px;padding:8px 12px;border:1px solid var(--sc-border-strong);border-radius:var(--sc-radius-sm);background:var(--sc-surface);color:var(--sc-text);font:inherit}
+#contact-profile-editor label{font-size:var(--sc-text-sm)}#contact-profile-number{font-size:var(--sc-text-sm);color:var(--sc-muted-strong)}
+#contact-review .actions{flex-wrap:wrap}#contact-review h2,#contact-review p{margin:0}
+@media(max-width:560px){#contact-history{padding:8px}#contact-profile-editor{padding:8px}#contact-profile-list{max-height:13rem;grid-template-columns:1fr}#contact-profile-panel .actions>.btn{max-width:100%;white-space:normal}}

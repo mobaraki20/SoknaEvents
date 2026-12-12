@@ -66,7 +66,8 @@ trait ReadBoundary {
   return $this->hasPermission($actor,$c['origin_event_id'],'events.manage')&&!$this->row("SELECT 1 FROM contact_reservations l WHERE l.contact_id=? AND l.org_id=? AND NOT EXISTS(SELECT 1 FROM event_access a WHERE a.user_id=? AND a.event_id=l.event_id) LIMIT 1",[$c['id'],$c['org_id'],$actor]);
  }
  private function contactProjection(string $actor,array $c):array{
-  return ['id'=>$c['id'],'first'=>$c['first_name'],'last'=>$c['last_name'],'phone'=>$c['phone'],'version'=>(int)$c['version'],'editable'=>$this->canEditContact($actor,$c)];
+  $origin=$this->row('SELECT e.title FROM events e JOIN event_access a ON a.event_id=e.id AND a.user_id=? WHERE e.id=? AND e.org_id=?',[$actor,$c['origin_event_id'],$c['org_id']]);
+  return ['id'=>$c['id'],'first'=>$c['first_name'],'last'=>$c['last_name'],'phone'=>$c['phone'],'version'=>(int)$c['version'],'editable'=>$this->canEditContact($actor,$c),'origin_title'=>$origin['title']??null];
  }
  public function contactProfiles(string $actor,string $epoch,array $b):array{
   self::fields($b,['event','phone','after']);$event=self::id($b['event']);$phone=self::contactMobile($b['phone']);$after=$b['after']===null?null:self::id($b['after']);
@@ -90,16 +91,115 @@ trait ReadBoundary {
    return ['profile'=>$this->contactProjection($actor,$c),'rows'=>$rows,'next'=>$next];
   });
  }
+ /** Durable CRM intent uses the existing actor-locked transactional receipt ledger.
+  * Store only identifiers and a request hash, never the entered name or phone.
+  * A missing receipt is UNKNOWN; release requires a committed result or durable fence. */
+ private function contactIntent(string $scope,array $b):array{
+  if($scope==='contact-save'){
+   self::fields($b,['event','contact','version','first','last','phone','key']);
+   $id=self::id($b['contact']);$v=$b['version'];$res=null;
+   if(!is_int($v)||$v<0||$v>=2147483647||!is_string($b['first'])||!is_string($b['last'])||!self::privateNote(trim($b['first']),80)||!self::privateNote(trim($b['last']),80))throw new RuntimeException('invalid contact');
+   self::contactMobile($b['phone']);
+  }elseif($scope==='contact-link'){
+   self::fields($b,['event','reservation','contact','previous','confirmed','key']);
+   $id=$b['contact']===null?null:self::id($b['contact']);$previous=$b['previous']===null?null:self::id($b['previous']);$res=self::id($b['reservation']);$v=null;
+   if($b['confirmed']!==true||$id===$previous)throw new RuntimeException('invalid contact link');
+  }else throw new RuntimeException('invalid contact');
+  $event=self::id($b['event']);$key=$b['key'];if(!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid contact');
+  ksort($b);return ['scope'=>$scope,'event'=>$event,'key'=>$key,'contact'=>$id,'version'=>$v,'reservation'=>$res,'digest'=>hash('sha256',json_encode($b,JSON_THROW_ON_ERROR))];
+ }
+ private function pendingContact(string $actor):?array{
+  $rows=$this->q("SELECT idem_key,response_safe_json FROM idempotency_records WHERE scope='contact-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$actor])->fetchAll(PDO::FETCH_ASSOC);
+  if(count($rows)>1)throw new RuntimeException('pending contact');if(!$rows)return null;
+  $m=json_decode($rows[0]['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+  if(!is_array($m))throw new RuntimeException('pending contact');
+  self::fields($m,['scope','event','key','contact','version','reservation','digest']);
+  if($m['key']!==$rows[0]['idem_key']||!preg_match('/^[a-f0-9]{32}$/D',$m['key'])||!is_string($m['digest'])||!preg_match('/^[a-f0-9]{64}$/D',$m['digest']))throw new RuntimeException('pending contact');
+  self::id($m['event']);if($m['contact']!==null)self::id($m['contact']);
+  if($m['scope']==='contact-save'){self::id($m['contact']);if(!is_int($m['version'])||$m['version']<0||$m['version']>=2147483647||$m['reservation']!==null)throw new RuntimeException('pending contact');}
+  elseif($m['scope']==='contact-link'){self::id($m['reservation']);if($m['version']!==null)throw new RuntimeException('pending contact');}
+  else throw new RuntimeException('pending contact');
+  return $m;
+ }
+ private function contactIntentAuthority(string $actor,string $epoch,array $m):void{
+  $ev=$this->lockScope($actor,$epoch,$m['event'],'events.manage');$this->requirePermission($actor,$m['event'],'reservations.write');
+  if(!$this->contactSchema())throw new RuntimeException('contact unavailable');
+  if($m['scope']==='contact-save'){
+   $c=$this->visibleContact($actor,$ev['org_id'],$m['contact'],true);
+   if(($m['version']>0&&!$c)||($c&&!$this->canEditContact($actor,$c)))throw new RuntimeException('forbidden');
+  }else{
+   if(!$this->row('SELECT id FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$m['reservation'],$m['event']]))throw new RuntimeException('forbidden');
+   if($m['contact']!==null&&!$this->visibleContact($actor,$ev['org_id'],$m['contact'],true))throw new RuntimeException('forbidden');
+  }
+ }
+ private function contactOutcome(string $actor,array $m):array{
+  $r=$this->row('SELECT status,response_safe_json FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? FOR UPDATE',[$m['scope'],$actor,$m['key']]);
+  if(!$r)return ['state'=>'unknown'];
+  $v=json_decode($r['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+  if($r['status']==='review'&&$v===['fenced'=>true,'digest'=>$m['digest']])return ['state'=>'fenced'];
+  $expected=$m['scope']==='contact-save'?['id'=>$m['contact'],'version'=>$m['version']+1]:['reservation'=>$m['reservation'],'contact'=>$m['contact']];
+  if($r['status']!=='completed'||$v!==$expected)throw new RuntimeException('pending contact');
+  return ['state'=>'committed','receipt'=>$v];
+ }
+ private function contactPendingView(string $actor,string $epoch):array{
+  $this->globalActor($actor,$epoch,'reservations.write');
+  if(!$this->contactSchema())return ['available'=>false,'pending'=>null,'restricted'=>false,'outcome'=>null];
+  $m=$this->pendingContact($actor);
+  if($m===null)return ['available'=>true,'pending'=>null,'restricted'=>false,'outcome'=>null];
+  try{$this->contactIntentAuthority($actor,$epoch,$m);}catch(RuntimeException $e){if($e->getMessage()==='forbidden')return ['available'=>true,'pending'=>null,'restricted'=>true,'outcome'=>null];throw $e;}
+  $out=$this->contactOutcome($actor,$m);unset($m['digest']);
+  return ['available'=>true,'pending'=>$m,'restricted'=>false,'outcome'=>$out];
+ }
+ public function contactPending(string $actor,string $epoch):array{
+  return $this->atomic(fn()=>$this->contactPendingView($actor,$epoch));
+ }
+ public function beginContact(string $actor,string $epoch,array $b):array{
+  self::fields($b,['scope','command']);if(!is_string($b['scope'])||!is_array($b['command']))throw new RuntimeException('invalid contact');
+  $m=$this->contactIntent($b['scope'],$b['command']);
+  return $this->atomic(function()use($actor,$epoch,$m){
+   $this->contactIntentAuthority($actor,$epoch,$m);$prior=$this->pendingContact($actor);
+   if($prior!==null&&$prior!==$m)throw new RuntimeException('pending contact');
+   if($prior===null){
+    if($this->row('SELECT 1 FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=?',[$m['scope'],$actor,$m['key']]))throw new RuntimeException('idempotency mismatch');
+    $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('contact-pending',?,?,?,'in_progress',?,?)",[$actor,$m['key'],$m['digest'],$this->moment(),json_encode($m,JSON_THROW_ON_ERROR)]);
+   }
+   unset($m['digest']);return ['pending'=>$m];
+  });
+ }
+ private function guardContact(string $actor,string $scope,array $b):void{
+  $m=$this->contactIntent($scope,$b);$prior=$this->pendingContact($actor);
+  if($prior!==null){if($prior!==$m)throw new RuntimeException('pending contact');return;}
+  // Exact completed historical replay remains idempotent; no new write without intent.
+  if(!$this->row("SELECT 1 FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? AND status='completed'",[$scope,$actor,$m['key']]))throw new RuntimeException('pending contact');
+ }
+ public function resolveContact(string $actor,string $epoch,array $b):array{
+  self::fields($b,['key','fence']);if(!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!is_bool($b['fence']))throw new RuntimeException('invalid contact');
+  return $this->atomic(function()use($actor,$epoch,$b){
+   $this->globalActor($actor,$epoch,'reservations.write');$m=$this->pendingContact($actor);
+   if($m===null||$m['key']!==$b['key'])throw new RuntimeException('pending contact');
+   $this->contactIntentAuthority($actor,$epoch,$m);$out=$this->contactOutcome($actor,$m);
+   if($out['state']==='unknown'){
+    if(!$b['fence'])return $out;
+    // The actor row is locked by lockScope, so a delayed original request and
+    // this fence cannot both win. Never claim an absent receipt is a rejection.
+    $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES(?,?,?,?,'review',?,?)",[$m['scope'],$actor,$m['key'],hash('sha256','contact-fence:'.$m['digest']),$this->moment(),json_encode(['fenced'=>true,'digest'=>$m['digest']],JSON_THROW_ON_ERROR)]);
+    $out=['state'=>'fenced'];
+   }
+   if($this->q("DELETE FROM idempotency_records WHERE scope='contact-pending' AND actor_key=? AND idem_key=? AND status='in_progress'",[$actor,$m['key']])->rowCount()!==1)throw new RuntimeException('pending contact');
+   return $out;
+  });
+ }
  public function saveContact(string $actor,string $epoch,array $b):array{
   self::fields($b,['event','contact','version','first','last','phone','key']);$event=self::id($b['event']);$id=self::id($b['contact']);$v=$b['version'];$key=$b['key'];$phone=self::contactMobile($b['phone']);
   if(!is_int($v)||$v<0||$v>=2147483647||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key)||!is_string($b['first'])||!is_string($b['last']))throw new RuntimeException('invalid contact');
   $first=trim($b['first']);$last=trim($b['last']);if(!self::privateNote($first,80)||!self::privateNote($last,80))throw new RuntimeException('invalid contact');
-  return $this->atomic(function()use($actor,$epoch,$event,$id,$v,$key,$phone,$first,$last){
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$v,$key,$phone,$first,$last,$b){
    $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'reservations.write');
    if(!$this->contactSchema())throw new RuntimeException('contact unavailable');
    $c=$this->visibleContact($actor,$ev['org_id'],$id,true);
    if($v>0&&(!$c||!$this->canEditContact($actor,$c)))throw new RuntimeException('forbidden');
    if($v===0&&$c&&!$this->canEditContact($actor,$c))throw new RuntimeException('forbidden');
+   $this->guardContact($actor,'contact-save',$b);
    $now=$this->moment();$old=$this->idem('contact-save',$actor,$key,[$event,$id,$v,$first,$last,$phone],$now);if($old!==null)return $old;
    if($v===0){if($this->row('SELECT id FROM contact_profiles WHERE id=? FOR UPDATE',[$id]))throw new RuntimeException('stale contact');
     $this->q('INSERT INTO contact_profiles(id,org_id,origin_event_id,first_name,last_name,phone,version,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)',[$id,$ev['org_id'],$event,$first,$last,$phone,$now,$now]);
@@ -121,12 +221,13 @@ trait ReadBoundary {
  public function linkContact(string $actor,string $epoch,array $b):array{
   self::fields($b,['event','reservation','contact','previous','confirmed','key']);$event=self::id($b['event']);$res=self::id($b['reservation']);$id=$b['contact']===null?null:self::id($b['contact']);$previous=$b['previous']===null?null:self::id($b['previous']);$key=$b['key'];
   if($b['confirmed']!==true||!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key)||$id===$previous)throw new RuntimeException('invalid contact link');
-  return $this->atomic(function()use($actor,$epoch,$event,$res,$id,$previous,$key){
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$id,$previous,$key,$b){
    $ev=$this->lockScope($actor,$epoch,$event,'events.manage');$this->requirePermission($actor,$event,'reservations.write');
    if(!$this->contactSchema()||!$this->row('SELECT id FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]))throw new RuntimeException('forbidden');
    $l=$this->row('SELECT contact_id FROM contact_reservations WHERE reservation_id=? AND event_id=? AND org_id=? FOR UPDATE',[$res,$event,$ev['org_id']]);
    $locks=array_values(array_unique(array_filter([$id,$l['contact_id']??null])));sort($locks);
    foreach($locks as $cid)if(!$this->visibleContact($actor,$ev['org_id'],$cid,true))throw new RuntimeException('forbidden');
+   $this->guardContact($actor,'contact-link',$b);
    $now=$this->moment();$old=$this->idem('contact-link',$actor,$key,[$event,$res,$id,$previous],$now);if($old!==null)return $old;
    if(($l['contact_id']??null)!==$previous)throw new RuntimeException('stale contact link');
    if($l)$this->q('DELETE FROM contact_reservations WHERE reservation_id=? AND event_id=? AND org_id=?',[$res,$event,$ev['org_id']]);
