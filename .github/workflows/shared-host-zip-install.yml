@@ -282,9 +282,10 @@ jobs:
            assert all(ee[k] is True for k in ('normal_manager_payload_equal','active_core_damaged','source_unchanged','wrong_key_and_substitution_rejected')) and ee['production_authorized'] is False
            hb=ee['historical_bridge'];assert hb['gateway_export_sha256']==points[1]['portable_sha256'] and re.fullmatch(r'[a-f0-9]{64}',hb['old_endpoint_export_sha256']) and all(hb[k] is True for k in ('exact_authenticated_payload_equal','source_substitution_rejected','bad_key_rejected','active_core_damaged')) and hb['production_authorized'] is False
            if v is r['php84']:
+            assert len(bridge['browser_visual'])==1 and bridge['browser_visual'][0]['name']=='historical-bridge-install-390.png' and hashlib.sha256((files['php84'].parent/'v3-visual'/bridge['browser_visual'][0]['name']).read_bytes()).hexdigest()==bridge['browser_visual'][0]['sha256']
             assert re.fullmatch(r'[a-f0-9]{64}',ee['browser_export_sha256']) and {x['name'] for x in ee['visual']}=={'emergency-post-migration-390.png','emergency-denied-390.png','emergency-post-migration-1440.png'}
             assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in ee['visual'])
-           else:assert ee['browser_export_sha256'] is None and ee['visual']==[]
+           else:assert ee['browser_export_sha256'] is None and ee['visual']==[] and bridge['browser_visual']==[]
            for p,t,ph,sh in zip(points,(31,33),(u['pre_recovery_sha256'],u['post_recovery_sha256']),(u['source_schema'],u['target_schema'])):
             assert p['tables']==t and p['point_sha256']==ph and p['schema_sha256']==sh and p['historical_unchanged'] is True and p['restored'] is True and p['transport']=='independent_emergency_http' and re.fullmatch(r'[a-f0-9]{64}',p['portable_sha256'])
            c=v['standalone_v3']['crm_zip'];assert c['package_sha256']==ch and c['source_commit']==os.environ['GITHUB_SHA'] and c['schema_sha256']==ci['schema_sha256'] and c['destinations']==['sz_crm_clean'] and c['production_authorized'] is False
@@ -300,8 +301,8 @@ jobs:
           assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in cv)
           iam=r['php84']['standalone_v3']['crm_routes']['iam_finance_browser']
           assert iam['all']==67 and iam['attention']==60 and iam['provider_calls']=='none' and iam['production_authorized'] is False
-          assert len(iam['checks'])==6 and len(iam['visual'])==10
-          assert len({x['name'] for x in iam['visual']})==10 and all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in iam['visual'])
+          assert len(iam['checks'])==7 and 'live registration draft cleared after actual role change; stale write denied, fresh role restricted, ledger unchanged' in iam['checks'] and len(iam['visual'])==11 and 'iam-finance-registration-role-revoked-390.png' in {x['name'] for x in iam['visual']}
+          assert len({x['name'] for x in iam['visual']})==11 and all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in iam['visual'])
           assert len({x['sha256'] for x in iam['visual'] if x['name'].endswith('-previous-390.png')})==2
           sr=iam['staff_reconcile'];assert sr['provider_calls']==3 and sr['real_provider_calls']==0 and sr['production_authorized'] is False
           assert set(sr['checks'])=={'abort before claim, durable fence, no provider call','abort after commit, reload, event change and new login recover exact receipt without call','real epoch and scope revocation hide receipt; restoration reads exact same result','actual isolated process stopped after claim; deferred UNKNOWN persists and no false receipt','same case blocked, unrelated verification proceeds, exactly two credits and three synthetic calls','authorized successor reads original UNKNOWN after origin revocation; forbidden event rejected and no extra provider calls','successor reads exact committed lost-response receipt and scoped human context without additional provider call'} and len(sr['checks'])==7

@@ -160,7 +160,7 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
         host,prefix=src[:2];route=prefix+'/routine-update.php'
         def call(action=None,body=None,upload=False,expected=200):
             st,b,_=request(host,route if action else route+'?status=1',{'action':action,**(body or {})} if action else None,extra=auth,files={'archive':('migration.zip',raw)} if upload else None);assert st==expected,(action,st,b[:400]);return json.loads(b).get('routine')
-        legacy_control=exercise_prior_crm_control(private,raw,src,request,tablecount,check,php,env,repo,d,key,state)
+        legacy_control=exercise_prior_crm_control(private,raw,src,request,tablecount,check,php,env,repo,d,key,state,port,evidence)
         web_expected=web_before|{'emergency-v2.php':legacy_control['bridge']['gateway_sha256']}
         assert {x.relative_to(webroot).as_posix():hashlib.sha256(x.read_bytes()).hexdigest() for x in webroot.rglob('*') if x.is_file() and not x.is_symlink()}==web_expected
         p=call('inspect',upload=True)['preview'];assert p['mode']=='migration' and p['migration']['steps']==2 and p['archive_sha256']==archive_hash
@@ -222,7 +222,7 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
 
 
 
-def exercise_prior_crm_control(private,app_zip,src,request,tablecount,check,php,env,repo,work,key,app_state):
+def exercise_prior_crm_control(private,app_zip,src,request,tablecount,check,php,env,repo,work,key,app_state,port=None,evidence=None):
     """Exact historical control code selected through signed V2, no manual file replacement.
     The existing v6 source is unchanged; only the selected control differs.
     """
@@ -272,7 +272,36 @@ def exercise_prior_crm_control(private,app_zip,src,request,tablecount,check,php,
     gateway=Path(src[2])/'emergency-v2.php';assert not gateway.exists() and not gateway.is_symlink()
     gateway.write_bytes(b'disposable collision sentinel');gateway.chmod(0o644)
     call('rescue-gateway-install',expected=400);assert gateway.read_bytes()==b'disposable collision sentinel';gateway.unlink()
-    installed=call('rescue-gateway-install');assert installed['rescue_gateway_installed'] is True
+    bridge_visual=[]
+    if evidence is not None:
+        from playwright.sync_api import sync_playwright,expect
+        assert port and isinstance(port,int)
+        evidence.mkdir(parents=True,exist_ok=True)
+        with sync_playwright() as pw:
+            options={'headless':True,'args':['--no-sandbox','--no-proxy-server','--host-resolver-rules=MAP *.qa.invalid 127.0.0.1, EXCLUDE localhost']}
+            if os.getenv('SOKNA_CHROMIUM'):options['executable_path']=os.environ['SOKNA_CHROMIUM']
+            browser=pw.chromium.launch(**options);ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+            try:
+                page=ctx.new_page();page.goto(f'https://{host}:{port}{prefix}/routine-update.php')
+                if not page.locator('#emergency').evaluate('e=>e.open'):page.locator('#emergency > summary').click()
+                page.locator('#historical-bridge > summary').click()
+                expect(page.locator('#bridge-install')).to_be_enabled(timeout=25000)
+                page.locator('#bridge-key').fill(recovery)
+                with page.expect_response(lambda r:r.url.endswith('/update.php') and r.request.method=='POST') as response:
+                    page.locator('#bridge-install').click()
+                assert response.value.status==200
+                m=re.search(r'<section id="result"[^>]*data-state="([^"]+)"',response.value.text());assert m
+                installed=json.loads(html.unescape(m[1]))
+                expect(page.locator('#bridge-message')).to_contain_text('مسیر مستقل مقصد تأیید شد')
+                expect(page.locator('#bridge-key')).to_have_value('');expect(page.locator('#bridge-open')).to_be_focused()
+                assert recovery not in page.evaluate('JSON.stringify([localStorage,sessionStorage])')
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
+                f=evidence/'historical-bridge-install-390.png';page.screenshot(path=str(f),animations='disabled');bridge_visual.append({'name':f.name,'sha256':sha(f.read_bytes())})
+                page.locator('#bridge-open').click();expect(page.locator('input[name=recovery_key]')).to_be_visible()
+                check('CRM signed routine page explicitly installs historical destination gateway with exact receipt and cleared key',True)
+            finally:ctx.close();browser.close()
+    else:installed=call('rescue-gateway-install')
+    assert installed['rescue_gateway_installed'] is True
     gh=sha(gateway.read_bytes());assert installed['rescue_gateway_sha256']==gh and gateway.stat().st_mode&0o022==0
     inode=gateway.stat().st_ino
     assert call('rescue-gateway-install')['rescue_gateway_sha256']==gh and gateway.stat().st_ino==inode
@@ -286,7 +315,7 @@ def exercise_prior_crm_control(private,app_zip,src,request,tablecount,check,php,
     check('CRM actual signed historical control upgrade adds exact gateway without overwrite; compatible rollback disables ABI and signed retry preserves gateway and high-water',True)
     assert all(sha((private/n).read_bytes())==h for n,h in immutable.items())
     check('CRM historical control exact bytes reject new signed plan; signed Control V2 upgrade preserves v6 source and immutable trust',True)
-    return {'historical_source_commit':old_sha,'historical_files':old_manifest['files'],'old_control_digest':old['control_active'],'new_control_digest':new['control_active'],'old_archive_sha256':old_receipt['archive_sha256'],'new_archive_sha256':new_receipt['archive_sha256'],'old_rejected_without_ddl':True,'signed_upgrade':True,'immutable_preserved':True,'bridge':{'gateway_sha256':gh,'collision_rejected':True,'retry_same_inode':True,'rollback_disables_abi':True,'signed_reupgrade':True,'high_water_preserved':True,'production_authorized':False}}
+    return {'historical_source_commit':old_sha,'historical_files':old_manifest['files'],'old_control_digest':old['control_active'],'new_control_digest':new['control_active'],'old_archive_sha256':old_receipt['archive_sha256'],'new_archive_sha256':new_receipt['archive_sha256'],'old_rejected_without_ddl':True,'signed_upgrade':True,'immutable_preserved':True,'bridge':{'gateway_sha256':gh,'collision_rejected':True,'retry_same_inode':True,'rollback_disables_abi':True,'signed_reupgrade':True,'high_water_preserved':True,'browser_visual':bridge_visual,'production_authorized':False}}
 
 
 def exercise_emergency_points(private,src,points,manager_export,bp,request,check,php,env,port,evidence):
@@ -772,8 +801,27 @@ def exercise_iam_finance_browser(target,port,fields,root,check,evidence,php,env,
             shot(page,'create-read-outage-390');page.unroute(match);loc('refresh').click()
             message('حساب ایجاد شد');expect(loc('search')).to_have_value('qa139-hidden');expect(row).to_have_count(0);assert len(writes)==1
             reveal();passed('create committed, directory outage, exact read-only retry, hidden target and focus')
-            row.get_by_role('button',name='نقش و رویدادها').click();loc('role').select_option(roles['stage-report-reader']);expect(loc('scopes').locator(f'input[value="{eid}"]')).to_be_checked();submit()
-            message('نقش و رویدادهای مجاز تغییر کردند');expect(row).to_be_focused();expect(loc('search')).to_have_value(name);shot(page,'role-390')
+            # Extend the already required real IAM transition; no extra manager reauth.
+            draft_ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+            try:
+                draft=draft_ctx.new_page();draft.goto(base+'/asset.php?name=registration.html#event='+eid);login(draft,name,first)
+                expect(draft.locator('#event')).to_have_value(eid);expect(draft.locator('#hold')).to_be_visible()
+                draft.locator('#first').fill('پیش نویس مصنوعی ۱۴۵');draft.locator('#last').fill('تغییر مجوز')
+                prior_draft=call(page,'report/summary',{'event':eid})
+                row.get_by_role('button',name='نقش و رویدادها').click();loc('role').select_option(roles['stage-report-reader']);expect(loc('scopes').locator(f'input[value="{eid}"]')).to_be_checked();submit()
+                message('نقش و رویدادهای مجاز تغییر کردند');expect(row).to_be_focused();expect(loc('search')).to_have_value(name);shot(page,'role-390')
+                # The old tab must fail closed on its next attempted mutation.
+                draft.locator('#submit-hold').click();expect(draft.locator('#work')).to_be_hidden()
+                expect(draft.locator('#first')).to_have_value('');expect(draft.locator('#last')).to_have_value('')
+                expect(draft.locator('#refresh')).to_be_visible();draft.locator('#refresh').click()
+                login(draft,name,first);expect(draft.locator('#logout')).to_be_visible()
+                expect(draft.locator('#work')).to_be_hidden();expect(draft.locator('#note')).to_contain_text('مجوز ثبت‌نام و فروش ندارید')
+                assert 'پیش نویس مصنوعی ۱۴۵' not in draft.evaluate('JSON.stringify([localStorage,sessionStorage])')
+                after_draft=call(page,'report/summary',{'event':eid})
+                assert after_draft['held_people']==prior_draft['held_people']==0 and after_draft['confirmed_people']==prior_draft['confirmed_people']==0 and after_draft['finance']==prior_draft['finance']
+                shot(draft,'registration-role-revoked-390')
+                passed('live registration draft cleared after actual role change; stale write denied, fresh role restricted, ledger unchanged')
+            finally:draft_ctx.close()
             # A genuinely authenticated limited account cannot read the manager's directory.
             limited=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
             try:
