@@ -54,7 +54,7 @@ let contactGeneration=0,contactState=null,contactPending=null,contactPendingRead
 function contactReviewView(){
  const m=contactPending,blocked=!contactPendingReady||!!m||contactRestricted;
  show('contact-review',auth&&(!!m||contactRestricted||!contactPendingReady));
- const status=$('contact-review-status');status.textContent=contactRestricted?'درخواست قبلی خارج از مجوز فعلی است؛ مسئول مجاز باید آن را بررسی کند.':m?(m.outcome.state==='committed'?'ثبت قبلی قطعی است. پیش از تغییر جدید، پیگیری آن را پایان دهید.':'نتیجه درخواست قبلی نامشخص است؛ نبود رسید، دلیل ثبت‌نشدن نیست.'):!contactPendingReady?'وضعیت درخواست‌های مخاطب هنوز تأیید نشده است.':'';
+ const status=$('contact-review-status');$('contact-review-context').textContent=m?((m.scope==='contact-save'?'ذخیره پرونده':'تغییر پیوند')+(events.find(e=>e.id===m.event)?' · '+events.find(e=>e.id===m.event).title:'')):'';status.textContent=contactRestricted?'درخواست قبلی خارج از مجوز فعلی است؛ مسئول مجاز باید آن را بررسی کند.':m?(m.outcome.state==='committed'?'ثبت قبلی قطعی است. پیش از تغییر جدید، پیگیری آن را پایان دهید.':'نتیجه درخواست قبلی نامشخص است؛ نبود رسید، دلیل ثبت‌نشدن نیست.'):!contactPendingReady?'وضعیت درخواست‌های مخاطب هنوز تأیید نشده است.':'';
  show('contact-review-finish',!!m&&m.outcome.state==='committed');show('contact-review-fence',!!m&&m.outcome.state==='unknown');
  for(const id of ['contact-profile-create','contact-profile-edit','contact-profile-save'])$(id).disabled=busy||blocked;
  document.querySelectorAll('.contact-link-action,.contact-unlink-action').forEach(e=>e.disabled=busy||blocked);
@@ -125,20 +125,22 @@ async function loadContact(more=false){
  if(!more&&profileCurrent(state))await loadProfiles(state);
 }
 function profileCurrent(state){return !!state&&auth&&contactState===state&&selected===state.event&&contactPhone()===state.phone&&!document.hidden&&!uncertain;}
-function validProfile(c){return c&&uuid.test(c.id)&&typeof c.first==='string'&&typeof c.last==='string'&&typeof c.phone==='string'&&/^\+989[0-9]{9}$/.test(c.phone)&&Number.isSafeInteger(c.version)&&c.version>0&&typeof c.editable==='boolean';}
+function validProfile(c){return c&&uuid.test(c.id)&&typeof c.first==='string'&&typeof c.last==='string'&&typeof c.phone==='string'&&/^\+989[0-9]{9}$/.test(c.phone)&&Number.isSafeInteger(c.version)&&c.version>0&&typeof c.editable==='boolean'&&(c.origin_title===null||typeof c.origin_title==='string');}
 function profileKey(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');}
-function clearProfiles(){for(const id of ['contact-profile-panel','contact-profile-detail','contact-profile-editor','contact-profile-more','contact-profile-create','contact-profile-edit','contact-profile-history-more'])show(id,false);for(const id of ['contact-profile-list','contact-profile-history'])$(id).replaceChildren();for(const id of ['contact-profile-status','contact-profile-name','contact-profile-number'])$(id).textContent='';for(const id of ['contact-profile-first','contact-profile-last','contact-profile-phone'])$(id).value='';}
+function clearProfiles(){for(const id of ['contact-profile-panel','contact-profile-detail','contact-profile-editor','contact-profile-more','contact-profile-previous','contact-profile-create','contact-profile-edit','contact-profile-history-more'])show(id,false);for(const id of ['contact-profile-list','contact-profile-history'])$(id).replaceChildren();for(const id of ['contact-profile-status','contact-profile-name','contact-profile-number','contact-profile-context','contact-profile-page'])$(id).textContent='';for(const id of ['contact-profile-first','contact-profile-last','contact-profile-phone'])$(id).value='';}
 function syncContactLinks(){document.querySelectorAll('.contact-link-action').forEach(el=>el.hidden=!(contactState?.profile&&contactState.canCreate));contactReviewView();}
 function closeContactProfile(){if(contactState){contactState.profile=null;contactState.profileDraft=null;contactState.profileHistoryNext=null;}show('contact-profile-detail',false);show('contact-profile-editor',false);$('contact-profile-history').replaceChildren();syncContactLinks();}
-async function loadProfiles(state,more=false){
- if(!profileCurrent(state)||more&&!state.profileNext)return;
- try{const d=await api('api/registration/contact-profiles',{event:state.event,phone:state.phone,after:more?state.profileNext:null},true);
+async function loadProfiles(state,more=false,back=false){
+ if(!profileCurrent(state)||more&&!state.profileNext||back&&(!state.profileTrail||state.profileTrail.length<2))return;
+ const trail=state.profileTrail||[null],after=more?state.profileNext:back?trail.at(-2):null;
+ try{const d=await api('api/registration/contact-profiles',{event:state.event,phone:state.phone,after},true);
  if(!profileCurrent(state))return;
  if(typeof d.available!=='boolean'||typeof d.can_create!=='boolean'||!Array.isArray(d.profiles)||d.profiles.length>50||d.profiles.some(c=>!validProfile(c)||c.phone!==state.phone)||d.next!==null&&!uuid.test(d.next))throw Error('profile list');
- show('contact-profile-panel',d.available);if(!d.available)return;state.canCreate=d.can_create;state.profileNext=d.next;show('contact-profile-create',d.can_create);show('contact-profile-more',!!d.next);
- const list=$('contact-profile-list');list.replaceChildren(...d.profiles.map(c=>{const b=document.createElement('button');b.type='button';b.className='btn';b.textContent=c.first+' '+c.last+(typeof c.origin_title==='string'?' — '+c.origin_title:'');b.onclick=()=>run(()=>readContactProfile(state,c.id));return b;}));
+ if(!validPageOrder(d.profiles,after)||d.next!==null&&(d.profiles.length!==50||d.next!==d.profiles.at(-1).id))throw Error('profile cursor');
+ show('contact-profile-panel',d.available);if(!d.available)return;state.canCreate=d.can_create;state.profileNext=d.next;state.profileTrail=more?[...trail,after]:back?trail.slice(0,-1):[null];show('contact-profile-create',d.can_create);show('contact-profile-more',!!d.next);show('contact-profile-previous',state.profileTrail.length>1);$('contact-profile-page').textContent='صفحه '+fmt(state.profileTrail.length)+' · '+fmt(d.profiles.length)+' پرونده';
+ const list=$('contact-profile-list');list.replaceChildren(...d.profiles.map(c=>{const b=document.createElement('button');b.type='button';b.className='btn';const name=document.createElement('span'),context=document.createElement('small');name.textContent=c.first+' '+c.last;context.textContent=c.origin_title||'پرونده مرتبط با رویداد مجاز';b.append(name,context);b.onclick=()=>run(()=>readContactProfile(state,c.id));return b;}));
  $('contact-profile-status').textContent=d.profiles.length?'پرونده را با نام و سوابق صریح آن تطبیق دهید.':'برای این شماره پرونده مستقلی در محدوده مجاز پیدا نشد.';syncContactLinks();
- }catch{if(profileCurrent(state)){show('contact-profile-panel',true);$('contact-profile-list').replaceChildren();show('contact-profile-create',false);show('contact-profile-more',false);$('contact-profile-status').textContent='دریافت پرونده‌ها ممکن نشد؛ جست‌وجوی سوابق شماره را دوباره انجام دهید.';}}
+ }catch{if(profileCurrent(state)){show('contact-profile-panel',true);$('contact-profile-list').replaceChildren();show('contact-profile-create',false);show('contact-profile-more',false);show('contact-profile-previous',false);$('contact-profile-page').textContent='';$('contact-profile-status').textContent='دریافت پرونده‌ها ممکن نشد؛ جست‌وجوی سوابق شماره را دوباره انجام دهید.';}}
 }
 async function readContactProfile(state,id,more=false){
  if(!profileCurrent(state)||more&&(!state.profileHistoryNext||state.profile?.id!==id))return;
@@ -146,7 +148,7 @@ async function readContactProfile(state,id,more=false){
  if(!profileCurrent(state))return;
  if(!validProfile(d.profile)||d.profile.id!==id||!Array.isArray(d.rows)||d.rows.length>50||d.rows.some(x=>!uuid.test(x.id)||!uuid.test(x.event)||typeof x.first!=='string'||typeof x.last!=='string'||typeof x.title!=='string'||!Number.isFinite(Date.parse(x.starts_at))||!Object.hasOwn(stateLabels,x.status)||!Number.isSafeInteger(x.quantity)||!Number.isSafeInteger(x.admitted_count))||d.next!==null&&!uuid.test(d.next))throw Error('profile detail');
  state.profile=d.profile;state.profileHistoryNext=d.next;state.profileDraft=null;show('contact-profile-editor',false);show('contact-profile-detail',true);show('contact-profile-edit',d.profile.editable);show('contact-profile-history-more',!!d.next);
- $('contact-profile-name').textContent=d.profile.first+' '+d.profile.last;$('contact-profile-number').textContent=d.profile.phone;
+ $('contact-profile-name').textContent=d.profile.first+' '+d.profile.last;$('contact-profile-number').textContent=d.profile.phone;$('contact-profile-context').textContent=(d.profile.origin_title||'پرونده مرتبط با رویداد مجاز')+' · کد پرونده '+d.profile.id.slice(-8);
  const list=$('contact-profile-history');list.replaceChildren(...d.rows.map(x=>{const row=document.createElement('article'),label=document.createElement('p'),info=document.createElement('small'),remove=document.createElement('button');row.className='reservation-row';label.textContent=x.title+' · '+contactLabel(x);info.textContent=stateLabels[x.status]+' · '+fmt(x.quantity)+' نفر · حضور '+fmt(x.admitted_count)+' نفر';remove.type='button';remove.className='btn contact-unlink-action';remove.textContent='قطع پیوند';remove.hidden=!state.canCreate;remove.onclick=()=>run(()=>changeContactLink(x,true));row.append(label,info,remove);return row;}));
  if(!d.rows.length){const p=document.createElement('p');p.className='muted';p.textContent='هنوز سابقه‌ای در محدوده مجاز به این پرونده پیوند نخورده است.';list.append(p);}
  syncContactLinks();$('contact-profile-status').textContent='پرونده انتخاب شد. اتصال سابقه فقط با تأیید صریح انجام می‌شود.';if(!more){$('contact-profile-name').focus({preventScroll:true});$('contact-profile-name').scrollIntoView({block:'center',behavior:'instant'});}
@@ -183,7 +185,8 @@ async function changeContactLink(x,remove){
  await readContactProfile(st,c.id);if(profileCurrent(st))$('contact-profile-status').textContent='تغییر پیوند ثبت شد؛ هیچ رزرو یا تراکنش جدیدی ایجاد نشد.';
  }catch{if(auth)await refreshContactPending();if(profileCurrent(st))$('contact-profile-status').textContent='نتیجه تغییر پیوند را در بخش پیگیری درخواست مخاطب بررسی کنید.';}
 }
-$('contact-profile-more').onclick=()=>run(()=>loadProfiles(contactState,true));
+$('contact-profile-more').onclick=()=>run(()=>loadProfiles(contactState,true)).then(()=>{if(profileCurrent(contactState))$('contact-profile-page').focus();});
+$('contact-profile-previous').onclick=()=>run(()=>loadProfiles(contactState,false,true)).then(()=>{if(profileCurrent(contactState))$('contact-profile-page').focus();});
 $('contact-profile-create').onclick=()=>openContactEditor(true);
 $('contact-profile-edit').onclick=()=>openContactEditor(false);
 $('contact-profile-editor').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target instanceof HTMLInputElement){e.preventDefault();e.stopPropagation();}});

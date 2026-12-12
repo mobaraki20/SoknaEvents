@@ -31,6 +31,7 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
             out=raw_api('registration/contact-resolve',{'key':body['key'],'fence':status!=200});assert out['state']==('committed' if status==200 else 'fenced')
             if status==200:assert out['receipt']==result;seen.add(body['key'])
             return result
+        api.raw=raw_api
         return cfg,api,auth,path
     cfg,api,auth,path=client(src)
     assert sha((root(src[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']
@@ -82,6 +83,19 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     staff('registration/contact-detail',detail(a,ids[1]),403);staff('registration/contact-detail',detail(c,ids[1]),403)
     staff('registration/contact-save',save(a,ids[0],2,'نام غیرمجاز'),403);staff('registration/contact-link',link(a,ra,None,ids[0]),403)
     check('CRM limited registration role reads only authorized identities and linked event history; mutations denied',True)
+    raw=api.raw;unknown=save(a,str(uuid.uuid4()),0,'نام درخواست نامطمئن')
+    raw('registration/contact-save',unknown,409)
+    assert raw('registration/contact-begin',{'scope':'contact-save','command':unknown})['pending']['key']==unknown['key']
+    pending=raw('registration/contact-pending',{});assert pending['outcome']=={'state':'unknown'} and pending['pending']['contact']==unknown['contact'] and 'first' not in pending['pending'] and 'phone' not in pending['pending'] and 'digest' not in pending['pending']
+    assert staff('registration/contact-pending',{})['pending'] is None
+    staff('registration/contact-begin',{'scope':'contact-save','command':unknown},403)
+    staff('registration/contact-resolve',{'key':unknown['key'],'fence':True},409)
+    raw('registration/contact-save',unknown|{'first':'درخواست متفاوت'},409)
+    other=save(b,str(uuid.uuid4()),0,'درخواست دوم');raw('registration/contact-begin',{'scope':'contact-save','command':other},409)
+    assert raw('registration/contact-resolve',{'key':unknown['key'],'fence':False})=={'state':'unknown'} and raw('registration/contact-pending',{})['pending']['key']==unknown['key']
+    assert raw('registration/contact-resolve',{'key':unknown['key'],'fence':True})=={'state':'fenced'}
+    raw('registration/contact-save',unknown,409);assert raw('registration/contact-pending',{})['pending'] is None
+    check('CRM durable actor-scoped intent: no unregistered mutation, no changed body, unknown not released, exact fence rejects late write',True)
     visual=exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,evidence) if evidence is not None else []
     assert history(api)==before
     projection=[api('registration/contact-detail',detail(a,ids[0])),api('registration/contact-detail',detail(c,ids[1]))]
@@ -169,9 +183,12 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
     phone='+989120000001';contact=str(uuid.uuid4());query={'event':event,'phone':phone,'after':None}
     assert api('registration/contact-profiles',query)['profiles']==[]
     new={'event':event,'contact':contact,'version':0,'first':'مخاطب','last':'پس از ارتقا','phone':phone,'key':uuid.uuid4().hex}
-    assert api('registration/contact-save',new)==api('registration/contact-save',new)=={'id':contact,'version':1}
+    def committed(op,command):
+        scope=op.split('/')[-1];assert api('registration/contact-begin',{'scope':scope,'command':command})['pending']['key']==command['key']
+        r=api(op,command);assert api('registration/contact-resolve',{'key':command['key'],'fence':False})=={'state':'committed','receipt':r};return r
+    assert committed('registration/contact-save',new)==api('registration/contact-save',new)=={'id':contact,'version':1}
     link={'event':event,'reservation':res,'contact':contact,'previous':None,'confirmed':True,'key':uuid.uuid4().hex}
-    assert api('registration/contact-link',link)=={'reservation':res,'contact':contact}
+    assert committed('registration/contact-link',link)=={'reservation':res,'contact':contact}
     detail={'event':event,'contact':contact,'after':None};record=api('registration/contact-detail',detail)
     assert {x['id'] for x in record['rows']}=={res}
     assert projection(src,api,auth,path)==before and api('ticket/link',body)==share
@@ -193,12 +210,15 @@ def exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,ev
     results=[];host,prefix=src[:2];url=f'https://{host}:{port}{prefix}/asset.php?name=registration.html'
     a,b,c=events;ra,rb,rc=reservations
     query={'event':a,'phone':phone,'after':None};detail=lambda i:{'event':a,'contact':i,'after':None}
+    dense_phone='+989120000099';dense_ids=set()
+    for i in range(51):
+        cid=str(uuid.uuid4());dense_ids.add(cid);api('registration/contact-save',{'event':a,'contact':cid,'version':0,'first':'پرونده متراکم '+str(i),'last':'آزمایشی','phone':dense_phone,'key':uuid.uuid4().hex})
     with sync_playwright() as p:
         opts={'args':['--no-sandbox','--no-proxy-server','--host-resolver-rules=MAP *.qa.invalid 127.0.0.1, EXCLUDE localhost'],'headless':True}
         if os.getenv('SOKNA_CHROMIUM'):opts['executable_path']=os.environ['SOKNA_CHROMIUM']
         browser=p.chromium.launch(**opts)
         try:
-            for width in (390,1440):
+            for width in (320,390,1440):
                 ctx=browser.new_context(ignore_https_errors=True,viewport={'width':width,'height':900})
                 page=ctx.new_page();page.set_default_timeout(25000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
                 writes=[]
@@ -233,7 +253,7 @@ def exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,ev
                     expect(loc('first')).to_have_value('پیش‌نویس');expect(loc('last')).to_have_value('ثبت‌نام آزمایشی');expect(loc('quantity')).to_have_value('۲')
                     check(f'CRM installed browser {width}: shared phone, explicit unlink and correction without modifying sale draft',True)
                     # New independent dossier on a separate synthetic number, edit and test Enter safety.
-                    number='+9891200000'+('02' if width==390 else '03');loc('phone').fill(number);loc('contact-lookup').click();expect(loc('contact-profile-create')).to_be_visible();loc('contact-profile-create').click()
+                    number='+9891200000'+{320:'04',390:'02',1440:'03'}[width];loc('phone').fill(number);loc('contact-lookup').click();expect(loc('contact-profile-create')).to_be_visible();loc('contact-profile-create').click()
                     expect(loc('contact-profile-first')).to_be_focused();loc('contact-profile-first').fill('پرونده مرورگر');loc('contact-profile-last').fill('آزمایشی '+str(width));loc('contact-profile-first').press('Enter')
                     expect(loc('contact-profile-editor')).to_be_visible();assert not any('route=hold' in u or '/api/hold' in u for u in writes)
                     shot('editor')
@@ -245,8 +265,74 @@ def exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,ev
                     expect(loc('first')).to_have_value('پیش‌نویس');expect(loc('last')).to_have_value('ثبت‌نام آزمایشی');expect(loc('quantity')).to_have_value('۲')
                     assert not any('route=hold' in u or '/api/hold' in u or 'route=confirm' in u or '/api/confirm' in u for u in writes)
                     assert not errors,errors
+                    expect(loc('contact-profile-editor')).to_be_hidden();expect(loc('contact-profile-edit')).to_be_enabled();expect(loc('contact-profile-name')).to_be_focused();expect(loc('contact-review')).to_be_hidden()
                     shot('saved')
                     check(f'CRM installed browser {width}: create and edit independent dossier, Enter safe, no hold or confirmation',True)
+                    loc('phone').fill(dense_phone);loc('contact-lookup').click();expect(loc('contact-profile-list').get_by_role('button')).to_have_count(50);expect(loc('contact-profile-more')).to_be_enabled();expect(loc('contact-profile-previous')).to_be_hidden();first=loc('contact-profile-list').get_by_role('button').all_text_contents();assert len(set(first))==50
+                    shot('dense-first');loc('contact-profile-more').click();expect(loc('contact-profile-list').get_by_role('button')).to_have_count(1);expect(loc('contact-profile-previous')).to_be_enabled();expect(loc('contact-profile-more')).to_be_hidden();expect(loc('contact-profile-page')).to_be_focused();last=loc('contact-profile-list').get_by_role('button').all_text_contents();assert last[0] not in first
+                    loc('contact-profile-list').get_by_role('button').click();expect(loc('contact-profile-name')).to_be_focused();expect(loc('contact-profile-name')).to_be_in_viewport();loc('contact-profile-previous').click();expect(loc('contact-profile-list').get_by_role('button')).to_have_count(50);assert loc('contact-profile-list').get_by_role('button').all_text_contents()==first
+                    check(f'CRM installed browser {width}: 51 profiles, bounded next/previous, visible selected history focus',True)
+                    if width in (320,390):
+                        exercise_uncertain_crm(page,ctx,url,cfg,a,b,api,width,check,shot)
+                    assert not errors,errors
                 finally:ctx.close()
         finally:browser.close()
     return results
+
+
+def exercise_uncertain_crm(page,ctx,url,cfg,event,other,api,width,check,shot):
+    """Use a real server response and lose only its delivery to the real browser."""
+    import re
+    from playwright.sync_api import expect
+    loc=lambda i:page.locator('#'+i)
+    number='+9891200000'+('70' if width==390 else '71')
+    loc('phone').fill(number);loc('contact-lookup').click();expect(loc('contact-profile-create')).to_be_enabled();loc('contact-profile-create').click()
+    loc('contact-profile-first').fill('نام خصوصی آزمون قطع پاسخ');loc('contact-profile-last').fill('پرونده نامطمئن')
+    committed=width==390;captured=[]
+    relay=ctx.new_page();relay.goto(url);page.bring_to_front()
+    # The second real browser page uses the same authorized session and same
+    # origin. Only the original response is dropped, not a simulated DB write.
+    matcher=re.compile(r'(?:/api/registration/contact-save(?:\?|$)|[?&]route=registration(?:%2[fF]|/)contact-save(?:&|$))')
+    def lose(route):
+        req=route.request;captured.append(req.post_data_json)
+        if committed:
+            headers={k:v for k,v in req.all_headers().items() if k.lower() in ('content-type','x-csrf-token','x-sokna-ui-release')}
+            result=relay.evaluate("""async ({url,headers,body})=>{if(new URL(url).origin!==location.origin)throw Error('wrong origin');const r=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body});return {status:r.status,body:await r.json()};}""",{'url':req.url,'headers':headers,'body':req.post_data})
+            assert result['status']==200 and result['body']=={'id':captured[0]['contact'],'version':1}
+        route.abort('failed')
+    try:
+        # Opening a relay tab may clear an inactive form via visibility; restore
+        # only the disposable draft before the actual write if necessary.
+        if not loc('contact-profile-editor').is_visible():
+            loc('contact-lookup').click();expect(loc('contact-profile-create')).to_be_enabled();loc('contact-profile-create').click()
+            loc('contact-profile-first').fill('نام خصوصی آزمون قطع پاسخ');loc('contact-profile-last').fill('پرونده نامطمئن')
+        page.route(matcher,lose);page.once('dialog',lambda d:d.accept());loc('contact-profile-save').click()
+        expect(loc('contact-review')).to_be_visible();expect(loc('contact-review-finish' if committed else 'contact-review-fence')).to_be_enabled();assert len(captured)==1
+        page.unroute(matcher,lose)
+        q={'event':event,'phone':number,'after':None};profiles=api('registration/contact-profiles',q)['profiles'];assert len(profiles)==(1 if committed else 0)
+        if committed:assert profiles[0]['id']==captured[0]['contact']
+        # Changing the search value must preserve sale draft and must not clear
+        # the server marker. No person data is stored in browser storage.
+        prior=[loc(x).input_value() for x in ('first','last','quantity')]
+        loc('phone').fill('+989120000098');loc('contact-lookup').click();expect(loc('contact-profile-create')).to_be_visible();expect(loc('contact-profile-create')).to_be_disabled()
+        assert prior==[loc(x).input_value() for x in ('first','last','quantity')]
+        storage=page.evaluate("JSON.stringify([Object.entries(localStorage),Object.entries(sessionStorage)])");assert number not in storage and 'نام خصوصی آزمون قطع پاسخ' not in storage
+        shot('uncertain')
+        page.once('dialog',lambda d:d.accept());loc('event').select_option(other);expect(loc('event')).to_have_value(other);expect(loc('contact-review')).to_be_visible()
+        # Real logout, then fresh login and reload; the actor's marker is durable.
+        page.evaluate("document.getElementById('logout').click()")
+        expect(loc('login')).to_be_visible();loc('username').fill(cfg['admin_user']);loc('password').fill(cfg['admin_password']);loc('login').get_by_role('button',name='ورود').click()
+        expect(loc('contact-review')).to_be_visible();page.reload();expect(loc('contact-review')).to_be_visible()
+        expect(loc('contact-review-finish' if committed else 'contact-review-fence')).to_be_enabled()
+        loc('contact-review-check').click();expect(loc('contact-review-finish' if committed else 'contact-review-fence')).to_be_enabled()
+        assert len(captured)==1
+        page.once('dialog',lambda d:d.accept());loc('contact-review-finish' if committed else 'contact-review-fence').click();expect(loc('contact-review')).to_be_hidden()
+        profiles=api('registration/contact-profiles',q)['profiles'];assert len(profiles)==(1 if committed else 0)
+        if not committed:
+            api.raw('registration/contact-save',captured[0],409)
+            assert api('registration/contact-profiles',q)['profiles']==[]
+        else:assert profiles[0]['id']==captured[0]['contact'] and profiles[0]['version']==1
+        assert api('registration/contact-pending',{})['pending'] is None
+        check(f'CRM actual response loss {width}: {"committed receipt" if committed else "unknown fenced before delayed request"}, survives phone/event/logout/reload, no duplicate or browser PII',True)
+    finally:
+        page.unroute(matcher,lose);relay.close()

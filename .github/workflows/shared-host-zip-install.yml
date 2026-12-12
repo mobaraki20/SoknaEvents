@@ -257,6 +257,10 @@ jobs:
            assert all(re.fullmatch(r'[a-f0-9]{64}',u[k]) for k in ('archive_sha256','fingerprint','pre_recovery_sha256','post_recovery_sha256','restored_backup_sha256'))
            c=v['standalone_v3']['crm_zip'];assert c['package_sha256']==ch and c['source_commit']==os.environ['GITHUB_SHA'] and c['schema_sha256']==ci['schema_sha256'] and c['destinations']==['sz_crm_clean'] and c['production_authorized'] is False
            assert all(c[n] is True for n in ('independent_identity','explicit_links','acl','historical_unchanged','restored')) and re.fullmatch(r'[a-f0-9]{64}',c['backup_sha256'])
+          cv=r['php84']['standalone_v3']['crm_zip']['browser_visual']
+          expected_crm={f'crm-{n}-{w}.png' for w in (320,390,1440) for n in ('shared-phone','profile-history','editor','saved','dense-first')}|{f'crm-uncertain-{w}.png' for w in (320,390)}
+          assert len(cv)==len(expected_crm) and {x['name'] for x in cv}==expected_crm
+          assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in cv)
           lm=ls['result']['media_zip']
           assert lm['package_sha256']==media_zip_hash and lm['schema_sha256']==media_inv['schema_sha256'] and lm['source_commit']==os.environ['GITHUB_SHA'] and lm['schema_profile']=='allocation-media-v6' and lm['destinations']==['sz_ls_media_clean'] and lm['production_authorized'] is False
           assert all(lm[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved','template_and_manual_preserved','link_lifecycle_and_rate_limit','registration_close_event_cancel'))

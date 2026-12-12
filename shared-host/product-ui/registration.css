@@ -74,3 +74,11 @@
 #contact-profile-editor label{font-size:var(--sc-text-sm)}#contact-profile-number{font-size:var(--sc-text-sm);color:var(--sc-muted-strong)}
 #contact-review .actions{flex-wrap:wrap}#contact-review h2,#contact-review p{margin:0}
 @media(max-width:560px){#contact-history{padding:8px}#contact-profile-editor{padding:8px}#contact-profile-list{max-height:13rem;grid-template-columns:1fr}#contact-profile-panel .actions>.btn{max-width:100%;white-space:normal}}
+
+#contact-profile-list .btn{display:grid;align-content:center;justify-items:start;gap:2px;white-space:normal;overflow-wrap:anywhere}
+#contact-profile-list .btn small{color:var(--sc-muted-strong);font-size:var(--sc-text-sm);font-weight:400;line-height:1.4}
+#contact-profile-page:empty,#contact-review-context:empty{display:none}#contact-profile-context{font-size:var(--sc-text-sm);overflow-wrap:anywhere}
+#contact-profile-history,#contact-rows{max-height:24rem;overflow:auto;overscroll-behavior:contain}
+#contact-profile-name{scroll-margin-block-start:96px}#contact-profile-name:focus-visible,#contact-profile-page:focus-visible{outline:2px solid var(--sc-focus);outline-offset:3px}
+#contact-profile-detail{border:1px solid var(--sc-border);border-radius:var(--sc-radius-sm);padding:10px;background:var(--sc-surface-subtle)}
+@media(max-width:560px){#contact-profile-history,#contact-rows{max-height:18rem}#contact-profile-detail{padding:8px}#contact-review .btn{white-space:normal;max-width:100%}}
