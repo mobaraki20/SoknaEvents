@@ -41,7 +41,7 @@ def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,
     api('media/upload',{'event':event,'version':initial['version'],'role':'cover','image':base64.b64encode(media_fixture_png()).decode()})
     current=api('media/list',{'event':event});mid=current['images'][0]['id'];details={'alt':'پوستر نصب تازه','caption':'شرح آزمایشی','fit':'cover','x':25,'y':75}
     payload={'event':event,'version':current['version'],'asset':mid,'details':details,'receipt_key':uuid.uuid4().hex}
-    marker={'key':payload['receipt_key'],'scope':'manage-media','id':event,'version':payload['version'],'digest':sha(('/api/media/details\\n'+json.dumps(payload)).encode())}
+    marker={'key':payload['receipt_key'],'scope':'manage-media','id':event,'version':payload['version'],'digest':sha(('/api/media/details\n'+json.dumps(payload)).encode())}
     assert api('manage/begin',marker)['pending']==marker
     result=api('media/details',payload);assert result['id']==event and result['version']==current['version']+1
     api('manage/ack',marker);assert api('manage/pending',{})['pending'] is None
@@ -53,7 +53,7 @@ def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,
     before=projection(source,api,auth,path)
     bp='Synthetic media ZIP restore 1405!'
     st,backup,h=request(host,path('maintenance/backup'),{'csrf':auth['X-CSRF-Token'],'username':cfg['admin_user'],'password':cfg['admin_password'],'backup_password':bp,'mode':'fresh'},extra={'Cookie':auth['Cookie']})
-    assert st==200 and backup.startswith(b'SOKNA-SKB1\\n') and sha(backup)==h['X-Backup-SHA256']
+    assert st==200 and backup.startswith(b'SOKNA-SKB1\n') and sha(backup)==h['X-Backup-SHA256']
     assert restore_exercise(dest,request,fields,tablecount,root,check,backup,bp) is True
     _,ra,rt,rp=client(dest);after=projection(dest,ra,rt,rp)
     assert before==after and sha((root(dest[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']
