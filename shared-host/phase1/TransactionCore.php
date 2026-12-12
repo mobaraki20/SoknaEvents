@@ -142,6 +142,22 @@ final class TransactionCore {
    }
   return compact('price','gross','offer','delta','manualAudit','codeId','codeApplied');
  }
+ /** Staff price preview has the same scope and pricing rules as hold, without
+  * identity data, reservation, coupon consumption or idempotency write. */
+ public function staffCodeQuote(string $actor,string $epoch,array $b):array{
+  $selection=$this->staffSeatInput($b);self::fields($b,['event','type','quantity','code']);$event=self::id($b['event']);$type=$selection===null?self::id($b['type']):null;$qty=$b['quantity'];$code=$b['code'];
+  if(!is_int($qty)||$qty<1||$qty>100000||!is_string($code)||!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code))throw new RuntimeException('invalid code request');
+  return $this->atomic(function()use($actor,$epoch,$event,$type,$qty,$code,$selection){
+   $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');$moment=$this->moment();
+   if(!in_array($ev['status'],['scheduled','active'],true)||$ev['registration_status']!=='open'||($ev['registration_from']!==null&&$ev['registration_from']>$moment)||($ev['registration_to']!==null&&$ev['registration_to']<=$moment))throw new RuntimeException('registration closed');
+   if($selection===null){$this->seatPlanningOnly($event);$tt=$this->row('SELECT price_irr,quota FROM ticket_types WHERE id=? AND event_id=? AND enabled=1',[$type,$event]);if(!$tt)throw new RuntimeException('invalid ticket type');
+    $occupied=(int)$this->q("SELECT COALESCE(SUM(quantity),0) FROM reservations WHERE event_id=? AND (status='confirmed' OR (status='held' AND expires_at>?))",[$event,$moment])->fetchColumn();
+    $typeOccupied=(int)$this->q("SELECT COALESCE(SUM(i.quantity),0) FROM reservation_items i JOIN reservations r ON r.id=i.reservation_id WHERE i.ticket_type_id=? AND r.status IN('held','confirmed') AND (r.status='confirmed' OR r.expires_at>?)",[$type,$moment])->fetchColumn();
+    if($occupied+$qty>(int)$ev['capacity']||($tt['quota']!==null&&$typeOccupied+$qty>(int)$tt['quota']))throw new RuntimeException('capacity insufficient');$p=$this->holdPrice($ev,$tt,$event,$qty,$moment,null,null,$code);
+   }else{$assigned=$this->assignedSelection($ev,$selection,$moment);if($assigned['quantity']!==$qty)throw new RuntimeException('allocation quantity mismatch');$p=$this->priceLines($ev,$event,$assigned['lines'],$moment,null,null,$code);}
+   return ['event'=>$event,'quantity'=>$qty,'gross_irr'=>(string)$p['gross'],'discount_irr'=>(string)$p['delta'],'amount_irr'=>(string)($p['gross']-$p['delta']),'code_applied'=>$p['codeApplied']];
+  });
+ }
  /** Quote is read-only and does not promise inventory. All conditions and price
   * are checked again under the existing event lock when creating the hold. */
  public function quotePublic(array $b):array{
@@ -782,8 +798,8 @@ final class TransactionCore {
    $rows=$this->q("SELECT p.actor_key,p.idem_key FROM idempotency_records p JOIN idempotency_records o ON o.scope='staff-payment-operation' AND o.actor_key=p.actor_key AND o.idem_key=p.idem_key AND o.status IN('in_progress','completed') WHERE p.scope='staff-payment-pending' AND p.actor_key<>? AND p.status IN('in_progress','review') AND JSON_UNQUOTE(JSON_EXTRACT(p.response_safe_json,'$.event'))=?".($after===null?'':' AND (p.actor_key>? OR (p.actor_key=? AND p.idem_key>?))')." ORDER BY p.actor_key,p.idem_key LIMIT 9",[$actor,$event,...$cursor])->fetchAll(PDO::FETCH_ASSOC);
    $more=count($rows)>8;$rows=array_slice($rows,0,8);$items=[];$last=null;
    foreach($rows as $r){$origin=self::id($r['actor_key']);$key=$r['idem_key'];$m=$this->staffReconcileMarker($origin,$key,true);if(!$m||$m['event']!==$event)throw new RuntimeException('pending payment reconciliation');
-    $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=?',[$m['intent'],$event]);if(!$i)throw new RuntimeException('pending payment reconciliation');$out=$this->staffReconcileOutcome($origin,$m,$i,true);
-    if(!in_array($out['state'],['unknown','completed'],true))throw new RuntimeException('pending payment reconciliation');unset($m['digest']);$items[]=['origin'=>$origin,'pending'=>$m,'restricted'=>false,'outcome'=>$out];$last=['actor'=>$origin,'key'=>$key];
+    $i=$this->row('SELECT i.*,r.booking_code,r.status AS reservation_status,u.username AS origin_username FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id JOIN users u ON u.id=? WHERE i.id=? AND r.event_id=?',[$origin,$m['intent'],$event]);if(!$i)throw new RuntimeException('pending payment reconciliation');$out=$this->staffReconcileOutcome($origin,$m,$i,true);
+    if(!in_array($out['state'],['unknown','completed'],true))throw new RuntimeException('pending payment reconciliation');unset($m['digest']);$items[]=['origin'=>$origin,'pending'=>$m,'restricted'=>false,'outcome'=>$out,'context'=>['account'=>$i['origin_username'],'booking_code'=>$i['booking_code'],'reservation_status'=>$i['reservation_status'],'amount_irr'=>(string)$i['amount_irr']]];$last=['actor'=>$origin,'key'=>$key];
    }
    return ['event'=>$event,'items'=>$items,'next'=>$more?$last:null];
   });

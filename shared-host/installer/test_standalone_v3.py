@@ -1643,6 +1643,40 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         expect(page.locator('#source')).to_have_value('whatsapp');page.locator('#event').select_option(rid)
         expect(page.locator('#source')).to_have_value('in_person');page.locator('#source').select_option('whatsapp')
         check(db+' REG-01 channel-only draft restored without personal data',True)
+        # Published tariffs are immutable. Create an independent draft with two
+        # tariffs before publication, then change the allowed automatic offer
+        # while an ordinary sale draft is parked in another event.
+        draft_event=str(uuid.uuid4())
+        api('manage/save',{'id':draft_event,'version':0,'title':'آزمون تعرفه و پیش نویس ۱۴۳','venue':'آزمایشگاه','starts_at':reg_event['starts_at'][:16],'ends_at':reg_event['ends_at'][:16],'capacity':10,'slug':'qa-draft-tariff-143','summary':'synthetic','price_irr':'6500000'})
+        def reg_manage(scope,extra):
+            version=next(x['version'] for x in api('manage/list',{})['events'] if x['id']==draft_event)
+            body={'id':draft_event,'version':version,**extra,'receipt_key':uuid.uuid4().hex}
+            marker={'key':body['receipt_key'],'scope':scope,'id':draft_event,'version':version,'digest':hashlib.sha256(('/api/manage/action\n'+json.dumps(body,separators=(',',':'),ensure_ascii=False)).encode()).hexdigest()}
+            assert api('manage/begin',marker)['pending']==marker
+            result=api('manage/action',body);assert result['version']==version+1
+            api('manage/ack',marker);return result
+        second=reg_manage('manage-tariff',{'action':'tariff_save','type_id':None,'name':'تعرفه مستقل آزمایشی ۱۴۳','price_irr':'4000000','enabled':True})['type_id']
+        reg_manage('manage-action',{'action':'publish_open'})
+        page.goto(asset('registration.html')+'#event='+draft_event)
+        expect(page.locator('#type option')).to_have_count(2)
+        default_type=page.locator('#type').input_value();alternative=next(x for x in api('registration/catalog',{'event':draft_event})['types'] if x['id']!=default_type)['id']
+        page.locator('#type').select_option(alternative)
+        page.locator('#event').select_option(eid);expect(page.locator('#note')).to_contain_text('پیش‌نویس رویداد قبلی در همین صفحه محفوظ است')
+        page.locator('#event').select_option(draft_event);expect(page.locator('#type')).to_have_value(alternative)
+        check(db+' REG-01 type-only draft restored in installed browser',True)
+        page.locator('#type').select_option(second);page.locator('#first').fill('پیش نویس تغییر شرایط فروش');page.locator('#quantity').fill('2')
+        page.locator('#event').select_option(eid);expect(page.locator('#note')).to_contain_text('پیش‌نویس رویداد قبلی در همین صفحه محفوظ است')
+        reg_manage('manage-offers',{'action':'offers','group_min':2,'group_percent':10,'gift_paid':0,'gift_free':0})
+        page.locator('#event').select_option(draft_event);expect(page.locator('#note')).to_contain_text('تعرفه یا شرایط فروش تغییر کرده است')
+        expect(page.locator('#first')).to_have_value('پیش نویس تغییر شرایط فروش');expect(page.locator('#type')).to_have_value('')
+        assert page.locator('#quantity').input_value() in ('۱','1') and page.locator('#quote').text_content()==''
+        assert api('report/summary',{'event':draft_event})['held_people']==0
+        check(db+' REG-01 actual pricing policy change restores identity but requires explicit new type and quantity',True)
+        shot('reg01-changed-pricing-policy')
+        page.locator('#type').select_option(second);page.locator('#quantity').fill('2')
+        expect(page.locator('#quote')).to_contain_text('۷۲۰٬۰۰۰ تومان')
+        page.once('dialog',lambda dialog:dialog.accept());page.goto(asset('registration.html')+'#event='+rid)
+        expect(page.locator('#event')).to_have_value(rid);expect(page.locator('#hold')).to_be_visible()
         # REG-01: an unsent ordinary draft stays in this authenticated page, not browser storage.
         page.locator('#first').fill('نام مصنوعی پیش نویس ۱۴۱');page.locator('#last').fill('آزمون بازگشت')
         page.locator('#quantity').fill('2');page.locator('#source').select_option('in_person')
@@ -1734,6 +1768,15 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 expect(page.locator('#promo-code')).to_be_hidden()
             else:
                 expect(page.locator('#promo-code')).to_be_visible();page.locator('#promo-code').fill('STAFFQA25')
+                before_quote=api('report/summary',{'event':rid})
+                with page.expect_response(lambda r:reg_response(r,'registration/code-quote')) as quote_response:
+                    page.locator('#code-preview').click()
+                assert quote_response.value.status==200
+                q=quote_response.value.json();assert q=={'event':rid,'quantity':1,'gross_irr':'6500000','discount_irr':expected_delta,'amount_irr':expected_amount,'code_applied':True}
+                expect(page.locator('#quote')).to_contain_text('پیش‌نمایش سرور');expect(page.locator('#note')).to_contain_text('هنوز رزرو ثبت نشده')
+                assert api('report/summary',{'event':rid})==before_quote and api('registration/pending',{})['pending'] is None
+                check(db+' REG-03 exact server coupon preview is read only and does not consume code',True)
+                shot('reg03-code-preview')
             with page.expect_response(lambda r:reg_response(r,mode)) as response:
                 page.locator('#submit-hold').click()
             assert response.value.status==200
@@ -1784,7 +1827,14 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         check(db+' REG-08 abort before write blocks other keys and altered command, UNKNOWN until exact fence, delayed original rejected',True)
         # REG-03: exhausted code does not become an unknown success or consume capacity.
         if not page.locator('#sale-options').evaluate('(e)=>e.open'):page.locator('#sale-options > summary').click()
-        page.locator('#promo-code').fill('STAFFQA25');page.locator('#submit-hold').click()
+        page.locator('#promo-code').fill('STAFFQA25')
+        with page.expect_response(lambda r:reg_response(r,'registration/code-quote')) as unavailable_quote:
+            page.locator('#code-preview').click()
+        assert unavailable_quote.value.status==409 and unavailable_quote.value.json()=={'error':'code_unavailable'}
+        expect(page.locator('#note')).to_contain_text('کد تخفیف معتبر یا قابل مصرف نیست');expect(page.locator('#promo-code')).to_have_value('STAFFQA25')
+        assert api('report/summary',{'event':rid})['held_people']==3 and api('registration/pending',{})['pending'] is None
+        check(db+' REG-03 exhausted code preview retains form and does not write',True)
+        page.locator('#submit-hold').click()
         expect(page.locator('#note')).to_contain_text('کد تخفیف معتبر یا قابل مصرف نیست')
         expect(page.locator('#promo-code')).to_have_value('STAFFQA25');expect(page.locator('#pending-review')).to_be_hidden()
         assert api('report/summary',{'event':rid})['held_people']==3
@@ -1833,6 +1883,9 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             before={e:api('report/summary',{'event':e}) for e in fresh}
             assert all(x['held_people']==0 and x['confirmed_people']==0 for x in before.values())
             p.locator('#event').select_option(event_a);expect(p.locator('#hold')).to_be_visible()
+            expect(p.locator('#manual-discount')).to_be_hidden();expect(p.locator('#complimentary-choice')).to_be_hidden()
+            assert p.evaluate("""async ({event,type})=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/registration/code-quote',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify({event,type,quantity:1,code:'STAFFQA25'})});return r.status}""",{'event':forbidden_event,'type':reference[forbidden_event][0]['id']})==403
+            check(db+' REG-03 limited actual UI hides privileged discount and complimentary controls and rejects foreign quote',True)
             p.locator('#first').fill('آزمایش نقش محدود');p.locator('#last').fill('رد ظرفیت و رسید');p.locator('#source').select_option('in_person');p.locator('#quantity').fill('6')
             writes=[];receipts=[]
             def trace_limited(req):

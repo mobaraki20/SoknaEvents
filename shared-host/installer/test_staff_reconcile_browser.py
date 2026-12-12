@@ -124,6 +124,29 @@ def exercise(target,port,private,php,env,sql,eid,browser,evidence,check):
                 def drop_after(route):
                     key=route.request.post_data_json['key'];r=route.fetch(timeout=20000);assert r.status==200;captured.append({'key':key,'receipt':r.json()});route.abort('failed')
                 page.route(matcher,drop_after);submit();expect(loc('payment-reconcile-ack')).to_be_visible();page.unroute(matcher);receipt=captured[0];assert calls()==[a['id']] and pending()['outcome']['receipt']==receipt['receipt'] and pending()['pending']['key']==receipt['key']
+                successor=str(uuid.uuid4());successor_name='qa142-successor';successor_password='Synthetic successor manager 1425!'
+                successor_hash=sp.check_output([*php,'-r','echo password_hash($argv[1],PASSWORD_ARGON2ID);',successor_password],env=env,text=True).strip()
+                assert re.fullmatch(r'\$argon2id\$[A-Za-z0-9$=,/+.\-]+',successor_hash)
+                sql(f"START TRANSACTION;INSERT INTO {db}.users VALUES('{successor}','installation','{successor_name}','{successor_hash}',1,1,UTC_TIMESTAMP(6));INSERT INTO {db}.user_roles SELECT '{successor}',id FROM {db}.roles WHERE name='installation-manager';INSERT INTO {db}.event_access VALUES('{successor}','{eid}');COMMIT;")
+                # A committed receipt whose response was lost is discoverable by
+                # another authorized account before origin acknowledges it.
+                late_ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+                try:
+                    late_ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(origin+'/') else r.abort())
+                    late=late_ctx.new_page();late.goto(url);expect(late.locator('#login')).to_be_visible()
+                    late.locator('#username').fill(successor_name);late.locator('#password').fill(successor_password);late.locator('#login').get_by_role('button',name='ورود').click()
+                    expect(late.locator('#payment-successor')).to_be_visible();expect(late.locator('#payment-successor-rows')).to_contain_text(user)
+                    data=late.evaluate("""async event=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/payment/reconcile-successor',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify({event,after:null})});return [r.status,await r.json()]}""",eid)
+                    assert data[0]==200
+                    cases=[x for x in data[1]['items'] if x['pending']['key']==receipt['key']]
+                    assert len(cases)==1 and cases[0]['origin']==actor and cases[0]['outcome']=={'state':'completed','receipt':receipt['receipt']}
+                    assert cases[0]['context']['account']==user and cases[0]['context']['amount_irr']==receipt['receipt']['amount_irr'] and cases[0]['context']['reservation_status']=='confirmed'
+                    assert set(cases[0]['context'])=={'account','booking_code','reservation_status','amount_irr'}
+                    expect(late.locator('#payment-successor-rows')).to_contain_text(cases[0]['context']['booking_code'])
+                    assert calls()==[a['id']]
+                    f=evidence/'staff-reconcile-successor-receipt-390.png';late.locator('#payment-successor').scroll_into_view_if_needed();late.screenshot(path=str(f),animations='disabled');images.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+                    passed('successor reads exact committed lost-response receipt and scoped human context without additional provider call')
+                finally:late_ctx.close()
                 page.reload();expect(loc('payment-reconcile-ack')).to_be_visible();assert pending()['outcome']['receipt']==receipt['receipt'];select_event(other);expect(loc('payment-reconcile-ack')).to_be_visible();assert pending()['pending']['key']==receipt['key']
                 loc('logout').click();expect(loc('login')).to_be_visible();login();expect(loc('payment-reconcile-ack')).to_be_visible();assert pending()['outcome']['receipt']==receipt['receipt'] and calls()==[a['id']];shot('committed-390','payment-reconcile-panel');passed('abort after commit, reload, event change and new login recover exact receipt without call')
                 sql(f"START TRANSACTION;DELETE FROM {db}.event_access WHERE user_id='{actor}' AND event_id='{eid}';UPDATE {db}.users SET auth_epoch=auth_epoch+1 WHERE id='{actor}';COMMIT;")
@@ -143,10 +166,7 @@ def exercise(target,port,private,php,env,sql,eid,browser,evidence,check):
                 page.set_viewport_size({'width':1440,'height':900});shot('deferred-1440','payment-deferred-title');passed('same case blocked, unrelated verification proceeds, exactly two credits and three synthetic calls')
                 # A different installation-manager may inspect the original claim
                 # only in an authorized event, without taking ownership or calling the gateway.
-                successor=str(uuid.uuid4());successor_name='qa142-successor';successor_password='Synthetic successor manager 1425!'
-                successor_hash=sp.check_output([*php,'-r','echo password_hash($argv[1],PASSWORD_ARGON2ID);',successor_password],env=env,text=True).strip()
-                assert re.fullmatch(r'\$argon2id\$[A-Za-z0-9$=,/+.\-]+',successor_hash)
-                sql(f"START TRANSACTION;INSERT INTO {db}.users VALUES('{successor}','installation','{successor_name}','{successor_hash}',1,1,UTC_TIMESTAMP(6));INSERT INTO {db}.user_roles SELECT '{successor}',id FROM {db}.roles WHERE name='installation-manager';INSERT INTO {db}.event_access VALUES('{successor}','{eid}');DELETE FROM {db}.event_access WHERE user_id='{actor}' AND event_id='{eid}';UPDATE {db}.users SET auth_epoch=auth_epoch+1 WHERE id='{actor}';COMMIT;")
+                sql(f"START TRANSACTION;DELETE FROM {db}.event_access WHERE user_id='{actor}' AND event_id='{eid}';UPDATE {db}.users SET auth_epoch=auth_epoch+1 WHERE id='{actor}';COMMIT;")
                 successor_ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
                 try:
                     successor_ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(origin+'/') else r.abort())
@@ -158,6 +178,9 @@ def exercise(target,port,private,php,env,sql,eid,browser,evidence,check):
                     res=successor_call('payment/reconcile-successor',{'event':eid,'after':None});assert res[0]==200
                     matches=[x for x in res[1]['items'] if x['pending']['key']==pb['pending']['key']]
                     assert len(matches)==1 and matches[0]['origin']==actor and matches[0]['pending']['intent']==b['id'] and matches[0]['outcome']=={'state':'unknown'}
+                    assert matches[0]['context']['account']==user and matches[0]['context']['amount_irr']=='125000'
+                    expect(q.locator('#payment-successor-rows')).to_contain_text(user);expect(q.locator('#payment-successor-rows')).to_contain_text(matches[0]['context']['booking_code'])
+                    expect(q.locator('#payment-successor-rows')).to_contain_text('بدون شاهد قطعی نتیجه تغییر نمی‌کند')
                     assert successor_call('payment/reconcile-successor',{'event':other,'after':None})[0]==403
                     assert successor_call('payment/reconcile-begin',{'event':eid,'intent':b['id'],'key':uuid.uuid4().hex,'resolve':False,'reason':''})[0]==409
                     assert calls()==[a['id'],b['id'],c['id']]
