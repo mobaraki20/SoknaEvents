@@ -98,6 +98,7 @@ final class MigrationControl {
   if($crm){
    $post=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($p,$this->root,$targetCfg);
    if(($post['receipt']['schema']??null)!==$j['to']||($post['receipt']['verified']??null)!==true)throw new RuntimeException('CRM recovery point');
+   \SoknaEvents\Recovery\BackupWorker::rememberPostMigration($this->root,$targetCfg,$post['receipt']);
   }
   // The journal blocks runtime even if interruption occurs between these writes.
   $cfg['schema']=$j['to'];\SoknaEvents\Recovery\Maintenance::writePrivate($this->root.'/config.json',$cfg,true);

@@ -41,7 +41,7 @@ final class BackupWorker {
  }
  public static function status(string $root):array{
   $rows=self::inventory($root);$last=$rows[0]['created_at']??null;$worker=self::read($root.'/backup-worker.json');
-  $schema=self::read($root.'/config.json')['schema']??null;
+  $cfg=self::read($root.'/config.json')??[];$schema=$cfg['schema']??null;
   $portable=self::read($root.'/last-portable.json');$offsite=self::read($root.'/offsite-confirmation.json');
   if(($portable['schema']??null)!==$schema)$portable=null;
   if(($offsite['schema']??null)!==$schema)$offsite=null;
@@ -50,7 +50,8 @@ final class BackupWorker {
   $available=false;
   try{$vault=self::vault($root,false);foreach($rows as $r)if($r['kind']==='automatic'&&($r['schema']??null)===$schema&&($r['vault_id']??null)===$vault['id']){$available=true;break;}}catch(RuntimeException){}
   if(!$available)$s['worker_active']=false;
-  return $s+['worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>$available,'last_portable'=>$portable,'offsite_confirmation'=>$offsite];
+  $post=null;try{$post=self::postMigrationReceipt($root,$cfg,false);}catch(RuntimeException){}
+  return $s+['post_migration_export_available'=>$post!==null,'post_migration_created_at'=>$post['created_at']??null,'worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>$available,'last_portable'=>$portable,'offsite_confirmation'=>$offsite];
  }
  private static function heartbeat(string $root,string $status):void{
   Maintenance::writePrivate($root.'/backup-worker.json',['format'=>1,'last_run_at'=>time(),'status'=>$status],true);
@@ -92,6 +93,9 @@ final class BackupWorker {
  public static function exportAutomatic(string $root,array $cfg,string $password):array{
   maintenance_secure_backup_validate_passphrase($password);$vault=self::vault($root,false);
   $r=self::lastAutomatic($root,$vault,self::inventory($root),$cfg['schema']);if(!$r)throw new RuntimeException('automatic backup unavailable');
+  return self::exportReceipt($root,$cfg,$password,$vault,$r);
+ }
+ private static function exportReceipt(string $root,array $cfg,string $password,array $vault,array $r):array{
   $work=Maintenance::workspace($root.'/backups');
   try{
    $plain=$work.'/payload.zip';$export=$work.'/export.skb';$verify=$work.'/verify.zip';
@@ -104,6 +108,40 @@ final class BackupWorker {
    unlink($plain);unlink($verify);
    return ['path'=>$export,'work'=>$work,'receipt'=>['name'=>'sokna-backup-export-'.bin2hex(random_bytes(16)).'.skb','created_at'=>$r['created_at'],'bytes'=>filesize($export),'sha256'=>hash_file('sha256',$export)]];
   }catch(Throwable $e){Maintenance::clean($work);throw $e;}
+ }
+
+
+ /** Bind the exact verified destination point before the migration journal closes.
+  * Only signed migration publication may call this while runtime is closed.
+  * Do not substitute latest automatic/manual/recovery archives for this pointer. */
+ public static function rememberPostMigration(string $root,array $cfg,array $receipt):void{
+  $schema=$cfg['schema']??null;$name=$receipt['name']??null;$hash=$receipt['sha256']??null;
+  if(!is_string($schema)||!preg_match('/^[a-f0-9]{64}$/D',$schema)||!is_string($name)||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$name)||!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash)||($receipt['kind']??null)!=='recovery'||($receipt['verified']??null)!==true||($receipt['schema']??null)!==$schema)throw new RuntimeException('recovery unavailable');
+  $path=$root.'/backups/'.$name;$vault=self::vault($root,false);
+  if(($receipt['vault_id']??null)!==$vault['id']||self::read($path.'.json')!==$receipt||!is_file($path)||is_link($path)||realpath($path)!==$path||(fileperms($path)&0077)!==0||filesize($path)!==($receipt['bytes']??null)||!hash_equals($hash,hash_file('sha256',$path)))throw new RuntimeException('recovery unavailable');
+  Maintenance::writePrivate($root.'/post-migration-recovery.json',['format'=>1,'schema'=>$schema,'recovery'=>['name'=>$name,'sha256'=>$hash]],true);
+ }
+ private static function postMigrationReceipt(string $root,array $cfg,bool $verify):?array{
+  $p=$root.'/post-migration-recovery.json';$pin=self::read($p);
+  if(!$pin||($pin['format']??null)!==1||($pin['schema']??null)!==($cfg['schema']??null)||!is_string($pin['schema']??null)||!preg_match('/^[a-f0-9]{64}$/D',$pin['schema'])||!is_array($pin['recovery']??null))return null;
+  $point=$pin['recovery'];$name=$point['name']??null;$hash=$point['sha256']??null;
+  if(!is_string($name)||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$name)||!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash))return null;
+  $vault=self::vault($root,false);
+  foreach(self::inventory($root,true) as $r){
+   if($r['name']!==$name||$r['sha256']!==$hash||($r['schema']??null)!==$pin['schema']||($r['release']??null)!==($cfg['release']??null)||($r['vault_id']??null)!==$vault['id'])continue;
+   $path=$root.'/backups/'.$name;
+   if(realpath($path)!==$path||($verify&&!hash_equals($hash,hash_file('sha256',$path))))return null;
+   return $r;
+  }
+  return null;
+ }
+ /** Installed manager-only export. Caller owns the existing exclusive backup
+  * route lock and has reauthenticated; ordinary automatic/fresh modes unchanged. */
+ public static function exportPostMigration(string $root,array $cfg,string $password):array{
+  maintenance_secure_backup_validate_passphrase($password);
+  $r=self::postMigrationReceipt($root,$cfg,true);if(!$r)throw new RuntimeException('recovery unavailable');
+  $vault=self::vault($root,false);$out=self::exportReceipt($root,$cfg,$password,$vault,$r);
+  $out['source_sha256']=$r['sha256'];$out['schema']=$r['schema'];return $out;
  }
 
  /** Capture a dedicated rollback point with the already established local vault.
@@ -120,7 +158,7 @@ final class BackupWorker {
   * and every active pointer plus the newly captured point. Caller holds runtime lock. */
  private static function pruneRecovery(string $root,array $vault,array $fresh):void{
   $rows=self::inventory($root,true);$pins=[$fresh['name']=>$fresh['sha256']];
-  foreach(['release-state.json','migration-journal.json','control-state.json'] as $file){
+  foreach(['release-state.json','migration-journal.json','control-state.json','post-migration-recovery.json'] as $file){
    $p=$root.'/'.$file;if(!file_exists($p)&&!is_link($p))continue;
    $state=self::read($p);if(!$state)throw new RuntimeException('recovery retention state');
    $point=$state['recovery']??null;

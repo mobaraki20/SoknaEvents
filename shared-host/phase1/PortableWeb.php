@@ -106,8 +106,21 @@ GATEWAY;
     $form=$_POST+['mode'=>'fresh'];self::fields($form,['csrf','username','password','backup_password','mode']);foreach($form as $v)if(!is_string($v))$this->json(400,['error'=>'fields']);
     if(!hash_equals($_SESSION['csrf'],$_POST['csrf']))$this->json(403,['error'=>'csrf']);
     $c->authorizeBackup($a,$e,$_POST['username'],$_POST['password']);
-    if(!in_array($form['mode'],['fresh','automatic'],true))$this->json(400,['error'=>'fields']);
-    $archive=($this->backup)($_POST['backup_password'],$form['mode']);$r=$archive['receipt'];$stream=fopen($archive['path'],'rb');
+    if(!in_array($form['mode'],['fresh','automatic','post-migration'],true))$this->json(400,['error'=>'fields']);
+    if($form['mode']==='post-migration'){
+     // Use the installed, already locked backup route; old stable bootstrap
+     // callbacks only know fresh/automatic and must never silently select fresh.
+     if(!function_exists('sokna_root')||!function_exists('sokna_core'))throw new RuntimeException('recovery unavailable');
+     $root=\sokna_root();if($this->sessionDir!==$root.'/sessions'||$this->mediaDir!==$root.'/media'||realpath($root)!==$root||\sokna_core($root)!==__DIR__)throw new RuntimeException('recovery unavailable');
+     require_once __DIR__.'/Installer.php';require_once __DIR__.'/BackupWorker.php';
+     $cfg=(new \SoknaEvents\Install\Installer($root))->readPrivate('config.json');
+     if(($cfg['origin']??null)!==$this->origin||($cfg['prefix']??null)!==$this->prefix||($cfg['schema']??null)!==hash_file('sha256',__DIR__.'/schema.sql'))throw new RuntimeException('recovery unavailable');
+     $archive=\SoknaEvents\Recovery\BackupWorker::exportPostMigration($root,$cfg,$form['backup_password']);
+     register_shutdown_function(fn()=>\SoknaEvents\Recovery\Maintenance::clean($archive['work']));
+     \SoknaEvents\Recovery\BackupWorker::recordPortable($root,$cfg,$archive['receipt']);
+     header('X-Backup-Source-SHA256: '.$archive['source_sha256']);header('X-Backup-Schema: '.$archive['schema']);header('X-Backup-Kind: post-migration');header('X-Backup-Created-At: '.$archive['receipt']['created_at']);
+    }else $archive=($this->backup)($_POST['backup_password'],$form['mode']);
+    $r=$archive['receipt'];$stream=fopen($archive['path'],'rb');
     if(!$stream)throw new RuntimeException('archive read');
     session_write_close();header('Content-Type: application/octet-stream');header('Content-Disposition: attachment; filename="'.$r['name'].'"');header('Content-Length: '.$r['bytes']);
     header('X-Backup-SHA256: '.$r['sha256']);fpassthru($stream);fclose($stream);exit;

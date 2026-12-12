@@ -118,6 +118,7 @@ def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,befo
     sha=lambda b:hashlib.sha256(b).hexdigest()
     commit=os.environ['GITHUB_SHA'];assert re.fullmatch('[a-f0-9]{40}',commit)
     private=Path(root(src[2])).resolve();state=json.loads((private/'release-state.json').read_text())
+    webroot=Path(src[2]);web_before={x.relative_to(webroot).as_posix():hashlib.sha256(x.read_bytes()).hexdigest() for x in webroot.rglob('*') if x.is_file() and not x.is_symlink()}
     assert state['phase']=='ready' and state['current']=='baseline' and tablecount(src[3])==31
     schema=(private/'core/schema.sql').read_bytes();assert sha(schema)==state['schema']
     raw_ddl=(repo/'shared-host/phase1/contact-profiles-migration.sql').read_bytes()
@@ -178,9 +179,19 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
         post=[x for x in post if x['schema']==target_hash];assert len(post)==1
         post_hash=verified(post[0],target_hash)
         final=json.loads((private/'release-state.json').read_text());assert final['current']==target and final['schema']==target_hash
-        check('CRM signed routine update verifies source and target recovery points; stale checkpoint rejected',True)
-    point_receipts=restore_exact_crm_points(private,[(pin,pre,state['schema'],31),(post[0],post_hash,target_hash,33)],point_targets,projection,client,share,before,body,request,fields,tablecount,root,check,php,env)
+        assert {x.relative_to(webroot).as_posix():hashlib.sha256(x.read_bytes()).hexdigest() for x in webroot.rglob('*') if x.is_file() and not x.is_symlink()}==web_before
+        check('CRM signed routine update verifies source and target recovery points; stale checkpoint rejected; installed webroot byte-for-byte unchanged',True)
     cfg,api,auth,path=client(src)
+    post_pin=json.loads((private/'post-migration-recovery.json').read_text());assert post_pin=={'format':1,'schema':target_hash,'recovery':{'name':post[0]['name'],'sha256':post_hash}}
+    status=api('maintenance/status',{});assert status['post_migration_export_available'] is True and status['post_migration_created_at']==post[0]['created_at']
+    bp='Synthetic CRM exact point portable 1405!'
+    form={'csrf':auth['X-CSRF-Token'],'username':cfg['admin_user'],'password':cfg['admin_password'],'backup_password':bp,'mode':'post-migration'}
+    st,_,_=request(src[0],path('maintenance/backup'),form);assert st==401
+    st,_,_=request(src[0],path('maintenance/backup'),form|{'csrf':'0'*64},extra={'Cookie':auth['Cookie']});assert st==403
+    st,export,headers=request(src[0],path('maintenance/backup'),form,extra={'Cookie':auth['Cookie']});assert st==200 and export.startswith(b'SOKNA-SKB1\n') and sha(export)==headers['X-Backup-SHA256'] and headers['X-Backup-Source-SHA256']==post_hash and headers['X-Backup-Schema']==target_hash and headers['X-Backup-Kind']=='post-migration' and int(headers['X-Backup-Created-At'])==post[0]['created_at']
+    assert verified(post[0],target_hash)==post_hash and verified(pin,state['schema'])==pre
+    check('CRM authorized manager HTTP export of exact post-migration point; anonymous and bad CSRF denied, source bytes preserved',True)
+    point_receipts=restore_exact_crm_points(private,[(pin,pre,state['schema'],31),(post[0],post_hash,target_hash,33)],point_targets,projection,client,share,before,body,request,fields,tablecount,root,check,php,env,post_export=export)
     assert projection(src,api,auth,path)==before and api('ticket/link',body)==share
     phone='+989120000001';contact=str(uuid.uuid4());query={'event':event,'phone':phone,'after':None}
     assert api('registration/contact-profiles',query)['profiles']==[]
@@ -202,7 +213,7 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
     assert projection(dest,ra,rt,rp)==before and ra('ticket/link',body)==share and ra('registration/contact-detail',detail)==record
     assert sha((root(dest[2])/'core/schema.sql').read_bytes())==target_hash
     check('CRM migrated installation preserves historical ticket, finance, media, template and explicit CRM identity through independent encrypted restore',True)
-    return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'point_restores':point_receipts,'prior_control':legacy_control,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}
+    return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'point_restores':point_receipts,'post_export_sha256':sha(export),'post_export_authorized':True,'webroot_unchanged':True,'prior_control':legacy_control,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}
 
 
 
@@ -257,10 +268,10 @@ def exercise_prior_crm_control(private,app_zip,src,request,tablecount,check,php,
     return {'historical_source_commit':old_sha,'historical_files':old_manifest['files'],'old_control_digest':old['control_active'],'new_control_digest':new['control_active'],'old_archive_sha256':old_receipt['archive_sha256'],'new_archive_sha256':new_receipt['archive_sha256'],'old_rejected_without_ddl':True,'signed_upgrade':True,'immutable_preserved':True}
 
 
-def restore_exact_crm_points(private,points,targets,projection,client,share,before,body,request,fields,tablecount,root,check,php,env):
-    """Test-only transport of the two actual vault-encrypted recovery points.
-    No production export route is added or changed. Use the existing envelope and
-    rescue verification, then real independent signed installation restore.
+def restore_exact_crm_points(private,points,targets,projection,client,share,before,body,request,fields,tablecount,root,check,php,env,post_export):
+    """The accepted pre-point fixture transport is retained. The post-point
+    bytes now originate exclusively from the real reauthenticated HTTP route.
+    Both restore into independent exact signed destinations.
     """
     import subprocess,tempfile,re
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
@@ -285,16 +296,20 @@ try{
     out=[]
     for (point,digest,schema,tables),dest in zip(points,targets):
         assert re.fullmatch('[a-f0-9]{64}',digest) and re.fullmatch('[a-f0-9]{64}',schema)
-        with tempfile.TemporaryDirectory(prefix='crm-exact-point-') as name:
-            h=subprocess.check_output([*php,'-r',code,str(private),point['name'],digest,schema,name,bp],env=env,timeout=60).decode()
-            raw=(Path(name)/'portable.skb').read_bytes()
-            assert hashlib.sha256(raw).hexdigest()==h and raw.startswith(b'SOKNA-SKB1\n')
-            assert restore_exercise(dest,request,fields,tablecount,root,check,raw,bp,expected_tables=tables)
+        if tables==33:
+            raw=post_export;h=hashlib.sha256(raw).hexdigest()
+            assert raw.startswith(b'SOKNA-SKB1\n')
+        else:
+            with tempfile.TemporaryDirectory(prefix='crm-exact-point-') as name:
+                h=subprocess.check_output([*php,'-r',code,str(private),point['name'],digest,schema,name,bp],env=env,timeout=60).decode()
+                raw=(Path(name)/'portable.skb').read_bytes()
+                assert hashlib.sha256(raw).hexdigest()==h and raw.startswith(b'SOKNA-SKB1\n')
+        assert restore_exercise(dest,request,fields,tablecount,root,check,raw,bp,expected_tables=tables)
         _,api,auth,path=client(dest)
         assert projection(dest,api,auth,path)==before and api('ticket/link',body)==share
         assert hashlib.sha256((root(dest[2])/'core/schema.sql').read_bytes()).hexdigest()==schema
         if tables==33:assert api('registration/contact-profiles',{'event':body['event'],'phone':'+989120000001','after':None})['profiles']==[]
-        out.append({'point_sha256':digest,'portable_sha256':h,'schema_sha256':schema,'tables':tables,'historical_unchanged':True,'restored':True,'transport':'disposable_fixture_rewrap'})
+        out.append({'point_sha256':digest,'portable_sha256':h,'schema_sha256':schema,'tables':tables,'historical_unchanged':True,'restored':True,'transport':'authenticated_manager_http' if tables==33 else 'disposable_fixture_rewrap'})
         check('CRM actual '+str(tables)+'-table recovery point independently restored: history and finance unchanged',True)
     return out
 
