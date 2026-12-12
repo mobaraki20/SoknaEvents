@@ -576,7 +576,7 @@ def exercise_crm_routing(package,inventory,targets,request,fields,tablecount,roo
         receipt['acl_transition']=exercise_crm_acl_transition(target,request,fields,sql,check)
     if evidence is not None:
         target=next(t for t in targets if t[3]=='sz_crm_sub')
-        receipt['iam_finance_browser']=exercise_iam_finance_browser(target,port,fields,root,check,evidence,php,env)
+        receipt['iam_finance_browser']=exercise_iam_finance_browser(target,port,fields,root,check,evidence,php,env,sql)
     return receipt
 
 def exercise_crm_acl_transition(target,request,fields,sql,check):
@@ -635,7 +635,7 @@ def exercise_crm_acl_transition(target,request,fields,sql,check):
     return {'fixture':'disposable_scope_and_epoch_transition','stale_sessions_rejected':True,'restricted_metadata_hidden':True,'new_mutation_blocked':True,'receipt_restored':True,'same_identity_once':True}
 
 
-def exercise_iam_finance_browser(target,port,fields,root,check,evidence,php,env):
+def exercise_iam_finance_browser(target,port,fields,root,check,evidence,php,env,sql):
     """Affected IAM/finance workflows on a separate exact v7 installed subdomain.
     Provider remains unqualified. Dense rows come from real core and disposable
     DB, not interception or fabricated browser response. No shared fixture reset.
@@ -649,7 +649,12 @@ def exercise_iam_finance_browser(target,port,fields,root,check,evidence,php,env)
     images=[];verified=[]
     def passed(label):
         check('v7 IAM/finance '+label,True);verified.append(label)
-    def shot(page,name):
+    def shot(page,name,selector=None):
+        if selector:
+            target=page.locator(selector);expect(target).to_be_visible();target.evaluate("e=>e.scrollIntoView({block:'center'})")
+            expect(target).to_be_in_viewport()
+            card=page.locator('#payment-rows .payment-case').last if selector=='#payment-bottom-nav' else page.locator('#payment-rows .payment-case').first
+            expect(card).to_be_in_viewport()
         f=evidence/('iam-finance-'+name+'.png');page.screenshot(path=str(f),animations='disabled');images.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
     def login(page,user,pw):
@@ -729,12 +734,14 @@ echo json_encode($ids,JSON_THROW_ON_ERROR);'''
                     expect(cases).to_have_count(n)
                     page.wait_for_function("(r)=>[...document.querySelectorAll('#payment-rows .payment-case')].every((e,i)=>e.textContent.includes(r[i]))",arg=[x['reservation_id'] for x in api['rows']])
                     seen.extend(x['id'] for x in api['rows']);cursor=api['next']
-                    if i==0:shot(page,f'{filt}-first-1440')
-                    if cursor:page.locator('#payment-next').click()
+                    if i==0:shot(page,f'{filt}-first-1440','#payment-page')
+                    if cursor:
+                        page.locator('#payment-next').click();expect(page.locator('#payment-page')).to_be_focused()
                 expect(page.locator('#payment-next')).to_be_hidden()
                 assert sorted(seen)==sorted(ids if filt=='all' else ids[7:])
-                page.locator('#payment-prev').click();expect(cases).to_have_count(30)
-                page.set_viewport_size({'width':390,'height':900});shot(page,f'{filt}-previous-390');page.set_viewport_size({'width':1440,'height':900})
+                page.set_viewport_size({'width':390,'height':900});shot(page,f'{filt}-bottom-390','#payment-bottom-nav')
+                page.locator('#payment-bottom-prev').click();expect(page.locator('#payment-page')).to_be_focused();expect(cases).to_have_count(30)
+                shot(page,f'{filt}-previous-390','#payment-page');page.set_viewport_size({'width':1440,'height':900})
                 passed(f'{filt} exact real pagination, all rows once, previous')
             limited=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
             try:
@@ -745,5 +752,7 @@ echo json_encode($ids,JSON_THROW_ON_ERROR);'''
             finally:limited.close()
             assert call(page,'report/summary',{'event':eid})['online_payments']==aggregate['online_payments']
             passed('read-only dense worklist preserves exact ledger; provider unqualified')
+            from test_staff_reconcile_browser import exercise as staff_reconcile
+            reconcile=staff_reconcile(target,port,private,php,env,sql,eid,browser,evidence,check)
         finally:ctx.close();browser.close()
-    return {'checks':verified,'visual':images,'all':67,'attention':60,'provider_calls':'none','production_authorized':False}
+    return {'checks':verified,'visual':images,'all':67,'attention':60,'provider_calls':'none','staff_reconcile':reconcile,'production_authorized':False}

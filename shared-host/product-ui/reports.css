@@ -1,5 +1,5 @@
 .report-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:10px}.report-metric{min-width:0;background:var(--sc-surface-subtle);border:1px solid var(--sc-border);border-radius:var(--sc-radius-sm);padding:12px;display:grid;gap:6px;overflow-wrap:anywhere}.report-metric strong{font-size:clamp(17px,3vw,23px);font-variant-numeric:tabular-nums}.report-metric small{color:var(--sc-muted)}#as-of{overflow-wrap:anywhere}#event{width:100%;min-height:44px}#report h3{margin:8px 0 0;font-size:15px}
-@media(min-width:768px){.report-grid{grid-template-columns:repeat(4,minmax(0,1fr))}#categories{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(min-width:768px){.report-grid{grid-template-columns:repeat(4,minmax(0,1fr))}#categories{grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr))}}
 
 .report-export-actions{flex-wrap:wrap;justify-content:flex-start}.report-print-foot{display:none}.report-export-hint{margin:0}
 @media print{
@@ -81,3 +81,7 @@ html[data-theme="dark"] .report-brand-snapshot:not(:empty){background:#fff;color
 }
 
 @media print{#payment-reconcile-panel{display:none!important}}
+
+@media screen{#payment-rows .payment-case-reference bdi{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;user-select:all;font-size:13px}#payment-deferred .payment-deferred-case{gap:8px;padding:12px}#payment-deferred .payment-case-reference{overflow-wrap:anywhere}#payment-page:focus,#payment-deferred-title:focus{outline:2px solid currentColor;outline-offset:3px}#payment-rows .payment-case{min-width:0}#payment-rows .payment-case-amounts{grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr))}}
+
+@media screen and (min-width:1000px){#payment-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}

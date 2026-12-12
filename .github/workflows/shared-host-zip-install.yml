@@ -2,7 +2,7 @@ name: Shared hosting extracted ZIP installer acceptance
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','shared-host/installer/test_routine_browser.py','shared-host/installer/test_routine_migration.py','shared-host/installer/test_contact_profiles.py','shared-host/installer/build.py','shared-host/phase1/PortableWeb.php','shared-host/update/Dispatch.php','shared-host/product-ui/maintenance.js','shared-host/installer/test-litespeed-install.py','.github/workflows/shared-host-zip-install.yml']
+    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','shared-host/installer/test_routine_browser.py','shared-host/installer/test_routine_migration.py','shared-host/installer/test_contact_profiles.py','shared-host/installer/test_staff_reconcile_browser.py','shared-host/installer/build.py','shared-host/phase1/PortableWeb.php','shared-host/update/Dispatch.php','shared-host/product-ui/maintenance.js','shared-host/installer/test-litespeed-install.py','.github/workflows/shared-host-zip-install.yml']
 permissions:
   contents: read
 jobs:
@@ -292,8 +292,12 @@ jobs:
           assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in cv)
           iam=r['php84']['standalone_v3']['crm_routes']['iam_finance_browser']
           assert iam['all']==67 and iam['attention']==60 and iam['provider_calls']=='none' and iam['production_authorized'] is False
-          assert len(iam['checks'])==6 and len(iam['visual'])==8
-          assert len({x['name'] for x in iam['visual']})==8 and all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in iam['visual'])
+          assert len(iam['checks'])==6 and len(iam['visual'])==10
+          assert len({x['name'] for x in iam['visual']})==10 and all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in iam['visual'])
+          assert len({x['sha256'] for x in iam['visual'] if x['name'].endswith('-previous-390.png')})==2
+          sr=iam['staff_reconcile'];assert sr['provider_calls']==3 and sr['real_provider_calls']==0 and sr['production_authorized'] is False
+          assert len(sr['checks'])==5 and len(sr['visual'])==6 and len({x['name'] for x in sr['visual']})==6
+          assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in sr['visual'])
           dense=r['php84']['standalone_v3']['crm_zip']['dense_report']
           assert len(dense)==2 and {x['name'] for x in dense}=={'dense-report-financial.pdf','dense-report-reader.pdf'}
           assert all(x['pages']>=3 and x['row_pages']>=2 and x['rows']==75 and x['all_rows_once'] is True and x['fresh_authorized_read'] is True and x['financial']==(x['name']=='dense-report-financial.pdf') and hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in dense)

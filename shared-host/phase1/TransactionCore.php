@@ -597,8 +597,10 @@ final class TransactionCore {
   $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$m['intent'],$m['event']]);
   if(!$i)throw new RuntimeException('forbidden');return $i;
  }
- private function staffReconcileMarker(string $actor):?array{
-  $rows=$this->q("SELECT idem_key,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$actor])->fetchAll(PDO::FETCH_ASSOC);
+ private function staffReconcileMarker(string $actor,?string $key=null):?array{
+  // The key-specific read includes deferred cases, so late results retain
+  // their original identity even when another case is active.
+  $rows=($key===null?$this->q("SELECT idem_key,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$actor]):$this->q("SELECT idem_key,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND idem_key=? AND status IN('in_progress','review') FOR UPDATE",[$actor,$key]))->fetchAll(PDO::FETCH_ASSOC);
   if(count($rows)>1)throw new RuntimeException('pending payment reconciliation');if(!$rows)return null;
   $m=json_decode($rows[0]['response_safe_json'],true,16,JSON_THROW_ON_ERROR);self::fields($m,['event','intent','key','resolve','digest']);
   self::id($m['event']);self::payId($m['intent']);self::payId($m['key']);
@@ -617,12 +619,23 @@ final class TransactionCore {
   if(($rejected&&!in_array($v['operation_rejected'],['review_unresolved','stale'],true))||$v['intent']!==$m['intent']||$v['reservation']!==$i['reservation_id']||$v['amount_irr']!==(string)$i['amount_irr']||!in_array($v['state'],['prepared','dispatching','pending','unknown','credited','review','failed'],true)||!is_bool($v['review']))throw new RuntimeException('pending payment reconciliation');
   return ['state'=>'completed','receipt'=>$v];
  }
+ /** Caller holds the exact event lock. A deferred claim stays protected
+  * across actor/session changes. Only exact completed receipt acknowledgement
+  * releases it; no timeout, cancellation or browser attestation is sufficient. */
+ private function staffReconcileCaseBlocked(string $intent,?string $actor=null,?string $key=null):bool{
+  $sql="SELECT idem_key FROM idempotency_records WHERE scope='staff-payment-pending' AND status IN('in_progress','review') AND JSON_UNQUOTE(JSON_EXTRACT(response_safe_json,'$.intent'))=?";
+  return (bool)$this->row($sql.($actor===null?"":" AND NOT(actor_key=? AND idem_key=?)")." LIMIT 1",$actor===null?[$intent]:[$intent,$actor,$key]);
+ }
  public function beginStaffReconcile(string $actor,string $epoch,array $b):array{
   $m=$this->staffReconcileCommand($b);
+  // Event lock serializes case claims across actors. Read committed avoids
+  // a stale snapshot and a range lock on unrelated ledger records.
+  if($this->db->inTransaction())throw new RuntimeException('nested transaction');$this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
   return $this->atomic(function()use($actor,$epoch,$m){
    $i=$this->staffReconcileAuthority($actor,$epoch,$m);$prior=$this->staffReconcileMarker($actor);
    if($prior!==null&&$prior!==$m)throw new RuntimeException('pending payment reconciliation');
    if($prior===null){
+    if($this->staffReconcileCaseBlocked($m['intent']))throw new RuntimeException('pending payment reconciliation');
     if($i['authority']===null||in_array($i['state'],['prepared','dispatching'],true)||($m['resolve']&&($i['state']!=='credited'||!(bool)$i['review_required'])))throw new RuntimeException('payment unavailable');
     if($this->row("SELECT 1 FROM idempotency_records WHERE scope IN('staff-payment-operation','payment-review-resolution') AND actor_key=? AND idem_key=?",[$actor,$m['key']]))throw new RuntimeException('idempotency mismatch');
     $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('staff-payment-pending',?,?,?,'in_progress',?,?)",[$actor,$m['key'],$m['digest'],$this->moment(),json_encode($m,JSON_THROW_ON_ERROR)]);
@@ -638,10 +651,37 @@ final class TransactionCore {
    $out=$this->staffReconcileOutcome($actor,$m,$i);unset($m['digest']);return ['pending'=>$m,'restricted'=>false,'outcome'=>$out];
   });
  }
+ /** Defer ONLY the claimed unresolved case, without changing its operation
+  * row or payment state. The original process may still return valid evidence.
+  * The same payment case remains blocked for every staff actor. */
+ public function deferStaffReconcile(string $actor,string $epoch,array $b):array{
+  self::fields($b,['key']);if(!is_string($b['key']))throw new RuntimeException('invalid fields');self::payId($b['key']);
+  return $this->atomic(function()use($actor,$epoch,$b){
+   $this->staffReconcileActor($actor,$epoch);$m=$this->staffReconcileMarker($actor,$b['key']);
+   if(!$m)throw new RuntimeException('pending payment reconciliation');
+   $i=$this->staffReconcileAuthority($actor,$epoch,$m);$out=$this->staffReconcileOutcome($actor,$m,$i);
+   if($out['state']!=='unknown')return $out;
+   $changed=$this->q("UPDATE idempotency_records SET status='review' WHERE scope='staff-payment-pending' AND actor_key=? AND idem_key=? AND status='in_progress'",[$actor,$m['key']])->rowCount();
+   if($changed===1){$ev=$this->row('SELECT * FROM events WHERE id=?',[$m['event']]);$this->audit($ev,$actor,'payment.staff_verification_deferred','reservation',$i['reservation_id'],$m['key'],$this->moment(),['intent'=>$m['intent'],'result'=>'unknown']);}
+   return ['state'=>'unknown','deferred'=>true];
+  });
+ }
+ /** Exact case projection, never an inferred receipt. Reading it does not
+  * perform network I/O. Deferred case details stay actor/event scoped. */
+ public function staffReconcileDeferred(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','after']);$event=self::id($b['event']);$after=$b['after'];if($after!==null){if(!is_string($after))throw new RuntimeException('invalid fields');self::payId($after);}
+  return $this->atomic(function()use($actor,$epoch,$event,$after){
+   $this->staffReconcileActor($actor,$epoch);$this->lockScope($actor,$epoch,$event,'reports.read');foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
+   $keys=$this->q("SELECT idem_key FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND status='review' AND JSON_UNQUOTE(JSON_EXTRACT(response_safe_json,'$.event'))=? AND idem_key>? ORDER BY idem_key LIMIT 9 FOR UPDATE",[$actor,$event,$after??''])->fetchAll(PDO::FETCH_COLUMN);
+   $more=count($keys)>8;$keys=array_slice($keys,0,8);$items=[];
+   foreach($keys as $key){$m=$this->staffReconcileMarker($actor,$key);if(!$m||$m['event']!==$event)throw new RuntimeException('pending payment reconciliation');$i=$this->staffReconcileAuthority($actor,$epoch,$m);$out=$this->staffReconcileOutcome($actor,$m,$i);if(!in_array($out['state'],['unknown','completed'],true))throw new RuntimeException('pending payment reconciliation');unset($m['digest']);$items[]=['pending'=>$m,'restricted'=>false,'outcome'=>$out];}
+   return ['event'=>$event,'items'=>$items,'next'=>$more?end($keys):null];
+  });
+ }
  public function finishStaffReconcileReview(string $actor,string $epoch,array $b):array{
   self::fields($b,['key','fence']);if(!is_string($b['key'])||!is_bool($b['fence']))throw new RuntimeException('invalid fields');self::payId($b['key']);
   return $this->atomic(function()use($actor,$epoch,$b){
-   $this->staffReconcileActor($actor,$epoch);$m=$this->staffReconcileMarker($actor);
+   $this->staffReconcileActor($actor,$epoch);$m=$this->staffReconcileMarker($actor,$b['key']);
    if(!$m||$m['key']!==$b['key'])throw new RuntimeException('pending payment reconciliation');
    $i=$this->staffReconcileAuthority($actor,$epoch,$m);$out=$this->staffReconcileOutcome($actor,$m,$i);
    if($out['state']==='armed'&&$b['fence']){
@@ -650,7 +690,7 @@ final class TransactionCore {
    }
    // A claimed request can still be in flight. Never release it based on absence of a receipt.
    if(in_array($out['state'],['completed','fenced'],true)){
-    if($this->q("DELETE FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND idem_key=? AND status='in_progress'",[$actor,$m['key']])->rowCount()!==1)throw new RuntimeException('pending payment reconciliation');
+    if($this->q("DELETE FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND idem_key=? AND status IN('in_progress','review')",[$actor,$m['key']])->rowCount()!==1)throw new RuntimeException('pending payment reconciliation');
    }
    return $out;
   });
@@ -659,7 +699,7 @@ final class TransactionCore {
   * credited contradiction. A receipt can never be lost between the ledger
   * write and this update. No extra network call is needed to read it. */
  private function finishStaffReconcile(string $actor,string $key,array $result):array{
-  $m=$this->staffReconcileMarker($actor);if(!$m||$m['key']!==$key||$m['intent']!==($result['intent']??null))throw new RuntimeException('pending payment reconciliation');
+  $m=$this->staffReconcileMarker($actor,$key);if(!$m||$m['key']!==$key||$m['intent']!==($result['intent']??null))throw new RuntimeException('pending payment reconciliation');
   if($this->q("UPDATE idempotency_records SET status='completed',response_safe_json=? WHERE scope='staff-payment-operation' AND actor_key=? AND idem_key=? AND request_hash=? AND status='in_progress'",[json_encode($result,JSON_THROW_ON_ERROR),$actor,$key,$m['digest']])->rowCount()!==1)throw new RuntimeException('pending payment reconciliation');return $result;
  }
  /** Scoped manager reconciliation, including restored installations.
@@ -667,6 +707,7 @@ final class TransactionCore {
  public function staffPaymentDescriptor(string $actor,string $epoch,string $event,string $id,string $provider,array $command):array{
   if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');self::payId($id);self::payOpaque($provider);
   $m=$this->staffReconcileCommand($command);if($m['event']!==$event||$m['intent']!==$id)throw new RuntimeException('invalid fields');
+  if($this->db->inTransaction())throw new RuntimeException('nested transaction');$this->db->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
   return $this->atomic(function()use($actor,$epoch,$event,$id,$provider,$m){
    $this->staffReconcileActor($actor,$epoch);$ev=$this->lockScope($actor,$epoch,$event,'reports.read');
    foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
@@ -674,7 +715,7 @@ final class TransactionCore {
    if(!$i||$i['provider']!==$provider||$i['authority']===null||in_array($i['state'],['prepared','dispatching'],true))throw new RuntimeException('payment unavailable');
    if($this->staffReconcileMarker($actor)!==$m)throw new RuntimeException('pending payment reconciliation');
    $out=$this->staffReconcileOutcome($actor,$m,$i);if($out['state']==='completed')return ['receipt'=>$out['receipt']];
-   if($out['state']!=='armed')throw new RuntimeException('pending payment reconciliation');
+   if($out['state']!=='armed'||$this->staffReconcileCaseBlocked($id,$actor,$m['key']))throw new RuntimeException('pending payment reconciliation');
    if($m['resolve']&&($i['state']!=='credited'||!(bool)$i['review_required']))throw new RuntimeException('stale payment');
    $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at) VALUES('staff-payment-operation',?,?,?,'in_progress',?)",[$actor,$m['key'],$m['digest'],$this->moment()]);
    $this->audit($ev,$actor,'payment.staff_verification_requested','reservation',$i['reservation_id'],$m['key'],$this->moment(),['intent'=>$id]);
@@ -1363,7 +1404,7 @@ final class TransactionCore {
    $safe=[];foreach($obs as $o)$safe[]=['outcome'=>$o['outcome'],'decision'=>$o['decision'],'amount_irr'=>$o['amount_irr']===null?null:(string)$o['amount_irr'],'receipt'=>$mask($o['receipt']),'coordinates_match'=>$o['proof_intent']===$id&&$o['provider']===$i['provider']&&$o['authority']===$i['authority'],'observed_at'=>self::iso($o['observed_at'])];
    $notes=$this->q("SELECT reason,created_at FROM audit_events WHERE entity_type='reservation' AND entity_id=? AND action IN('payment.review_noted','payment.review_resolved') ORDER BY created_at DESC,id DESC LIMIT 50",[$i['reservation_id']])->fetchAll(PDO::FETCH_ASSOC);
    foreach($notes as &$n)$n['created_at']=self::iso($n['created_at']);unset($n);
-   return $this->paySafe($i)+['event'=>$event,'reservation_status'=>$i['reservation_status'],'reservation_version'=>(int)$i['reservation_version'],'provider'=>in_array(explode(':',$i['provider'],2)[0],['zarinpal','zibal','vandar'],true)?explode(':',$i['provider'],2)[0]:'other','authority'=>$mask($i['authority']),'receipt'=>$mask($i['receipt']),'observations'=>$safe,'notes'=>$notes,'can_note'=>$manager];
+   return $this->paySafe($i)+['event'=>$event,'reservation_status'=>$i['reservation_status'],'reservation_version'=>(int)$i['reservation_version'],'provider'=>in_array(explode(':',$i['provider'],2)[0],['zarinpal','zibal','vandar'],true)?explode(':',$i['provider'],2)[0]:'other','authority'=>$mask($i['authority']),'receipt'=>$mask($i['receipt']),'observations'=>$safe,'notes'=>$notes,'can_note'=>$manager,'staff_reconcile_blocked'=>$manager&&$this->staffReconcileCaseBlocked($id)];
   });
  }
  /** Operator note is an audit event, not an override of verified bank evidence. */

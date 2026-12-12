@@ -181,9 +181,13 @@ with sync_playwright() as p:
     assert manager.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
     manager.screenshot(path=str(evidence/(label+"-"+str(width)+".png")),animations="disabled")
    manager.set_viewport_size({"width":390,"height":844})
-  def submit():
+  def submit(expected):
+   search_before=manager.locator("#search").input_value();status_before=manager.locator("#status").input_value()
    manager.locator("#manager-name").fill(sub["admin_user"]);manager.locator("#manager-pass").fill(sub["admin_password"]);manager.locator("#submit").click()
-   expect(manager.locator("#editor")).to_be_hidden();expect(manager.locator("#note")).to_contain_text("تغییر ثبت شد")
+   expect(manager.locator("#editor")).to_be_hidden();expect(manager.locator("#note")).to_contain_text("ثبت قطعی تغییر حساب؛ "+expected)
+   expect(manager.locator("#note")).to_contain_text(username)
+   expect(manager.locator("#search")).to_have_value(search_before);expect(manager.locator("#status")).to_have_value(status_before)
+   expect(manager.locator("#rows article").filter(has_text=username)).to_be_focused()
    expect(manager.locator("#new-pass")).to_have_value("");expect(manager.locator("#manager-pass")).to_have_value("")
   def account():
    return next(u for u in api(ctx,prefix,"iam/lifecycle/list",{},sc)["users"] if u["username"]==username)
@@ -200,26 +204,26 @@ with sync_playwright() as p:
    cp.reload();expect(cp.locator("#login")).to_be_visible();expect(cp.locator("#work")).to_be_hidden()
   try:
    manager.locator("#add").click();manager.locator("#new-name").fill(username);manager.locator("#new-pass").fill(initial)
-   manager.locator("#role").select_option(roles["stage-admission"]);manager.locator("#scopes input").check();submit()
+   manager.locator("#role").select_option(roles["stage-admission"]);manager.locator("#scopes input").check();submit("حساب ایجاد شد");manager.locator("#search").fill(username)
    row=manager.locator("#rows article").filter(has_text=username);expect(row).to_have_count(1);assert account()["epoch"]=="1"
    first=signed(initial,"staff.html","nav_admission");second=signed(initial,"staff.html","nav_admission")
    row.get_by_role("button",name="تغییر رمز",exact=True).click();shot_iam("password-before")
-   manager.locator("#new-pass").fill(rotated);submit();assert account()["epoch"]=="2";shot_iam("password-confirmed")
+   manager.locator("#new-pass").fill(rotated);submit("رمز حساب تغییر کرد");assert account()["epoch"]=="2";shot_iam("password-confirmed")
    revoked(first,"staff/events");revoked(second,"staff/events")
    third=signed(rotated,"staff.html","nav_admission")
    check("IAM-03 actual password change revokes two independent previous browser sessions",True)
    row.get_by_role("button",name="نقش و رویدادها",exact=True).click();shot_iam("role-before")
-   manager.locator("#role").select_option(roles["stage-report-reader"]);submit()
+   manager.locator("#role").select_option(roles["stage-report-reader"]);submit("نقش و رویدادهای مجاز تغییر کردند")
    assert account()["epoch"]=="3" and account()["roles"]==["stage-report-reader"] and account()["event_ids"]==[eid]
    revoked(third,"staff/events");fourth=signed(rotated,"reports.html","nav_reports");assert not fourth[2]["nav_admission"]
    assert api(fourth[0],prefix,"report/summary",{"event":eid},fourth[2]["csrf"])["finance"] is None
    assert api(fourth[0],prefix,"staff/events",{},fourth[2]["csrf"])=={"events":[]}
    api(fourth[0],prefix,"qr/preview",{"event":eid,"token":"a"*64},fourth[2]["csrf"],status=403)
    check("IAM-03 actual role change revokes old session and grants only report scope",True);shot_iam("role-confirmed")
-   row.get_by_role("button",name="غیرفعال‌کردن",exact=True).click();shot_iam("disable-before");submit()
+   row.get_by_role("button",name="غیرفعال‌کردن",exact=True).click();shot_iam("disable-before");submit("حساب غیرفعال شد")
    assert account()["epoch"]=="4" and not account()["enabled"];revoked(fourth,"report/summary");shot_iam("disabled")
    row.get_by_role("button",name="فعال‌سازی مجدد",exact=True).click();shot_iam("reenable-before")
-   manager.locator("#new-pass").fill(renewed);submit()
+   manager.locator("#new-pass").fill(renewed);submit("حساب دوباره فعال شد")
    assert account()["epoch"]=="5" and account()["enabled"];fifth=signed(renewed,"reports.html","nav_reports")
    assert all(not api(old[0],prefix,"session")["authenticated"] for old in (first,second,third,fourth))
    check("IAM-03 actual disable and reenable never revive previous sessions",True);shot_iam("reenabled")

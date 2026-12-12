@@ -1,0 +1,149 @@
+"""QA-only synthetic gateway composition for the exact installed v7 classes.
+No product qualification flags, provider settings, source webroot or trust are changed.
+A separate loopback worker may be killed; the native installed server is untouched.
+"""
+import hashlib,http.client,http.server,json,os,pwd,re,signal,socket,ssl,subprocess as sp,tempfile,threading,time,urllib.parse,uuid
+from pathlib import Path
+from datetime import datetime,timedelta
+from zoneinfo import ZoneInfo
+
+ROUTER=r'''<?php
+declare(strict_types=1);
+if(PHP_SAPI!=='cli-server'||getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||($_SERVER['REMOTE_ADDR']??'')!=='127.0.0.1'){http_response_code(404);exit;}
+try{
+ $root=getenv('QA140_PRIVATE');$web=getenv('QA140_WEB');$fixture=getenv('QA140_FIXTURE');$origin=getenv('QA140_ORIGIN');
+ if(realpath($root)!==$root||realpath($web)!==$web||realpath($fixture)!==$fixture||(fileperms($fixture)&0077)!==0||!preg_match('~^https://localhost:[0-9]{1,5}$~D',$origin)||($_SERVER['HTTP_HOST']??'')!==substr($origin,8))throw new RuntimeException('fixture only');
+ $_SERVER['HTTPS']='on';$_SERVER['DOCUMENT_ROOT']=$web;$_SERVER['SCRIPT_NAME']='/api.php';
+ require $web.'/bootstrap.php';if(sokna_root()!==$root||!sokna_direct($root))throw new RuntimeException('fixture root');sokna_direct_api($root,'');
+ $path=parse_url($_SERVER['REQUEST_URI'],PHP_URL_PATH);if(!is_string($path)||!str_starts_with($path,'/api/')||str_starts_with($path,'/api/customer/')||str_starts_with($path,'/api/providers/'))throw new RuntimeException('fixture route');
+ $lock=sokna_runtime_lock($root,false);$core=sokna_core($root);$i=sokna_load($root,$core);$cfg=$i->readPrivate('config.json');
+ if(!$i->installed()||$cfg['db']['db_name']!=='sz_crm_sub'||$cfg['db']['db_host']!=='127.0.0.1'||$cfg['db']['db_user']!=='sz_qa'||$cfg['schema']!=='51d3298691c9a52240f370dc54b8117e5ea769d82fdff54115688c40ec31d3d3')throw new RuntimeException('fixture database');
+ require_once $core.'/ProviderSettings.php';require_once $core.'/PortableWeb.php';require_once $core.'/CustomerPayment.php';
+ if(\SoknaEvents\SmsLab\ProviderSettings::qualified('payment'))throw new RuntimeException('no live qualification');
+ [$pdo,$pay,$seats]=$i::installedConnection($cfg,$core.'/schema.sql');if(!$pay||!$seats)throw new RuntimeException('fixture schema');$c=new \SoknaEvents\SharedHost\TransactionCore($pdo,$pay,$seats);$ring=new \SoknaEvents\TicketKeyring($cfg['keys'],'initial');
+ $gateway=new class($fixture) implements \SoknaEvents\Payment\PaymentGateway{
+  public function __construct(private string $dir){}
+  public function initiate(array $r):array{throw new RuntimeException('initiation forbidden in fixture');}
+  public function verify(array $d):array{
+   if($d['provider']!=='qa139-dense'||$d['amount_irr']!=='125000'||!preg_match('/^[a-f0-9]{32}$/D',$d['intent'])||!preg_match('/^qa139-authority-[0-9]+$/D',$d['authority']))throw new RuntimeException('fixture coordinates');
+   $old=umask(0077);try{file_put_contents($this->dir.'/calls.ndjson',json_encode(['intent'=>$d['intent']],JSON_THROW_ON_ERROR)."\n",FILE_APPEND|LOCK_EX);}finally{umask($old);}
+   if(is_file($this->dir.'/stop-intent')&&trim(file_get_contents($this->dir.'/stop-intent'))===$d['intent'])sleep(90);
+   return $d+['outcome'=>'verified','receipt'=>'qa140-receipt-'.$d['intent']];
+  }
+ };
+ $bridge=new \SoknaEvents\Payment\CustomerPayment($c,$ring,'qa139-dense',$gateway,fn()=>throw new RuntimeException('redirect forbidden'));
+ $state=(new \SoknaEvents\Update\Slots($root))->state();$stamp=$state['current'];header('X-Sokna-UI-Release: '.$stamp);
+ if(isset($_SERVER['HTTP_X_SOKNA_UI_RELEASE'])&&$_SERVER['HTTP_X_SOKNA_UI_RELEASE']!==$stamp)throw new RuntimeException('fixture release');
+ // This QA front controller is never included in the distributable package.
+ // Exact production auth/CSRF/ACL and mutation paths, only the transport is synthetic.
+ (new \SoknaEvents\SharedHost\PortableWeb($c,$ring,$origin,'',$root.'/sessions',$root.'/media',$cfg['dummy'],$cfg['rate'],managerReissueEnabled:true,paymentPoll:$bridge->staffRefresh(...)))->serve();
+}catch(Throwable $e){error_log('QA140 composition: '.$e->getMessage());http_response_code(503);header('Content-Type: application/json');echo '{"error":"fixture unavailable"}';}
+'''
+
+def exercise(target,port,private,php,env,sql,eid,browser,evidence,check):
+    from playwright.sync_api import expect
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    host,prefix,web,db,_=target;assert db=='sz_crm_sub' and prefix=='' and host=='crm-sub.qa.invalid'
+    user='qa140-reconcile-manager';password='Synthetic reconcile manager 1405!';actor=str(uuid.uuid4());other=str(uuid.uuid4());assert str(uuid.UUID(eid))==eid
+    # Separate test manager avoids resetting accepted IAM rate windows.
+    hashed=sp.check_output([*php,'-r','echo password_hash($argv[1],PASSWORD_ARGON2ID);',password],env=env,text=True).strip();assert re.fullmatch(r'\$argon2id\$[A-Za-z0-9$=,/+.\-]+',hashed)
+    sql(f"START TRANSACTION;INSERT INTO {db}.users VALUES('{actor}','installation','{user}','{hashed}',1,1,UTC_TIMESTAMP(6));INSERT INTO {db}.user_roles SELECT '{actor}',id FROM {db}.roles WHERE name='installation-manager';INSERT INTO {db}.event_access VALUES('{actor}','{eid}');COMMIT;")
+    images=[];checks=[];trace=[]
+    def passed(label):check('v7 staff reconcile '+label,True);checks.append(label)
+    with tempfile.TemporaryDirectory(prefix='sokna-staff-reconcile-qa-') as name:
+        fixture=Path(name);u=pwd.getpwnam('www-data');os.chown(fixture,u.pw_uid,u.pw_gid);fixture.chmod(0o700)
+        router=fixture/'router.php';router.write_text(ROUTER);router.chmod(0o644)
+        with socket.socket() as s:s.bind(('127.0.0.1',0));backend=s.getsockname()[1]
+        native_host=f'{host}:{port}'
+        class Proxy(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*a):pass
+            def forward(self):
+                url=urllib.parse.urlsplit(self.path);q=urllib.parse.parse_qs(url.query);route=q.get('route',[''])[0]
+                local=(url.path=='/api.php' and route!='release') or (url.path.startswith('/api/') and url.path!='/api/release')
+                # Native installed server supplies exact signed HTML, scripts and release identity.
+                headers={k:v for k,v in self.headers.items() if k.lower() not in ('connection','transfer-encoding','host')};headers['Host']=self.headers['Host'] if local else native_host
+                conn=http.client.HTTPConnection('127.0.0.1',backend,timeout=22) if local else http.client.HTTPSConnection('127.0.0.1',port,timeout=22,context=ssl._create_unverified_context())
+                try:
+                    conn.request(self.command,self.path,body=self.rfile.read(int(self.headers.get('Content-Length','0'))),headers=headers)
+                    r=conn.getresponse();data=r.read();self.send_response(r.status)
+                    for k,v in r.getheaders():
+                        if k.lower() not in ('connection','transfer-encoding','content-length','date','server'):self.send_header(k,v)
+                    self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+                except (OSError,http.client.HTTPException):
+                    # Only the dedicated test worker may disappear. A transport
+                    # error is not a successful or rejected financial result.
+                    try:self.send_error(502)
+                    except OSError:pass
+                finally:conn.close()
+            do_GET=forward;do_POST=forward
+        server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Proxy);origin=f'https://localhost:{server.server_port}'
+        cert=fixture/'cert.pem';key=fixture/'tls.key';sp.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
+        tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key);server.socket=tls.wrap_socket(server.socket,server_side=True);thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        worker=None;ctx=None
+        E=env|{'QA140_PRIVATE':str(private),'QA140_WEB':str(web),'QA140_FIXTURE':str(fixture),'QA140_ORIGIN':origin}
+        with (fixture/'worker.log').open('w+') as log:
+            def launch():
+                nonlocal worker
+                worker=sp.Popen(['runuser','-u','www-data','--',*php,'-S',f'127.0.0.1:{backend}',str(router)],env=E,stdout=log,stderr=log,start_new_session=True)
+                for _ in range(100):
+                    if worker.poll() is not None:raise AssertionError('dedicated worker did not start')
+                    try:
+                        with socket.create_connection(('127.0.0.1',backend),timeout=.1):return
+                    except OSError:time.sleep(.1)
+                raise AssertionError('dedicated worker unavailable')
+            def stop():
+                if worker is not None and worker.poll() is None:os.killpg(worker.pid,signal.SIGTERM);worker.wait(timeout=10)
+            def calls():return [json.loads(x)['intent'] for x in (fixture/'calls.ndjson').read_text().splitlines()] if (fixture/'calls.ndjson').exists() else []
+            try:
+                launch();ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900});ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(origin+'/') else r.abort())
+                page=ctx.new_page();page.set_default_timeout(25000);loc=lambda id:page.locator('#'+id);url=origin+'/asset.php?name=reports.html#event='+eid
+                def login():
+                    expect(loc('login')).to_be_visible();loc('username').fill(user);loc('password').fill(password);loc('login').get_by_role('button',name='ورود').click();expect(loc('work')).to_be_visible()
+                def call(op,b=None,status=200):
+                    r=page.evaluate("""async ({op,b})=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/'+op,b===null?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(b)});return [r.status,await r.json()]}""",{'op':op,'b':b});assert r[0]==status,(op,r[0],status);return r[1]
+                def shot(label,selector):
+                    e=loc(selector);e.scroll_into_view_if_needed();assert e.evaluate('e=>{const r=e.getBoundingClientRect();return r.top<innerHeight&&r.bottom>0&&document.documentElement.scrollWidth<=innerWidth+1}')
+                    f=evidence/('staff-reconcile-'+label+'.png');page.screenshot(path=str(f),animations='disabled');images.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+                def select_event(id):
+                    loc('event').select_option(id);expect(loc('event')).to_have_value(id);expect(loc('report')).to_be_visible();expect(loc('event')).to_be_enabled()
+                def open_case(case):
+                    loc('payment-load').click();row=loc('payment-rows').locator('.payment-case').filter(has_text=case['reservation_id']);expect(row).to_have_count(1);row.get_by_role('button',name='جزئیات و یادداشت بررسی').click();expect(loc('payment-detail')).to_be_visible();expect(loc('payment-detail-title')).to_be_focused()
+                def submit():
+                    f=loc('payment-reconcile-form');expect(f).to_be_visible();expect(f.get_by_role('button',name='استعلام موردی درگاه')).to_be_enabled();f.locator('[name=reconcile_username]').fill(user);f.locator('[name=reconcile_password]').fill(password);f.get_by_role('button',name='استعلام موردی درگاه').click()
+                def pending():return call('payment/reconcile-pending',{})
+                def click_confirm(id):page.once('dialog',lambda d:d.accept());loc(id).click()
+                page.goto(url);login();expect(loc('event')).to_have_value(eid);expect(loc('payment-worklist')).to_be_visible();assert call('session')['payment_poll'] is True
+                start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=5);call('manage/save',{'id':other,'version':0,'title':'رویداد مستقل پیگیری ۱۴۰','venue':'QA','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':2,'slug':'qa140-other','summary':'synthetic','price_irr':'125000'});page.reload();expect(loc('event')).to_have_value(eid);expect(loc('event')).to_be_enabled()
+                aggregate=call('report/summary',{'event':eid})['online_payments'];cases=call('payment/worklist',{'event':eid,'filter':'attention','after':None,'limit':30})['rows'];a,b,c=cases[:3]
+                matcher=re.compile(r'(?:/api/payment/reconcile(?:\?|$)|[?&]route=payment(?:%2[fF]|/)reconcile(?:&|$))')
+                open_case(a)
+                def drop_before(route):trace.append({'before':route.request.post_data_json['key']});route.abort('failed')
+                page.route(matcher,drop_before);submit();expect(loc('payment-reconcile-fence')).to_be_visible();pa=pending();assert pa['outcome']=={'state':'armed'} and pa['pending']['key']==trace[-1]['before'] and calls()==[]
+                shot('armed-390','payment-reconcile-panel');page.unroute(matcher);click_confirm('payment-reconcile-fence');expect(loc('payment-reconcile-panel')).to_be_hidden();assert pending()['pending'] is None and calls()==[];passed('abort before claim, durable fence, no provider call')
+                open_case(a);captured=[]
+                def drop_after(route):
+                    key=route.request.post_data_json['key'];r=route.fetch(timeout=20000);assert r.status==200;captured.append({'key':key,'receipt':r.json()});route.abort('failed')
+                page.route(matcher,drop_after);submit();expect(loc('payment-reconcile-ack')).to_be_visible();page.unroute(matcher);receipt=captured[0];assert calls()==[a['id']] and pending()['outcome']['receipt']==receipt['receipt'] and pending()['pending']['key']==receipt['key']
+                page.reload();expect(loc('payment-reconcile-ack')).to_be_visible();assert pending()['outcome']['receipt']==receipt['receipt'];select_event(other);expect(loc('payment-reconcile-ack')).to_be_visible();assert pending()['pending']['key']==receipt['key']
+                loc('logout').click();expect(loc('login')).to_be_visible();login();expect(loc('payment-reconcile-ack')).to_be_visible();assert pending()['outcome']['receipt']==receipt['receipt'] and calls()==[a['id']];shot('committed-390','payment-reconcile-panel');passed('abort after commit, reload, event change and new login recover exact receipt without call')
+                sql(f"START TRANSACTION;DELETE FROM {db}.event_access WHERE user_id='{actor}' AND event_id='{eid}';UPDATE {db}.users SET auth_epoch=auth_epoch+1 WHERE id='{actor}';COMMIT;")
+                page.reload();expect(loc('login')).to_be_visible();login();expect(loc('payment-reconcile-panel')).to_be_visible();assert pending()=={'pending':None,'restricted':True,'outcome':None};expect(loc('payment-reconcile-context')).to_be_hidden();assert receipt['key'] not in loc('payment-reconcile-panel').inner_text();shot('restricted-390','payment-reconcile-panel')
+                sql(f"START TRANSACTION;INSERT INTO {db}.event_access VALUES('{actor}','{eid}');UPDATE {db}.users SET auth_epoch=auth_epoch+1 WHERE id='{actor}';COMMIT;")
+                page.reload();expect(loc('login')).to_be_visible();login();expect(loc('payment-reconcile-ack')).to_be_visible();assert pending()['outcome']['receipt']==receipt['receipt'];loc('payment-reconcile-ack').click();expect(loc('payment-reconcile-panel')).to_be_hidden();select_event(eid);passed('real epoch and scope revocation hide receipt; restoration reads exact same result')
+                open_case(b);flag=fixture/'stop-intent';flag.write_text(b['id']);flag.chmod(0o644);submit()
+                deadline=time.monotonic()+15
+                while calls()!=[a['id'],b['id']] and time.monotonic()<deadline:page.wait_for_timeout(100)
+                assert calls()==[a['id'],b['id']];stop();assert worker.poll() is not None;flag.unlink();launch();page.reload();expect(loc('payment-reconcile-defer')).to_be_visible();pb=pending();assert pb['outcome']=={'state':'unknown'} and pb['pending']['intent']==b['id'];expect(loc('payment-reconcile-fence')).to_be_hidden();shot('claimed-390','payment-reconcile-panel')
+                click_confirm('payment-reconcile-defer');expect(loc('payment-deferred')).to_be_visible();expect(loc('payment-reconcile-panel')).to_be_hidden();assert pending()['pending'] is None and call('payment/reconcile-deferred',{'event':eid,'after':None})['items'][0]['outcome']=={'state':'unknown'};shot('deferred-390','payment-deferred-title');passed('actual isolated process stopped after claim; deferred UNKNOWN persists and no false receipt')
+                open_case(b);expect(loc('payment-reconcile-form').get_by_role('button',name='استعلام موردی درگاه')).to_be_disabled();call('payment/reconcile-begin',{'event':eid,'intent':b['id'],'key':uuid.uuid4().hex,'resolve':False,'reason':''},409);assert calls()==[a['id'],b['id']]
+                open_case(c);submit();expect(loc('payment-reconcile-ack')).to_be_visible();assert pending()['outcome']['state']=='completed';loc('payment-reconcile-ack').click();expect(loc('payment-reconcile-panel')).to_be_hidden();assert calls()==[a['id'],b['id'],c['id']];assert call('payment/reconcile-deferred',{'event':eid,'after':None})['items'][0]['pending']['key']==pb['pending']['key']
+                assert int(call('report/summary',{'event':eid})['online_payments']['receipts_irr'])==int(aggregate['receipts_irr'])+250000
+                assert sql(f"SELECT COUNT(*) FROM {db}.payment_entries WHERE reservation_id='{b['reservation_id']}'")=='0';assert sql(f"SELECT COUNT(*) FROM {db}.tickets WHERE reservation_id='{b['reservation_id']}'")=='0';assert sql(f"SELECT COUNT(*) FROM {db}.idempotency_records WHERE scope='staff-payment-operation' AND actor_key='{actor}' AND status='in_progress'")=='1'
+                stored=page.evaluate('JSON.stringify([localStorage,sessionStorage])');assert password not in stored and pb['pending']['key'] not in stored and receipt['key'] not in stored
+                page.set_viewport_size({'width':1440,'height':900});shot('deferred-1440','payment-deferred-title');passed('same case blocked, unrelated verification proceeds, exactly two credits and three synthetic calls')
+            except BaseException:
+                log.flush();log.seek(0);print('QA140 isolated worker tail',log.read()[-4000:],flush=True);raise
+            finally:
+                if ctx:ctx.close()
+                stop();server.shutdown();server.server_close();thread.join(timeout=3)
+    return {'checks':checks,'visual':images,'provider_calls':3,'real_provider_calls':0,'scope':'exact installed v7 UI and business classes; isolated QA PortableWeb composition with synthetic transport; no live qualification','production_authorized':False}
