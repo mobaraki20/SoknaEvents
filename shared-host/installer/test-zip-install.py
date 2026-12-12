@@ -347,7 +347,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    v3_receipt['restored']=restore_exercise(v3_restore,request,fields,tablecount,root,check,archive,bp)
    if media_targets:
     from test_routine_migration import exercise_media_zip
-    v3_receipt['media_zip']=exercise_media_zip(media_package,media_inventory,media_targets,request,fields,tablecount,root,check,httpsport)
+    v3_receipt['media_zip']=exercise_media_zip(media_package,media_inventory,media_targets,request,fields,tablecount,root,check,httpsport,sql)
    if v3_browser:
     visual_dir=report.parent/'v3-visual';browser_exercise(httpsport,fields,v3_browser,check,evidence=visual_dir,routine_package=v3_package);v3_receipt['browser_destinations']=[m[2] for m in v3_browser]
     v3_receipt['routine_visual']=[{'name':p.name,'sha256':digest(p.read_bytes())} for p in sorted(visual_dir.glob('*-routine-*.png'))];check('actual routine browser evidence for both destinations',len(v3_receipt['routine_visual'])==42)

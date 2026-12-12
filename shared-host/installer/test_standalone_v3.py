@@ -1284,6 +1284,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 scope_shot('scoped-registration-ticket','#ticket-card h2')
                 expect(p.locator('#ticket-link-actions')).to_be_visible(timeout=15000)
                 p.locator('#ticket-template-options summary').click()
+                expect(p.locator('#ticket-template-save')).to_be_hidden()
                 preview=p.locator('#ticket-message-preview').inner_text()
                 link=preview.split('بلیت اختصاصی: ',1)[1].splitlines()[0]
                 parts=urllib.parse.urlsplit(link)
@@ -1314,6 +1315,11 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 wa=p.evaluate('window.__wa');assert len(wa)==1 and wa[0][1:]==['_blank','noopener,noreferrer']
                 print('WA_DIALOG_WITNESS '+json.dumps({'dialogs':dialogs,'cancel_open_count':0,'accept_open_count':len(wa)},ensure_ascii=False),flush=True)
                 wu=urllib.parse.urlsplit(wa[0][0]);assert wu.scheme=='https' and wu.netloc=='wa.me' and urllib.parse.parse_qs(wu.query)['text']==[preview]
+                share=scoped_api('ticket/link',{'event':eid,'reservation':scoped_res});assert share['manual']==[] and share['template_editable'] is False
+                scoped_api('ticket/template-save',{'revision':share['template_revision'],'template':'{{ticket_url}}'},403)
+                p.locator('#ticket-manual-options summary').click();p.locator('#ticket-manual-channel').select_option('whatsapp');p.once('dialog',lambda d:d.dismiss());p.locator('#ticket-manual-save').click();assert scoped_api('ticket/link',{'event':eid,'reservation':scoped_res})['manual']==[]
+                p.once('dialog',lambda d:d.accept());p.locator('#ticket-manual-save').click();expect(p.locator('#ticket-manual-list')).to_contain_text('واتساپ');expect(p.locator('#ticket-manual-status')).to_contain_text('تحویل توسط سرویس تأیید نشده است')
+                assert len(scoped_api('ticket/link',{'event':eid,'reservation':scoped_res})['manual'])==1
                 guest=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
                 try:
                     g=guest.new_page();g.goto(link)

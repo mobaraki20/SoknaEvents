@@ -13,7 +13,7 @@ def media_fixture_png():
     pixels=b''.join(b'\x00'+bytes(v for x in range(w) for v in (30+x,70+y,150)) for y in range(h))
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
 
-def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,check,port):
+def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,check,port,sql):
     """Use the exact new-profile signed standalone ZIP, not the migration scratch installation."""
     from test_standalone_v3 import exercise,restore_exercise
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
@@ -51,14 +51,74 @@ def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,
         st,raw,_=request(target[0],path('media/image')+'&id='+mid,extra=auth);assert st==200 and raw.startswith(bytes.fromhex('ffd8'))
         return {'media':media,'public':public,'image_sha256':sha(raw),'ticket':api('ticket/retrieve',{'event':event,'reservation':res}),'finance':api('report/summary',{'event':event})['finance']}
     before=projection(source,api,auth,path)
+    # Durable template and manual attestation must survive real encrypted restore.
+    body={'event':event,'reservation':res}
+    share=api('ticket/link',body);assert share['template_editable'] is True and share['manual']==[] and share['proof']!=before['ticket']['token']
+    template='پیام آزمایشی پایدار برای {{first_name}}\n{{event_title}}\n{{ticket_url}}'
+    saved=api('ticket/template-save',{'revision':share['template_revision'],'template':template});assert saved['revision']==share['template_revision']+1 and saved['template']==template
+    for invalid in ('{{unknown}} {{ticket_url}}','بدون لینک','{{ticket_url}} {{ticket_url}}'):
+        st,_,_=request(host,path('ticket/template-save'),extra=auth,jsonbody={'revision':saved['revision'],'template':invalid});assert st==400
+    st,_,_=request(host,path('ticket/template-save'),extra=auth,jsonbody={'revision':share['template_revision'],'template':template});assert st==409
+    manual=body|{'ticket_id':share['ticket_id'],'channel':'whatsapp','confirmed':True}
+    st,_,_=request(host,path('ticket/manual-record'),extra=auth,jsonbody=manual|{'confirmed':False});assert st==400
+    assert api('ticket/link',body)['manual']==[]
+    recorded=api('ticket/manual-record',manual);assert recorded['ticket_id']==share['ticket_id'] and len(recorded['manual'])==1 and recorded['manual'][0]['channel']=='whatsapp' and recorded['manual'][0]['status']=='reported_sent'
+    assert api('ticket/manual-record',manual)==recorded
+    saved_share=api('ticket/link',body);assert saved_share['template']==template and saved_share['template_revision']==saved['revision'] and saved_share['manual']==recorded['manual']
+    assert api('public/brand').get('ticket_template') is None and 'template' not in api('public/brand')
     bp='Synthetic media ZIP restore 1405!'
     st,backup,h=request(host,path('maintenance/backup'),{'csrf':auth['X-CSRF-Token'],'username':cfg['admin_user'],'password':cfg['admin_password'],'backup_password':bp,'mode':'fresh'},extra={'Cookie':auth['Cookie']})
     assert st==200 and backup.startswith(b'SOKNA-SKB1\n') and sha(backup)==h['X-Backup-SHA256']
     assert restore_exercise(dest,request,fields,tablecount,root,check,backup,bp) is True
     _,ra,rt,rp=client(dest);after=projection(dest,ra,rt,rp)
     assert before==after and sha((root(dest[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']
+    restored_share=ra('ticket/link',body);assert restored_share==saved_share
+    check('persistent private template and explicit manual attestation survive encrypted independent restore; stale template, invalid placeholders and duplicate receipt controlled',True)
+    # Verify live public invalidation on a separate restored synthetic installation.
+    dh=dest[0];cfg=fields(dest[3]);st,raw,h=request(dh,rp('session'));assert st==200 and json.loads(raw)['authenticated'] is False
+    guest={'Cookie':h['Set-Cookie'].split(';')[0],'X-CSRF-Token':json.loads(raw)['csrf']}
+    def linked(link,status):
+        payload={k:link[k] for k in ('event','reservation','proof')}
+        st,raw,h=request(dh,rp('public/ticket-link'),extra=guest,jsonbody=payload);assert st==status,(st,status,raw[:160])
+        if status==200:assert 'no-store' in h['Cache-Control']
+        return json.loads(raw)
+    assert linked(restored_share,200)==before['ticket']
+    mg=ra('ticket/manage',body);assert mg['can_reissue'] is True
+    replacement=ra('ticket/reissue-authorized',body|{'ticket_version':mg['ticket_version'],'reason':'آزمون ابطال لینک','key':uuid.uuid4().hex,'username':cfg['admin_user'],'password':cfg['admin_password']})
+    newer=ra('ticket/link',body);assert replacement['ticket_id']==newer['ticket_id'] and newer['ticket_id']!=restored_share['ticket_id'] and newer['proof']!=restored_share['proof'] and newer['manual']==[]
+    assert linked(restored_share,404)=={'error':'not_found'}
+    assert linked(newer,200)==ra('ticket/retrieve',body)
+    st,_,_=request(dh,rp('ticket/manual-record'),extra=rt,jsonbody=manual);assert st==400
+    # Second reservation tests cancel + refund and third tests complete admission.
+    def sold():
+        r=ra('hold',{'event':event,'type':typ,'first':'نمونه','last':'ابطال','phone':None,'source':'in_person','quantity':1,'key':uuid.uuid4().hex})['reservation_id']
+        ra('confirm',{'event':event,'reservation':r,'amount_irr':'650000','method':'cash','reference':None,'key':uuid.uuid4().hex})
+        return {'event':event,'reservation':r}
+    cancelled=sold();cancelled_link=ra('ticket/link',cancelled);assert linked(cancelled_link,200)['reservation']==cancelled['reservation']
+    info=ra('adjustment/detail',cancelled);assert info['can_cancel'] is True
+    outcome=ra('adjustment/change',cancelled|{'version':info['version'],'operation':'cancel','reason':'آزمون لغو','key':uuid.uuid4().hex});assert outcome['status']=='cancelled'
+    assert linked(cancelled_link,404)=={'error':'not_found'}
+    info=ra('adjustment/detail',cancelled);assert info['can_refund'] is True
+    refund=ra('adjustment/change',cancelled|{'version':info['version'],'operation':'refund','amount_irr':'650000','method':'cash','reason':'آزمون برگشت','key':uuid.uuid4().hex});assert refund['recorded_irr']=='650000'
+    assert linked(cancelled_link,404)=={'error':'not_found'}
+    admitted=sold();admitted_link=ra('ticket/link',admitted);admitted_material=ra('ticket/retrieve',admitted)
+    # Only the disposable test clock is set via SQL; acceptance remains through real QR API.
+    assert dest[3]=='sz_media_zip_restore' and re.fullmatch('[a-f0-9-]{36}',event)
+    sql("UPDATE sz_media_zip_restore.events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE,admission_to=UTC_TIMESTAMP(6)+INTERVAL 10 MINUTE WHERE id='"+event+"'")
+    assert ra('qr/preview',{'event':event,'token':admitted_material['token']})['status']=='valid'
+    used=ra('qr/admit',{'event':event,'token':admitted_material['token'],'quantity':1,'key':uuid.uuid4().hex,'expected_admitted':0});assert used['remaining']==0
+    assert linked(admitted_link,404)=={'error':'not_found'}
+    # End boundary fixture on the same isolated event, after verifying the still-active replacement.
+    assert linked(newer,200)['reservation']==res
+    sql("UPDATE sz_media_zip_restore.events SET starts_at=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,ends_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,registration_from=NULL,registration_to=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,admission_from=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,admission_to=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR WHERE id='"+event+"'")
+    assert linked(newer,404)=={'error':'not_found'}
+    # 9 public link requests above; verify the independent 30-per-window bound.
+    attempts=9
+    for _ in range(30-attempts):assert linked(newer,404)=={'error':'not_found'}
+    assert linked(newer,429)=={'error':'rate_limit'}
+    check('actual secure link invalidated by reissue, cancel/refund, complete admission and event end; rate limit enforced; old manual status not transferred',True)
     check('actual new-profile ZIP clean install and independent encrypted ZIP restore retain metadata, JPEG, ticket and finance',True)
-    receipt.update({'schema_profile':inv['schema_profile'],'schema_sha256':inv['schema_sha256'],'restored':True,'backup_sha256':sha(backup),'image_sha256':before['image_sha256'],'metadata_preserved':True,'ticket_preserved':True,'finance_preserved':True})
+    receipt.update({'schema_profile':inv['schema_profile'],'schema_sha256':inv['schema_sha256'],'restored':True,'backup_sha256':sha(backup),'image_sha256':before['image_sha256'],'metadata_preserved':True,'ticket_preserved':True,'finance_preserved':True,'template_and_manual_preserved':True,'link_lifecycle_and_rate_limit':True})
     return receipt
 
 def verify_media_install_restore(root,cfg,schema_hash,event,reservation,php,env,check):
