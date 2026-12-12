@@ -51,11 +51,15 @@ function quote(){complimentaryMode();discountMode();const t=selectedType(),q=sel
 
 async function readCatalog(initial){const event=selected,e=events.find(x=>x.id===event);if(!auth||!e)throw Error('catalog event');try{const d=await api('api/registration/catalog',{event});if(!Array.isArray(d.types)||d.types.length>500||d.types.some(t=>!uuid.test(t.id)||typeof t.name!=='string'||typeof t.price_irr!=='string'||!amount.test(t.price_irr)||BigInt(t.price_irr)>1000000000000n)||new Set(d.types.map(t=>t.id)).size!==d.types.length)throw Error('catalog');if(!initial&&!d.seating)throw Error('missing seat catalog');const oldType=$('type').value;types=d.types;seatMode(d.seating||null);$('type').replaceChildren(...types.map(t=>new Option(t.name+' — '+money(t.price_irr),t.id)));if(!initial&&types.some(t=>t.id===oldType))$('type').value=oldType;const open=['scheduled','active'].includes(e.status)&&e.registration_status==='open';$('event-state').textContent=open?(types.length?'ثبت‌نام باز است؛ بررسی نهایی با سرور.':'ثبت‌نام باز است، اما تعرفه قابل فروش وجود ندارد.'):'ثبت‌نام بسته یا متوقف است.';show('hold',open&&types.length>0);show('sale-panel',open&&types.length>0);show('jump-sale',open&&types.length>0);catalogRetry=null;quote();}catch(ex){if(auth&&selected===event){catalogRetry={event,initial};readState();ex.registrationReadHandled=true;}throw ex;}}
 let contactGeneration=0,contactState=null,contactPending=null,contactPendingReady=false,contactRestricted=false;
+const contactPageSize=8;
+function focusContactReview(){if(!auth||document.hidden||$('contact-review').hidden)return;const heading=$('contact-review-heading');heading.focus({preventScroll:true});heading.scrollIntoView({block:'center',behavior:'instant'});}
 function contactReviewView(){
  const m=contactPending,blocked=!contactPendingReady||!!m||contactRestricted;
  show('contact-review',auth&&(!!m||contactRestricted||!contactPendingReady));
- const status=$('contact-review-status');$('contact-review-context').textContent=m?((m.scope==='contact-save'?'ذخیره پرونده':'تغییر پیوند')+(events.find(e=>e.id===m.event)?' · '+events.find(e=>e.id===m.event).title:'')):'';status.textContent=contactRestricted?'درخواست قبلی خارج از مجوز فعلی است؛ مسئول مجاز باید آن را بررسی کند.':m?(m.outcome.state==='committed'?'ثبت قبلی قطعی است. پیش از تغییر جدید، پیگیری آن را پایان دهید.':'نتیجه درخواست قبلی نامشخص است؛ نبود رسید، دلیل ثبت‌نشدن نیست.'):!contactPendingReady?'وضعیت درخواست‌های مخاطب هنوز تأیید نشده است.':'';
+ const status=$('contact-review-status');$('contact-review-context').textContent=m?((m.scope==='contact-save'?'ذخیره پرونده':'تغییر پیوند')+(events.find(e=>e.id===m.event)?' · '+events.find(e=>e.id===m.event).title:'')):'';status.textContent=contactRestricted?'مجوز عملیات قبلی در دسترس نیست. از مدیر بخواهید دسترسی لازم را بازگرداند؛ سپس همین نتیجه را بررسی کنید. درخواست قبلی حذف نشده است.':m?(m.outcome.state==='committed'?'ثبت قبلی قطعی است. پیش از تغییر جدید، پیگیری آن را پایان دهید.':'نتیجه درخواست قبلی نامشخص است؛ نبود رسید، دلیل ثبت‌نشدن نیست.'):!contactPendingReady?'وضعیت درخواست‌های مخاطب هنوز تأیید نشده است.':'';
  show('contact-review-finish',!!m&&m.outcome.state==='committed');show('contact-review-fence',!!m&&m.outcome.state==='unknown');
+ const local=auth&&blocked&&!!contactState&&contactState.canCreate===true;
+ show('contact-review-inline',local);$('contact-review-inline-status').textContent=local?status.textContent:'';
  for(const id of ['contact-profile-create','contact-profile-edit','contact-profile-save'])$(id).disabled=busy||blocked;
  document.querySelectorAll('.contact-link-action,.contact-unlink-action').forEach(e=>e.disabled=busy||blocked);
 }
@@ -90,6 +94,7 @@ async function writeContact(st,scope,body){
  return r;
 }
 $('contact-review-check').onclick=()=>run(async()=>{await refreshContactPending();});
+$('contact-review-jump').onclick=focusContactReview;
 async function finishContactReview(fence){
  const m=contactPending;if(!auth||!m||busy)return;
  if(!confirm(fence?'درخواست قبلی فقط در صورت ثبت‌نشدن به‌طور قطعی مسدود شود؟ اگر قبلاً ثبت شده، نتیجه ثبت حفظ می‌شود.':'پیگیری ثبت قطعی پایان یابد؟'))return;
@@ -107,7 +112,7 @@ $('contact-review-finish').onclick=()=>finishContactReview(false);
 $('contact-review-fence').onclick=()=>finishContactReview(true);
 function normalizeContactPhone(value){const p=digits(value.trim());if(/^09[0-9]{9}$/.test(p))return '+98'+p.slice(1);if(/^\+989[0-9]{9}$/.test(p))return p;if(/^(?:0098|98)9[0-9]{9}$/.test(p))return '+'+p.replace(/^00/,'');return null;}
 function contactPhone(){return normalizeContactPhone($('phone').value);}
-function clearContact(){++contactGeneration;contactState=null;clearProfiles();$('contact-rows').replaceChildren();$('contact-status').textContent='';show('contact-more',false);show('contact-history',false);}
+function clearContact(){++contactGeneration;contactState=null;show('contact-review-inline',false);$('contact-review-inline-status').textContent='';clearProfiles();$('contact-rows').replaceChildren();$('contact-status').textContent='';show('contact-more',false);show('contact-history',false);}
 $('phone').addEventListener('input',clearContact);
 $('contact-close').onclick=()=>{clearContact();$('contact-lookup').focus();};
 function contactLabel(x){return x.first+' '+x.last;}
@@ -129,17 +134,17 @@ function profileCurrent(state){return !!state&&auth&&contactState===state&&selec
 function validProfile(c){return c&&uuid.test(c.id)&&typeof c.first==='string'&&typeof c.last==='string'&&typeof c.phone==='string'&&/^\+989[0-9]{9}$/.test(c.phone)&&Number.isSafeInteger(c.version)&&c.version>0&&typeof c.editable==='boolean'&&(c.origin_title===null||typeof c.origin_title==='string');}
 function profileKey(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');}
 function clearProfiles(){for(const id of ['contact-profile-panel','contact-profile-detail','contact-profile-editor','contact-profile-more','contact-profile-previous','contact-profile-create','contact-profile-edit','contact-profile-history-more'])show(id,false);for(const id of ['contact-profile-list','contact-profile-history'])$(id).replaceChildren();for(const id of ['contact-profile-status','contact-profile-name','contact-profile-number','contact-profile-context','contact-profile-page'])$(id).textContent='';for(const id of ['contact-profile-first','contact-profile-last','contact-profile-phone'])$(id).value='';}
-function syncContactLinks(){document.querySelectorAll('.contact-link-action').forEach(el=>el.hidden=!(contactState?.profile&&contactState.canCreate));contactReviewView();}
+function syncContactLinks(){for(const b of $('contact-profile-list').querySelectorAll('button'))b.setAttribute('aria-pressed',String(contactState?.profile?.id===b.dataset.contactId));document.querySelectorAll('.contact-link-action').forEach(el=>el.hidden=!(contactState?.profile&&contactState.canCreate));contactReviewView();}
 function closeContactProfile(){if(contactState){contactState.profile=null;contactState.profileDraft=null;contactState.profileHistoryNext=null;}show('contact-profile-detail',false);show('contact-profile-editor',false);$('contact-profile-history').replaceChildren();syncContactLinks();}
 async function loadProfiles(state,more=false,back=false){
  if(!profileCurrent(state)||more&&!state.profileNext||back&&(!state.profileTrail||state.profileTrail.length<2))return;
  const trail=state.profileTrail||[null],after=more?state.profileNext:back?trail.at(-2):null;
- try{const d=await api('api/registration/contact-profiles',{event:state.event,phone:state.phone,after},true);
+ try{const d=await api('api/registration/contact-profiles',{event:state.event,phone:state.phone,after,limit:contactPageSize},true);
  if(!profileCurrent(state))return;
- if(typeof d.available!=='boolean'||typeof d.can_create!=='boolean'||!Array.isArray(d.profiles)||d.profiles.length>50||d.profiles.some(c=>!validProfile(c)||c.phone!==state.phone)||d.next!==null&&!uuid.test(d.next))throw Error('profile list');
- if(!validPageOrder(d.profiles,after)||d.next!==null&&(d.profiles.length!==50||d.next!==d.profiles.at(-1).id))throw Error('profile cursor');
+ if(typeof d.available!=='boolean'||typeof d.can_create!=='boolean'||!Array.isArray(d.profiles)||d.profiles.length>contactPageSize||d.profiles.some(c=>!validProfile(c)||c.phone!==state.phone)||d.next!==null&&!uuid.test(d.next))throw Error('profile list');
+ if(!validPageOrder(d.profiles,after)||d.next!==null&&(d.profiles.length!==contactPageSize||d.next!==d.profiles.at(-1).id))throw Error('profile cursor');
  show('contact-profile-panel',d.available);if(!d.available)return;state.canCreate=d.can_create;state.profileNext=d.next;state.profileTrail=more?[...trail,after]:back?trail.slice(0,-1):[null];show('contact-profile-create',d.can_create);show('contact-profile-more',!!d.next);show('contact-profile-previous',state.profileTrail.length>1);$('contact-profile-page').textContent='صفحه '+fmt(state.profileTrail.length)+' · '+fmt(d.profiles.length)+' پرونده';
- const list=$('contact-profile-list');list.replaceChildren(...d.profiles.map(c=>{const b=document.createElement('button');b.type='button';b.className='btn';const name=document.createElement('span'),context=document.createElement('small');name.textContent=c.first+' '+c.last;context.textContent=c.origin_title||'پرونده مرتبط با رویداد مجاز';b.append(name,context);b.onclick=()=>run(()=>readContactProfile(state,c.id));return b;}));
+ const list=$('contact-profile-list');list.replaceChildren(...d.profiles.map(c=>{const b=document.createElement('button');b.type='button';b.className='btn';b.dataset.contactId=c.id;b.setAttribute('aria-pressed',String(state.profile?.id===c.id));const name=document.createElement('span'),context=document.createElement('small');name.textContent=c.first+' '+c.last;context.textContent=c.origin_title||'پرونده مرتبط با رویداد مجاز';b.append(name,context);b.onclick=()=>run(()=>readContactProfile(state,c.id));return b;}));
  $('contact-profile-status').textContent=d.profiles.length?'پرونده را با نام و سوابق صریح آن تطبیق دهید.':'برای این شماره پرونده مستقلی در محدوده مجاز پیدا نشد.';syncContactLinks();
  }catch{if(profileCurrent(state)){show('contact-profile-panel',true);$('contact-profile-list').replaceChildren();show('contact-profile-create',false);show('contact-profile-more',false);show('contact-profile-previous',false);$('contact-profile-page').textContent='';$('contact-profile-status').textContent='دریافت پرونده‌ها ممکن نشد؛ جست‌وجوی سوابق شماره را دوباره انجام دهید.';}}
 }
@@ -169,7 +174,7 @@ async function saveContactProfile(){
  if(!confirm(d.body?'همان درخواست ذخیره قبلی با شناسه ثابت بررسی شود؟':'این اطلاعات در پرونده مستقل مخاطب ذخیره شود؟'))return;
  d.body=body;
  try{const r=await writeContact(st,'contact-save',body);if(!profileCurrent(st)||st.profileDraft!==d)return;if(r.id!==d.id||r.version!==d.version+1)throw Error('receipt');st.profileDraft=null;show('contact-profile-editor',false);for(const id of ['contact-profile-first','contact-profile-last','contact-profile-phone'])$(id).value='';$('contact-profile-status').textContent='پرونده ذخیره شد؛ در حال بازخوانی اطلاعات…';await loadProfiles(st);await readContactProfile(st,d.id);if(profileCurrent(st)){$('contact-profile-status').textContent=st.profile?.id===r.id&&st.profile?.version>=r.version?'پرونده ذخیره شد؛ اطلاعات تاریخی رزروها تغییر نکرد.':'ثبت پرونده قطعی است؛ بازخوانی اطلاعات کامل نشد. فقط جست‌وجو را دوباره انجام دهید.';}}
- catch(e){if(auth)await refreshContactPending();if(profileCurrent(st))$('contact-profile-status').textContent='نتیجه ذخیره را از بخش پیگیری درخواست مخاطب بررسی کنید. تا تعیین تکلیف، پرونده جدید نسازید.';}
+ catch(e){if(auth)await refreshContactPending();if(profileCurrent(st))$('contact-profile-status').textContent='نتیجه ذخیره را از بخش پیگیری درخواست مخاطب بررسی کنید. تا تعیین تکلیف، پرونده جدید نسازید.';focusContactReview();}
 }
 async function changeContactLink(x,remove){
  const st=contactState,c=st?.profile;if(!contactWriteAllowed()||!profileCurrent(st)||!c||!st.canCreate)return;
@@ -184,7 +189,7 @@ async function changeContactLink(x,remove){
  $('contact-profile-status').textContent='در حال ثبت تغییر پیوند…';const result=await writeContact(st,'contact-link',{event:x.event,reservation:x.id,contact:desired,previous,confirmed:true,key:profileKey()});
  if(!profileCurrent(st)||st.profile!==c)return;if(result.reservation!==x.id||result.contact!==desired)throw Error('link receipt');
  await readContactProfile(st,c.id);if(profileCurrent(st))$('contact-profile-status').textContent='تغییر پیوند ثبت شد؛ هیچ رزرو یا تراکنش جدیدی ایجاد نشد.';
- }catch{if(auth)await refreshContactPending();if(profileCurrent(st))$('contact-profile-status').textContent='نتیجه تغییر پیوند را در بخش پیگیری درخواست مخاطب بررسی کنید.';}
+ }catch{if(auth)await refreshContactPending();if(profileCurrent(st))$('contact-profile-status').textContent='نتیجه تغییر پیوند را در بخش پیگیری درخواست مخاطب بررسی کنید.';focusContactReview();}
 }
 $('contact-profile-more').onclick=()=>run(()=>loadProfiles(contactState,true)).then(()=>{if(profileCurrent(contactState))$('contact-profile-page').focus();});
 $('contact-profile-previous').onclick=()=>run(()=>loadProfiles(contactState,false,true)).then(()=>{if(profileCurrent(contactState))$('contact-profile-page').focus();});

@@ -82,3 +82,31 @@
 #contact-profile-name{scroll-margin-block-start:96px}#contact-profile-name:focus-visible,#contact-profile-page:focus-visible{outline:2px solid var(--sc-focus);outline-offset:3px}
 #contact-profile-detail{border:1px solid var(--sc-border);border-radius:var(--sc-radius-sm);padding:10px;background:var(--sc-surface-subtle)}
 @media(max-width:560px){#contact-profile-history,#contact-rows{max-height:18rem}#contact-profile-detail{padding:8px}#contact-review .btn{white-space:normal;max-width:100%}}
+
+/* CRM: actions are before results, selected identity remains independent of the sale draft. */
+#contact-review-heading{scroll-margin-block-start:96px}
+#contact-review-heading:focus-visible{outline:2px solid var(--sc-focus);outline-offset:3px}
+#contact-review-inline{padding:8px;gap:6px;border-inline-start:3px solid var(--sc-brand)}
+#contact-review-inline .btn{justify-self:start;white-space:normal}
+.contact-profile-toolbar,.contact-profile-pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.contact-profile-toolbar{justify-content:space-between}
+.contact-profile-pager{justify-content:flex-start}
+.contact-profile-layout{display:grid;min-width:0;gap:8px;align-items:start}
+#contact-profile-list{grid-template-columns:repeat(2,minmax(0,1fr));max-height:none;overflow:visible}
+#contact-profile-list .btn{min-width:0;min-height:44px}
+#contact-profile-list .btn[aria-pressed=true]{border-color:var(--sc-brand);box-shadow:inset 0 0 0 1px var(--sc-brand)}
+#contact-profile-list:empty{display:none}
+#contact-profile-detail,#contact-profile-editor{max-width:none;min-width:0}
+@media(min-width:1050px){
+ .contact-profile-layout:has(#contact-profile-detail:not([hidden])),.contact-profile-layout:has(#contact-profile-editor:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
+ .contact-profile-layout:has(#contact-profile-detail:not([hidden])) #contact-profile-list,.contact-profile-layout:has(#contact-profile-editor:not([hidden])) #contact-profile-list{grid-template-columns:1fr}
+ #contact-profile-editor{grid-column:2}
+ .contact-profile-layout:not(:has(#contact-profile-detail:not([hidden]))):not(:has(#contact-profile-editor:not([hidden]))){grid-template-columns:1fr}
+}
+@media(max-width:560px){
+ #contact-profile-list{grid-template-columns:repeat(2,minmax(0,1fr));max-height:12rem;overflow:auto;overscroll-behavior:contain}
+ #contact-profile-list .btn{padding:6px 7px;font-size:var(--sc-text-sm)}
+ .contact-profile-toolbar{align-items:flex-start;gap:4px}
+ .contact-profile-pager{width:100%;justify-content:space-between}
+ #contact-profile-detail,#contact-profile-editor{padding:8px}
+}

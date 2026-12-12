@@ -366,9 +366,20 @@ def exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,ev
                     expect(loc('contact-profile-editor')).to_be_hidden();expect(loc('contact-profile-edit')).to_be_enabled();expect(loc('contact-profile-name')).to_be_focused();expect(loc('contact-review')).to_be_hidden()
                     shot('saved')
                     check(f'CRM installed browser {width}: create and edit independent dossier, Enter safe, no hold or confirmation',True)
-                    loc('phone').fill(dense_phone);loc('contact-lookup').click();expect(loc('contact-profile-list').get_by_role('button')).to_have_count(50);expect(loc('contact-profile-more')).to_be_enabled();expect(loc('contact-profile-previous')).to_be_hidden();first=loc('contact-profile-list').get_by_role('button').all_text_contents();assert len(set(first))==50
-                    shot('dense-first');loc('contact-profile-more').click();expect(loc('contact-profile-list').get_by_role('button')).to_have_count(1);expect(loc('contact-profile-previous')).to_be_enabled();expect(loc('contact-profile-more')).to_be_hidden();expect(loc('contact-profile-page')).to_be_focused();last=loc('contact-profile-list').get_by_role('button').all_text_contents();assert last[0] not in first
-                    loc('contact-profile-list').get_by_role('button').click();expect(loc('contact-profile-name')).to_be_focused();expect(loc('contact-profile-name')).to_be_in_viewport();loc('contact-profile-previous').click();expect(loc('contact-profile-list').get_by_role('button')).to_have_count(50);assert loc('contact-profile-list').get_by_role('button').all_text_contents()==first
+                    loc('phone').fill(dense_phone);loc('contact-lookup').click();buttons=loc('contact-profile-list').get_by_role('button')
+                    expect(buttons).to_have_count(8);expect(loc('contact-profile-more')).to_be_enabled();expect(loc('contact-profile-previous')).to_be_hidden()
+                    first=buttons.all_text_contents();seen=list(first);assert len(set(first))==8
+                    shot('dense-first')
+                    for count in (8,8,8,8,8,3):
+                        loc('contact-profile-more').click();expect(buttons).to_have_count(count);expect(loc('contact-profile-page')).to_be_focused();expect(loc('contact-profile-page')).to_be_in_viewport()
+                        seen+=buttons.all_text_contents()
+                    assert len(seen)==51 and len(set(seen))==51
+                    expect(loc('contact-profile-more')).to_be_hidden();expect(loc('contact-profile-previous')).to_be_enabled()
+                    buttons.first.click();expect(loc('contact-profile-name')).to_be_focused();expect(loc('contact-profile-name')).to_be_in_viewport();expect(buttons.first).to_have_attribute('aria-pressed','true')
+                    for _ in range(6):
+                        loc('contact-profile-previous').click();expect(buttons).to_have_count(8)
+                    assert buttons.all_text_contents()==first
+                    expect(loc('contact-profile-previous')).to_be_hidden()
                     check(f'CRM installed browser {width}: 51 profiles, bounded next/previous, visible selected history focus',True)
                     if width in (320,390):
                         exercise_uncertain_crm(page,ctx,url,cfg,a,b,api,width,check,shot)
@@ -406,14 +417,14 @@ def exercise_uncertain_crm(page,ctx,url,cfg,event,other,api,width,check,shot):
             loc('contact-lookup').click();expect(loc('contact-profile-create')).to_be_enabled();loc('contact-profile-create').click()
             loc('contact-profile-first').fill('نام خصوصی آزمون قطع پاسخ');loc('contact-profile-last').fill('پرونده نامطمئن')
         page.route(matcher,lose);page.once('dialog',lambda d:d.accept());loc('contact-profile-save').click()
-        expect(loc('contact-review')).to_be_visible();expect(loc('contact-review-finish' if committed else 'contact-review-fence')).to_be_enabled();assert len(captured)==1
+        expect(loc('contact-review')).to_be_visible();expect(loc('contact-review-finish' if committed else 'contact-review-fence')).to_be_enabled();expect(loc('contact-review-heading')).to_be_focused();expect(loc('contact-review-heading')).to_be_in_viewport();assert len(captured)==1
         page.unroute(matcher,lose)
         q={'event':event,'phone':number,'after':None};profiles=api('registration/contact-profiles',q)['profiles'];assert len(profiles)==(1 if committed else 0)
         if committed:assert profiles[0]['id']==captured[0]['contact']
         # Changing the search value must preserve sale draft and must not clear
         # the server marker. No person data is stored in browser storage.
         prior=[loc(x).input_value() for x in ('first','last','quantity')]
-        loc('phone').fill('+989120000098');loc('contact-lookup').click();expect(loc('contact-profile-create')).to_be_visible();expect(loc('contact-profile-create')).to_be_disabled()
+        loc('phone').fill('+989120000098');loc('contact-lookup').click();expect(loc('contact-profile-create')).to_be_visible();expect(loc('contact-profile-create')).to_be_disabled();expect(loc('contact-review-inline')).to_be_visible();expect(loc('contact-review-jump')).to_be_enabled();loc('contact-review-jump').click();expect(loc('contact-review-heading')).to_be_focused();expect(loc('contact-review-heading')).to_be_in_viewport()
         assert prior==[loc(x).input_value() for x in ('first','last','quantity')]
         storage=page.evaluate("JSON.stringify([Object.entries(localStorage),Object.entries(sessionStorage)])");assert number not in storage and 'نام خصوصی آزمون قطع پاسخ' not in storage
         shot('uncertain')

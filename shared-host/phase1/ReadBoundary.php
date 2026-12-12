@@ -70,13 +70,14 @@ trait ReadBoundary {
   return ['id'=>$c['id'],'first'=>$c['first_name'],'last'=>$c['last_name'],'phone'=>$c['phone'],'version'=>(int)$c['version'],'editable'=>$this->canEditContact($actor,$c),'origin_title'=>$origin['title']??null];
  }
  public function contactProfiles(string $actor,string $epoch,array $b):array{
+  $limit=$b['limit']??50;if(!is_int($limit)||$limit<1||$limit>50)throw new RuntimeException('invalid limit');unset($b['limit']);
   self::fields($b,['event','phone','after']);$event=self::id($b['event']);$phone=self::contactMobile($b['phone']);$after=$b['after']===null?null:self::id($b['after']);
-  return $this->atomic(function()use($actor,$epoch,$event,$phone,$after){
+  return $this->atomic(function()use($actor,$epoch,$event,$phone,$after,$limit){
    $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');
    if(!$this->contactSchema())return ['available'=>false,'profiles'=>[],'next'=>null,'can_create'=>false];
    $args=[$ev['org_id'],$phone,$actor,$actor];if($after!==null)$args[]=$after;
-   $rows=$this->q("SELECT c.* FROM contact_profiles c WHERE c.org_id=? AND c.phone=? AND (EXISTS(SELECT 1 FROM event_access a WHERE a.user_id=? AND a.event_id=c.origin_event_id) OR EXISTS(SELECT 1 FROM contact_reservations l JOIN event_access a ON a.event_id=l.event_id AND a.user_id=? WHERE l.contact_id=c.id AND l.org_id=c.org_id))".($after===null?'':' AND c.id>?')." ORDER BY c.id LIMIT 51",$args)->fetchAll(PDO::FETCH_ASSOC);
-   return ['available'=>true,'profiles'=>array_map(fn($c)=>$this->contactProjection($actor,$c),array_slice($rows,0,50)),'next'=>count($rows)>50?$rows[49]['id']:null,'can_create'=>$this->hasPermission($actor,$event,'events.manage')];
+   $rows=$this->q("SELECT c.* FROM contact_profiles c WHERE c.org_id=? AND c.phone=? AND (EXISTS(SELECT 1 FROM event_access a WHERE a.user_id=? AND a.event_id=c.origin_event_id) OR EXISTS(SELECT 1 FROM contact_reservations l JOIN event_access a ON a.event_id=l.event_id AND a.user_id=? WHERE l.contact_id=c.id AND l.org_id=c.org_id))".($after===null?'':' AND c.id>?')." ORDER BY c.id LIMIT ".($limit+1),$args)->fetchAll(PDO::FETCH_ASSOC);
+   return ['available'=>true,'profiles'=>array_map(fn($c)=>$this->contactProjection($actor,$c),array_slice($rows,0,$limit)),'next'=>count($rows)>$limit?$rows[$limit-1]['id']:null,'can_create'=>$this->hasPermission($actor,$event,'events.manage')];
   });
  }
  public function contactDetail(string $actor,string $epoch,array $b):array{
