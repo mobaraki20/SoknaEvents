@@ -40,17 +40,20 @@ def exercise_worker_v7(private,php,env,api,events,request,host,path,auth,cfg,che
     before={p.name:sha(p) for p in store.iterdir() if p.is_file()};vault=sha(private/'backup-vault.json')
     # brand_profiles is not read by validateBusiness; the worker has already
     # streamed populated reservation rows when it blocks on this actual table.
-    lock=r'$i=new \SoknaEvents\Install\Installer($argv[1]);$cfg=$i->readPrivate("config.json");$p=$i::connect($cfg["db"]);if($p->query("SELECT DATABASE()")->fetchColumn()!=="sz_crm_clean")throw new RuntimeException("fixture only");$p->exec("LOCK TABLES brand_profiles WRITE");echo "READY\n";fflush(STDOUT);fgets(STDIN);$p->exec("UNLOCK TABLES");'
+    lock=r'$i=new \SoknaEvents\Install\Installer($argv[1]);$cfg=$i->readPrivate("config.json");[$p]=$i::installedConnection($cfg,$argv[1]."/core/schema.sql");if($p->query("SELECT DATABASE()")->fetchColumn()!=="sz_crm_clean")throw new RuntimeException("fixture only");$p->exec("LOCK TABLES brand_profiles WRITE");echo "READY\n";fflush(STDOUT);fgets(STDIN);$p->exec("UNLOCK TABLES");'
     blocker=sp.Popen([*php,'-r',load+lock,str(private)],env=env,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE,text=True,**as_worker)
     child=None;abandoned=None
     try:
-        assert select.select([blocker.stdout],[],[],10)[0] and blocker.stdout.readline().strip()=='READY'
+        ready=select.select([blocker.stdout],[],[],10)[0] and blocker.stdout.readline().strip()=='READY'
+        if not ready:
+            # Never include DB credentials or raw connection exceptions.
+            raise AssertionError(f'v7 fixture lock readiness failed; blocker exit={blocker.poll()}')
         child=sp.Popen([*php,str(worker_entry)],env=env,stdout=sp.PIPE,stderr=sp.PIPE,text=True,**as_worker)
         end=time.monotonic()+20
         while time.monotonic()<end:
             assert child.poll() is None,'worker finished before v7 capture boundary'
             work=list(store.glob('work-*'))
-            if len(work)==1 and (work[0]/'brand_profiles.rows').is_file() and (work[0]/'reservations.rows').stat().st_size>0:
+            if len(work)==1 and (work[0]/'reservations.rows').is_file() and (work[0]/'reservations.rows').stat().st_size>0 and (work[0]/'brand_profiles.rows').is_file():
                 abandoned=work[0];break
             time.sleep(.025)
         assert abandoned is not None,'v7 actual capture boundary not reached'
