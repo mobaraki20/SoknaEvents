@@ -495,6 +495,11 @@ def exercise_dense_report(src,port,cfg,api,roles,client,check,evidence,browser,m
             assert table.locator('tbody tr td').first.evaluate("e=>parseFloat(getComputedStyle(e).fontSize)>=13")
             assert snap.locator('.report-seat-sales').count()==(79 if financial else 0)
             assert 'خریدار مصنوعی خصوصی' not in snap.inner_text() and 'نباید چاپ شود' not in snap.inner_text()
+            # Chromium can dispatch afterprint while generating PDF; the product
+            # deliberately clears its transient snapshot on that event. Check DOM
+            # authorization before rendering, then check the resulting PDF separately.
+            header_count=table.locator('thead tr').last.locator('th').count()
+            assert header_count==(3 if financial else 2),(financial,header_count)
             f=evidence/('dense-report-'+('financial' if financial else 'reader')+'.pdf');raw=page.pdf(path=str(f),prefer_css_page_size=True,print_background=True,display_header_footer=False)
             assert raw.startswith(b'%PDF-') and b'%%EOF' in raw[-128:]
             page_count=len(re.findall(rb'/Type\s*/Page\b',raw));assert page_count>=3
@@ -506,7 +511,7 @@ def exercise_dense_report(src,port,cfg,api,roles,client,check,evidence,browser,m
             # and the Persian heading in either logical or visual order.
             row_pages=[x for x in pages if re.search(r'RPT[0-9]{3}',x)]
             assert len(row_pages)>=2 and all(('۷۵' in x or '75' in x) for x in row_pages)
-            assert len(found)==75 and (table.locator('thead tr').last.locator('th').count()==(3 if financial else 2))
+            assert len(found)==75,(financial,len(found))
             output.append({'name':f.name,'sha256':hashlib.sha256(raw).hexdigest(),'pages':page_count,'row_pages':len(row_pages),'rows':75,'financial':financial,'all_rows_once':True,'fresh_authorized_read':True})
             page.emulate_media(media='screen');page.evaluate("()=>{window.print=window.__denseOriginal;window.dispatchEvent(new Event('afterprint'));}");expect(snap).to_have_count(0)
             check('dense actual allocated report '+('financial' if financial else 'restricted reader')+': 75 rows, multipage, repeated heading, no buyer data',True)
