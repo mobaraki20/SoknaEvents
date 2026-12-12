@@ -249,17 +249,24 @@ if($delivery){
   check('alternate ambiguous verify remains unpaid '.$provider,$bridge->refresh($phone,$resAlt,$keyAlt)['state']==='unknown'&&$c->retrievePublicTicket($phone,$resAlt,$keyAlt,$ring)===null);
   $staff=['event'=>$altPayEvent,'intent'=>$paymentAlt['intent'],'resolve'=>false,'reason'=>'','key'=>bin2hex(random_bytes(16)),'username'=>$fields['admin_user'],'password'=>$fields['admin_password']];
   // Staff has the same provider and exact persisted coordinates; never receives them from the request.
+  $beginStaff=fn($command)=>$c->beginStaffReconcile($actor,'1',array_diff_key($command,['username'=>true,'password'=>true]));
+  $ackStaff=function($command,$result)use($c,$actor,$provider){$pending=$c->staffReconcilePending($actor,'1');check('exact durable staff verification receipt '.$provider,$pending['pending']['key']===$command['key']&&$pending['outcome']['state']==='completed'&&$pending['outcome']['receipt']==$result);check('explicit staff receipt acknowledgement '.$provider,$c->finishStaffReconcileReview($actor,'1',['key'=>$command['key'],'fence'=>false])['receipt']==$result&&$c->staffReconcilePending($actor,'1')['pending']===null);};
+  check('staff verification intent armed '.$provider,$beginStaff($staff)['outcome']===['state'=>'armed']);
   $settled=$bridge->staffRefresh($actor,'1',$staff);
   check('manager reconciles alternate verified transaction '.$provider,$settled['state']==='credited'&&strlen($c->retrievePublicTicket($phone,$resAlt,$keyAlt,$ring)['token'])===64&&($provider==='vandar'?$verifyCount===1:$verifyCount===2));
   check('alternate credited refresh no new provider call '.$provider,$bridge->refresh($phone,$resAlt,$keyAlt)['state']==='credited');
+  $ackStaff($staff,$settled);
   // Contradictory actual provider evidence is retained without undoing credit.
+  $staff['key']=bin2hex(random_bytes(16));$beginStaff($staff);
   $mismatch=true;$contradiction=$bridge->staffRefresh($actor,'1',$staff);
   check('staff verification contradiction flags review '.$provider,$contradiction['state']==='credited'&&$contradiction['review']);
+  $ackStaff($staff,$contradiction);
   $mismatch=false;$resolve=array_replace($staff,['resolve'=>true,'reason'=>'Synthetic matching provider evidence after comparison','key'=>bin2hex(random_bytes(16))]);
   // Use fresh manager reauthentication window for the second half of this disposable fixture.
   $p->prepare('DELETE FROM iam_reauth_window WHERE actor=?')->execute([$actor]);
-  $resolved=$bridge->staffRefresh($actor,'1',$resolve);
+  $beginStaff($resolve);$resolved=$bridge->staffRefresh($actor,'1',$resolve);
   check('fresh matching proof clears only credited review '.$provider,$resolved['state']==='credited'&&!$resolved['review']&&$c->eventReport($actor,'1',$altPayEvent)['online_payments']['receipts_irr']===($provider==='zibal'?'125000':'250000'));
+  $ackStaff($resolve,$resolved);
   $p->prepare('DELETE FROM iam_reauth_window WHERE actor=?')->execute([$actor]);
  }
  $st=$settings->change(['kind'=>'payment','action'=>'configure','version'=>$st['version'],'credentials'=>$payCred]);

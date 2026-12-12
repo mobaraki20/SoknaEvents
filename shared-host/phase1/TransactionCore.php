@@ -576,43 +576,142 @@ final class TransactionCore {
    return ['intent'=>$id,'provider'=>$i['provider'],'authority'=>$i['authority'],'amount_irr'=>(string)$i['amount_irr']];
   });
  }
+ /** One durable staff verification per actor. The intent is registered before
+  * the request that can call a provider. Neither passwords nor raw reasons
+  * are stored here. A missing result after claim is UNKNOWN, not a rejection. */
+ private function staffReconcileCommand(array $b):array{
+  self::fields($b,['event','intent','resolve','reason','key']);$event=self::id($b['event']);
+  if(!is_string($b['intent'])||!is_string($b['key'])||!is_bool($b['resolve'])||!is_string($b['reason']))throw new RuntimeException('invalid fields');
+  self::payId($b['intent']);self::payId($b['key']);$reason=trim($b['reason']);
+  if($b['resolve']?!self::privateNote($reason,250):$b['reason']!=='')throw new RuntimeException('invalid fields');
+  $m=['event'=>$event,'intent'=>$b['intent'],'key'=>$b['key'],'resolve'=>$b['resolve']];
+  return $m+['digest'=>hash('sha256',json_encode([$m,$reason],JSON_THROW_ON_ERROR))];
+ }
+ private function staffReconcileActor(string $actor,string $epoch):void{
+  $this->iamActor($actor,$epoch);
+  if(!$this->paymentCandidate||!$this->row("SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? AND r.name='installation-manager'",[$actor]))throw new RuntimeException('forbidden');
+ }
+ private function staffReconcileAuthority(string $actor,string $epoch,array $m):array{
+  $this->staffReconcileActor($actor,$epoch);$ev=$this->lockScope($actor,$epoch,$m['event'],'reports.read');
+  foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$m['event'],$perm);
+  $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$m['intent'],$m['event']]);
+  if(!$i)throw new RuntimeException('forbidden');return $i;
+ }
+ private function staffReconcileMarker(string $actor):?array{
+  $rows=$this->q("SELECT idem_key,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$actor])->fetchAll(PDO::FETCH_ASSOC);
+  if(count($rows)>1)throw new RuntimeException('pending payment reconciliation');if(!$rows)return null;
+  $m=json_decode($rows[0]['response_safe_json'],true,16,JSON_THROW_ON_ERROR);self::fields($m,['event','intent','key','resolve','digest']);
+  self::id($m['event']);self::payId($m['intent']);self::payId($m['key']);
+  if($m['key']!==$rows[0]['idem_key']||!is_bool($m['resolve'])||!is_string($m['digest'])||!preg_match('/^[a-f0-9]{64}$/D',$m['digest'])||!hash_equals($rows[0]['request_hash'],$m['digest']))throw new RuntimeException('pending payment reconciliation');
+  return ['event'=>$m['event'],'intent'=>$m['intent'],'key'=>$m['key'],'resolve'=>$m['resolve'],'digest'=>$m['digest']];
+ }
+ private function staffReconcileOutcome(string $actor,array $m,array $i):array{
+  $r=$this->row("SELECT status,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-operation' AND actor_key=? AND idem_key=? FOR UPDATE",[$actor,$m['key']]);
+  if(!$r)return ['state'=>'armed'];
+  if(!hash_equals($r['request_hash'],$m['digest']))throw new RuntimeException('idempotency mismatch');
+  if($r['status']==='in_progress'&&$r['response_safe_json']===null)return ['state'=>'unknown'];
+  $v=json_decode($r['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+  if($r['status']==='review'&&$v===['fenced'=>true])return ['state'=>'fenced'];
+  if($r['status']!=='completed'||!is_array($v))throw new RuntimeException('pending payment reconciliation');
+  $rejected=array_key_exists('operation_rejected',$v);self::fields($v,['intent','reservation','amount_irr','state','review',...($rejected?['operation_rejected']:[])]);
+  if(($rejected&&!in_array($v['operation_rejected'],['review_unresolved','stale'],true))||$v['intent']!==$m['intent']||$v['reservation']!==$i['reservation_id']||$v['amount_irr']!==(string)$i['amount_irr']||!in_array($v['state'],['prepared','dispatching','pending','unknown','credited','review','failed'],true)||!is_bool($v['review']))throw new RuntimeException('pending payment reconciliation');
+  return ['state'=>'completed','receipt'=>$v];
+ }
+ public function beginStaffReconcile(string $actor,string $epoch,array $b):array{
+  $m=$this->staffReconcileCommand($b);
+  return $this->atomic(function()use($actor,$epoch,$m){
+   $i=$this->staffReconcileAuthority($actor,$epoch,$m);$prior=$this->staffReconcileMarker($actor);
+   if($prior!==null&&$prior!==$m)throw new RuntimeException('pending payment reconciliation');
+   if($prior===null){
+    if($i['authority']===null||in_array($i['state'],['prepared','dispatching'],true)||($m['resolve']&&($i['state']!=='credited'||!(bool)$i['review_required'])))throw new RuntimeException('payment unavailable');
+    if($this->row("SELECT 1 FROM idempotency_records WHERE scope IN('staff-payment-operation','payment-review-resolution') AND actor_key=? AND idem_key=?",[$actor,$m['key']]))throw new RuntimeException('idempotency mismatch');
+    $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('staff-payment-pending',?,?,?,'in_progress',?,?)",[$actor,$m['key'],$m['digest'],$this->moment(),json_encode($m,JSON_THROW_ON_ERROR)]);
+   }
+   $out=$this->staffReconcileOutcome($actor,$m,$i);unset($m['digest']);return ['pending'=>$m,'restricted'=>false,'outcome'=>$out];
+  });
+ }
+ public function staffReconcilePending(string $actor,string $epoch):array{
+  return $this->atomic(function()use($actor,$epoch){
+   $this->staffReconcileActor($actor,$epoch);$m=$this->staffReconcileMarker($actor);
+   if(!$m)return ['pending'=>null,'restricted'=>false,'outcome'=>null];
+   try{$i=$this->staffReconcileAuthority($actor,$epoch,$m);}catch(RuntimeException $e){if($e->getMessage()==='forbidden')return ['pending'=>null,'restricted'=>true,'outcome'=>null];throw $e;}
+   $out=$this->staffReconcileOutcome($actor,$m,$i);unset($m['digest']);return ['pending'=>$m,'restricted'=>false,'outcome'=>$out];
+  });
+ }
+ public function finishStaffReconcileReview(string $actor,string $epoch,array $b):array{
+  self::fields($b,['key','fence']);if(!is_string($b['key'])||!is_bool($b['fence']))throw new RuntimeException('invalid fields');self::payId($b['key']);
+  return $this->atomic(function()use($actor,$epoch,$b){
+   $this->staffReconcileActor($actor,$epoch);$m=$this->staffReconcileMarker($actor);
+   if(!$m||$m['key']!==$b['key'])throw new RuntimeException('pending payment reconciliation');
+   $i=$this->staffReconcileAuthority($actor,$epoch,$m);$out=$this->staffReconcileOutcome($actor,$m,$i);
+   if($out['state']==='armed'&&$b['fence']){
+    // The actor row serializes this durable fence and a delayed dispatch claim.
+    $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('staff-payment-operation',?,?,?,'review',?,?)",[$actor,$m['key'],$m['digest'],$this->moment(),'{"fenced":true}']);$out=['state'=>'fenced'];
+   }
+   // A claimed request can still be in flight. Never release it based on absence of a receipt.
+   if(in_array($out['state'],['completed','fenced'],true)){
+    if($this->q("DELETE FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND idem_key=? AND status='in_progress'",[$actor,$m['key']])->rowCount()!==1)throw new RuntimeException('pending payment reconciliation');
+   }
+   return $out;
+  });
+ }
+ /** Called inside the same transaction that reconciles proof or resolves a
+  * credited contradiction. A receipt can never be lost between the ledger
+  * write and this update. No extra network call is needed to read it. */
+ private function finishStaffReconcile(string $actor,string $key,array $result):array{
+  $m=$this->staffReconcileMarker($actor);if(!$m||$m['key']!==$key||$m['intent']!==($result['intent']??null))throw new RuntimeException('pending payment reconciliation');
+  if($this->q("UPDATE idempotency_records SET status='completed',response_safe_json=? WHERE scope='staff-payment-operation' AND actor_key=? AND idem_key=? AND request_hash=? AND status='in_progress'",[json_encode($result,JSON_THROW_ON_ERROR),$actor,$key,$m['digest']])->rowCount()!==1)throw new RuntimeException('pending payment reconciliation');return $result;
+ }
  /** Scoped manager reconciliation, including restored installations.
   * Only trusted adapter may consume the coordinates. Never return them as an HTTP action result. */
- public function staffPaymentDescriptor(string $actor,string $epoch,string $event,string $id,string $provider):array{
+ public function staffPaymentDescriptor(string $actor,string $epoch,string $event,string $id,string $provider,array $command):array{
   if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');self::payId($id);self::payOpaque($provider);
-  return $this->atomic(function()use($actor,$epoch,$event,$id,$provider){
-   $ev=$this->lockScope($actor,$epoch,$event,'reports.read');
+  $m=$this->staffReconcileCommand($command);if($m['event']!==$event||$m['intent']!==$id)throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$provider,$m){
+   $this->staffReconcileActor($actor,$epoch);$ev=$this->lockScope($actor,$epoch,$event,'reports.read');
    foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
    $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$id,$event]);
    if(!$i||$i['provider']!==$provider||$i['authority']===null||in_array($i['state'],['prepared','dispatching'],true))throw new RuntimeException('payment unavailable');
-   $this->audit($ev,$actor,'payment.staff_verification_requested','reservation',$i['reservation_id'],self::uuid(),$this->moment(),['intent'=>$id]);
+   if($this->staffReconcileMarker($actor)!==$m)throw new RuntimeException('pending payment reconciliation');
+   $out=$this->staffReconcileOutcome($actor,$m,$i);if($out['state']==='completed')return ['receipt'=>$out['receipt']];
+   if($out['state']!=='armed')throw new RuntimeException('pending payment reconciliation');
+   if($m['resolve']&&($i['state']!=='credited'||!(bool)$i['review_required']))throw new RuntimeException('stale payment');
+   $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at) VALUES('staff-payment-operation',?,?,?,'in_progress',?)",[$actor,$m['key'],$m['digest'],$this->moment()]);
+   $this->audit($ev,$actor,'payment.staff_verification_requested','reservation',$i['reservation_id'],$m['key'],$this->moment(),['intent'=>$id]);
    return ['intent'=>$id,'provider'=>$i['provider'],'authority'=>$i['authority'],'amount_irr'=>(string)$i['amount_irr'],'review_stamp'=>$i['updated_at']];
   });
  }
  /** Clear a credited contradiction only after a new matching trusted verification
   * and explicit manager acknowledgement. Preserve historical contradictory observations. */
- public function resolveCreditedReview(string $actor,string $epoch,string $event,string $id,array $proof,string $reason,string $key,string $stamp):array{
+ public function resolveCreditedReview(string $actor,string $epoch,string $event,string $id,array $proof,string $reason,string $key,string $stamp,bool $staffClaim=false):array{
   if(!$this->paymentCandidate)throw new RuntimeException('payment disabled');self::payId($id);self::payId($key);
   if(!self::privateNote(trim($reason),250))throw new RuntimeException('invalid fields');$reason=trim($reason);
   self::fields($proof,['intent','provider','authority','outcome','amount_irr','receipt']);
-  return $this->atomic(function()use($actor,$epoch,$event,$id,$proof,$reason,$key,$stamp){
+  return $this->atomic(function()use($actor,$epoch,$event,$id,$proof,$reason,$key,$stamp,$staffClaim){
+   if($staffClaim)$this->staffReconcileActor($actor,$epoch);
    $ev=$this->lockScope($actor,$epoch,$event,'reports.read');foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
    $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$id,$event]);
-   if(!$i||$i['state']!=='credited'||$proof['intent']!==$id||$proof['provider']!==$i['provider']||$proof['authority']!==$i['authority']||$proof['outcome']!=='verified'||$proof['amount_irr']!==(string)$i['amount_irr']||$proof['receipt']!==$i['receipt'])throw new RuntimeException('payment review unresolved');
+   if(!$i)throw new RuntimeException('forbidden');
+   $reject=function(string $reason)use($actor,$key,$i,$staffClaim){if(!$staffClaim)throw new RuntimeException($reason==='stale'?'stale payment':'payment review unresolved');return $this->finishStaffReconcile($actor,$key,$this->paySafe($i)+['operation_rejected'=>$reason]);};
+   if($i['state']!=='credited'||$proof['intent']!==$id||$proof['provider']!==$i['provider']||$proof['authority']!==$i['authority']||$proof['outcome']!=='verified'||$proof['amount_irr']!==(string)$i['amount_irr']||$proof['receipt']!==$i['receipt'])return $reject('review_unresolved');
    $receipt=$this->row("SELECT id FROM payment_entries WHERE reservation_id=? AND kind='receipt' AND method='online' AND amount_irr=? AND BINARY external_ref=BINARY ? AND source_key=? FOR UPDATE",[$i['reservation_id'],$i['amount_irr'],$i['receipt'],'online:'.$id]);
-   if(!$receipt)throw new RuntimeException('payment review unresolved');
-   $m=$this->moment();$old=$this->idem('payment-review-resolution',$actor,$key,[$event,$id,$reason],$m);if($old!==null)return $old;
+   if(!$receipt)return $reject('review_unresolved');
+   if($staffClaim&&(!(bool)$i['review_required']||$i['updated_at']!==$stamp))return $reject('stale');
+   $m=$this->moment();$old=$this->idem('payment-review-resolution',$actor,$key,[$event,$id,$reason],$m);if($old!==null)return $staffClaim?$this->finishStaffReconcile($actor,$key,$old):$old;
    if(!(bool)$i['review_required']||$i['updated_at']!==$stamp)throw new RuntimeException('stale payment');
    $this->q('UPDATE payment_intents SET review_required=0,updated_at=? WHERE id=?',[$m,$id]);
    $out=$this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
    $this->auditAdjustment($ev,$actor,'payment.review_resolved','reservation',$i['reservation_id'],$key,$m,$reason,$this->paySafe($i),$out);
-   return $this->finish('payment-review-resolution',$actor,$key,$out);
+   $out=$this->finish('payment-review-resolution',$actor,$key,$out);return $staffClaim?$this->finishStaffReconcile($actor,$key,$out):$out;
   });
  }
  /** Verified server evidence only. Keep prior credit intact when contradictions are found. */
- public function reconcilePayment(string $id,array $proof,TicketCrypto $crypto):array{
-  self::payId($id);return $this->atomic(function()use($id,$proof,$crypto){
-   [$ev,$r,$i]=$this->payLock($id);$res=$r['id'];$event=$ev['id'];$actor=self::PUBLIC_AUDIT_ACTOR;$m=$this->moment();
+ public function reconcilePayment(string $id,array $proof,TicketCrypto $crypto,?array $staff=null):array{
+  self::payId($id);return $this->atomic(function()use($id,$proof,$crypto,$staff){
+   if($staff!==null)$this->staffReconcileActor($staff['actor'],$staff['epoch']);
+   [$ev,$r,$i]=$this->payLock($id);
+   if($staff!==null){if($ev['id']!==$staff['event'])throw new RuntimeException('forbidden');foreach(['reports.read','reports.finance','iam.manage'] as $perm)$this->requirePermission($staff['actor'],$ev['id'],$perm);}
+   $finish=fn(array $result)=>$staff===null?$result:$this->finishStaffReconcile($staff['actor'],$staff['key'],$result);$res=$r['id'];$event=$ev['id'];$actor=self::PUBLIC_AUDIT_ACTOR;$m=$this->moment();
    if($i['authority']===null||in_array($i['state'],['prepared','dispatching'],true))throw new RuntimeException('payment authority required');
    $amount=(string)$this->q('SELECT COALESCE(SUM(line_total_irr),0) FROM reservation_items WHERE reservation_id=?',[$res])->fetchColumn();
    $rc=(int)$this->q("SELECT COUNT(*) FROM payment_entries WHERE reservation_id=? AND kind='receipt'",[$res])->fetchColumn();$tc=(int)$this->q('SELECT COUNT(*) FROM tickets WHERE reservation_id=?',[$res])->fetchColumn();
@@ -620,7 +719,7 @@ final class TransactionCore {
    $intent=['id'=>$id,'provider'=>$i['provider'],'authority'=>$i['authority'],'amount_irr'=>(string)$i['amount_irr'],'state'=>$i['state'],'receipt'=>$i['receipt']];
    $decision=\SoknaEvents\Payment\PaymentDecision::decide($intent,$proof,['status'=>$r['status'],'expires'=>$epoch($r['expires_at']),'amount_irr'=>$amount,'receipt_count'=>$rc,'ticket_count'=>$tc],$epoch($m));
    $digest=hash('sha256',json_encode([$proof['intent'],$proof['provider'],$proof['authority'],$proof['outcome'],$proof['amount_irr'],$proof['receipt']],JSON_THROW_ON_ERROR));
-   if($this->row('SELECT 1 FROM payment_observations WHERE intent_id=? AND proof_sha256=?',[$id,$digest]))return $this->paySafe($i);
+   if($this->row('SELECT 1 FROM payment_observations WHERE intent_id=? AND proof_sha256=?',[$id,$digest]))return $finish($this->paySafe($i));
    if($decision==='eligible_to_commit'){
     if($i['review_required']||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$m||$this->row('SELECT 1 FROM payment_intents WHERE provider=? AND receipt=? AND id<>?',[$i['provider'],$proof['receipt'],$id])||$this->row("SELECT 1 FROM payment_observations WHERE provider=? AND receipt=? AND outcome='verified' AND intent_id<>?",[$i['provider'],$proof['receipt'],$id]))$decision='review';
     else{
@@ -631,7 +730,7 @@ final class TransactionCore {
    if($decision==='review')$this->q("UPDATE payment_intents SET review_required=1,state=CASE WHEN state='credited' THEN state ELSE 'review' END,updated_at=? WHERE id=?",[$m,$id]);
    elseif(in_array($decision,['unknown','failed'],true))$this->q('UPDATE payment_intents SET state=?,updated_at=? WHERE id=?',[$decision,$m,$id]);
    $this->q('INSERT INTO payment_observations(intent_id,proof_sha256,proof_intent,provider,authority,outcome,amount_irr,receipt,decision,observed_at) VALUES(?,?,?,?,?,?,?,?,?,?)',[$id,$digest,$proof['intent'],$proof['provider'],$proof['authority'],$proof['outcome'],$proof['amount_irr'],$proof['receipt'],$decision,$m]);
-   $this->audit($ev,$actor,'payment.reconciled','reservation',$res,$id,$m,['decision'=>$decision]);return $this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id]));
+   $this->audit($ev,$actor,'payment.reconciled','reservation',$res,$id,$m,['decision'=>$decision]);return $finish($this->paySafe($this->row('SELECT * FROM payment_intents WHERE id=?',[$id])));
   });
  }
 

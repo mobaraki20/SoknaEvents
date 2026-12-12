@@ -10,7 +10,7 @@ require_once __DIR__.'/PaymentCoordinator.php';
  * intent, authority, receipt or verification evidence. */
 final class CustomerPayment {
  private PaymentCoordinator $coordinator;
- public function __construct(private TransactionCore $core,TicketKeyring $ring,private string $provider,private PaymentGateway $gateway,private \Closure $redirect){
+ public function __construct(private TransactionCore $core,private TicketKeyring $ring,private string $provider,private PaymentGateway $gateway,private \Closure $redirect){
   $this->coordinator=new PaymentCoordinator($provider,$gateway,$core->preparePayment(...),$core->claimPaymentDispatch(...),$core->bindPaymentAuthority(...),$core->paymentVerificationDescriptor(...),fn($id,$proof)=>$core->reconcilePayment($id,$proof,$ring->activeCrypto()));
  }
  private function booking(string $phone,string $res,string $key):array{
@@ -33,10 +33,12 @@ final class CustomerPayment {
  public function staffRefresh(string $actor,string $epoch,array $b):array{
   if(count($b)!==7||array_diff(['event','intent','resolve','reason','key','username','password'],array_keys($b))||!is_bool($b['resolve'])||!is_string($b['reason'])||!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!is_string($b['username'])||!is_string($b['password'])||($b['resolve']?trim($b['reason'])==='':$b['reason']!==''))throw new RuntimeException('invalid fields');
   $this->core->authorizeBackup($actor,$epoch,$b['username'],$b['password']);
-  $d=$this->core->staffPaymentDescriptor($actor,$epoch,$b['event'],$b['intent'],$this->provider);
-  if(!$b['resolve'])return $this->coordinator->refresh($d['intent']);
-  $stamp=$d['review_stamp'];unset($d['review_stamp']);$p=$this->gateway->verify($d);
-  return $this->core->resolveCreditedReview($actor,$epoch,$b['event'],$d['intent'],$p,$b['reason'],$b['key'],$stamp);
+  $command=array_diff_key($b,['username'=>true,'password'=>true]);
+  $d=$this->core->staffPaymentDescriptor($actor,$epoch,$b['event'],$b['intent'],$this->provider,$command);
+  if(isset($d['receipt']))return $d['receipt'];
+  if(!$b['resolve'])return $this->coordinator->refresh($d['intent'],fn($id,$proof)=>$this->core->reconcilePayment($id,$proof,$this->ring->activeCrypto(),['actor'=>$actor,'epoch'=>$epoch,'event'=>$b['event'],'key'=>$b['key']]));
+  $stamp=$d['review_stamp'];unset($d['review_stamp']);try{$p=$this->gateway->verify($d);}catch(\Throwable){$p=$d+['outcome'=>'unknown','receipt'=>null];$p['amount_irr']=null;}
+  return $this->core->resolveCreditedReview($actor,$epoch,$b['event'],$d['intent'],$p,$b['reason'],$b['key'],$stamp,true);
  }
  /** Local ledger only: no dispatch, verification or delivery side effect. */
  public function state(string $phone,string $res,string $key):array{

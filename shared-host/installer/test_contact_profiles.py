@@ -556,7 +556,7 @@ def exercise_dense_report(src,port,cfg,api,roles,client,check,evidence,browser,m
             if not financial:ctx.close()
     return output
 
-def exercise_crm_routing(package,inventory,targets,request,fields,tablecount,root,check,sql=None):
+def exercise_crm_routing(package,inventory,targets,request,fields,tablecount,root,check,sql=None,port=None,evidence=None,php=None,env=None):
     """Same exact signed v7 archive on the remaining host topologies.
     All v3 destinations intentionally use the direct gateway even if rewrite is available.
     Test only that contract, not claim that v7 selects a different transport.
@@ -574,6 +574,9 @@ def exercise_crm_routing(package,inventory,targets,request,fields,tablecount,roo
     if sql is not None:
         target=next(t for t in targets if t[3]=='sz_crm_scope')
         receipt['acl_transition']=exercise_crm_acl_transition(target,request,fields,sql,check)
+    if evidence is not None:
+        target=next(t for t in targets if t[3]=='sz_crm_sub')
+        receipt['iam_finance_browser']=exercise_iam_finance_browser(target,port,fields,root,check,evidence,php,env)
     return receipt
 
 def exercise_crm_acl_transition(target,request,fields,sql,check):
@@ -630,3 +633,117 @@ def exercise_crm_acl_transition(target,request,fields,sql,check):
     call(auth,'registration/contact-profiles',{'event':a,'phone':phone,'after':None,'limit':None},400)
     check('CRM actual epoch revocation hides prior intent and data; restoration reveals exact committed receipt, no second mutation',True)
     return {'fixture':'disposable_scope_and_epoch_transition','stale_sessions_rejected':True,'restricted_metadata_hidden':True,'new_mutation_blocked':True,'receipt_restored':True,'same_identity_once':True}
+
+
+def exercise_iam_finance_browser(target,port,fields,root,check,evidence,php,env):
+    """Affected IAM/finance workflows on a separate exact v7 installed subdomain.
+    Provider remains unqualified. Dense rows come from real core and disposable
+    DB, not interception or fabricated browser response. No shared fixture reset.
+    """
+    import subprocess,re
+    from playwright.sync_api import sync_playwright,expect
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    host,prefix,web,db,_=target;cfg=fields(db);assert db=='sz_crm_sub' and cfg['db_name']==db and cfg['db_host']=='127.0.0.1' and cfg['db_user']=='sz_qa'
+    private=root(web);evidence.mkdir(parents=True,exist_ok=True)
+    base=f'https://{host}:{port}{prefix}'
+    images=[];verified=[]
+    def passed(label):
+        check('v7 IAM/finance '+label,True);verified.append(label)
+    def shot(page,name):
+        f=evidence/('iam-finance-'+name+'.png');page.screenshot(path=str(f),animations='disabled');images.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
+    def login(page,user,pw):
+        expect(page.locator('#login')).to_be_visible()
+        page.locator('#username').fill(user);page.locator('#password').fill(pw);page.locator('#login button').click()
+    def call(page,route,body=None,status=200):
+        r=page.evaluate("""async ({route,body})=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/'+route,body===null?{}:{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)});return [r.status,await r.json()]}""",{'route':route,'body':body})
+        assert r[0]==status,(route,r[0],status);return r[1]
+    with sync_playwright() as pw:
+        opts={'headless':True,'args':['--no-sandbox','--no-proxy-server','--host-resolver-rules=MAP *.qa.invalid 127.0.0.1, EXCLUDE localhost']}
+        if os.getenv('SOKNA_CHROMIUM'):opts['executable_path']=os.environ['SOKNA_CHROMIUM']
+        browser=pw.chromium.launch(**opts)
+        ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+        try:
+            page=ctx.new_page();page.set_default_timeout(25000);page.goto(base+'/asset.php?name=users.html');login(page,cfg['admin_user'],cfg['admin_password']);expect(page.locator('#work')).to_be_visible()
+            eid=str(uuid.uuid4());start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=4)
+            r=call(page,'manage/save',{'id':eid,'version':0,'title':'گزارش مالی آزمایشی ۱۳۹','venue':'آزمایشگاه','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':100,'slug':'qa139-dense-finance','summary':'داده مصنوعی','price_irr':'125000'})
+            for act in ('schedule','open','publish'):r=call(page,'manage/action',{'id':eid,'version':r['version'],'action':act})
+            page.reload();expect(page.locator('#work')).to_be_visible();expect(page.locator('#add')).to_be_enabled()
+            directory=call(page,'iam/lifecycle/list',{});roles={r['name']:r['id'] for r in directory['roles']}
+            name='qa139-lifecycle';first='Synthetic staff 139 password!';second='Synthetic changed 139 password!';third='Synthetic restored 139 password!'
+            loc=lambda id:page.locator('#'+id);row=loc('rows').locator('article').filter(has_text=name)
+            writes=[]
+            def trace(req):
+                u=urllib.parse.unquote(req.url)
+                if req.method=='POST' and any(x in u for x in ('iam/create','iam/lifecycle/role','iam/lifecycle/password','iam/lifecycle/disable','iam/lifecycle/reenable')):writes.append(u)
+            page.on('request',trace)
+            def submit():
+                loc('manager-name').fill(cfg['admin_user']);loc('manager-pass').fill(cfg['admin_password']);loc('submit').click()
+            def message(value):
+                expect(loc('note')).to_contain_text(value);expect(loc('editor')).to_be_hidden()
+            def reveal():
+                expect(loc('show-confirmed-account')).to_be_focused();loc('show-confirmed-account').click();expect(row).to_be_focused();expect(loc('search')).to_have_value(name);expect(loc('status')).to_have_value('all')
+            loc('search').fill('qa139-hidden');loc('add').click();loc('new-name').fill(name);loc('new-pass').fill(first);loc('role').select_option(roles['stage-registration']);loc('scopes').locator(f'input[value="{eid}"]').check()
+            match=re.compile(r'(?:/api/iam/lifecycle/list(?:\?|$)|[?&]route=iam(?:%2[fF]|/)lifecycle(?:%2[fF]|/)list(?:&|$))')
+            page.route(match,lambda route:route.abort('failed'));submit()
+            message('حساب ایجاد شد');expect(loc('refresh')).to_be_focused();assert len(writes)==1
+            shot(page,'create-read-outage-390');page.unroute(match);loc('refresh').click()
+            message('حساب ایجاد شد');expect(loc('search')).to_have_value('qa139-hidden');expect(row).to_have_count(0);assert len(writes)==1
+            reveal();passed('create committed, directory outage, exact read-only retry, hidden target and focus')
+            row.get_by_role('button',name='نقش و رویدادها').click();loc('role').select_option(roles['stage-report-reader']);expect(loc('scopes').locator(f'input[value="{eid}"]')).to_be_checked();submit()
+            message('نقش و رویدادهای مجاز تغییر کردند');expect(row).to_be_focused();expect(loc('search')).to_have_value(name);shot(page,'role-390')
+            # A genuinely authenticated limited account cannot read the manager's directory.
+            limited=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+            try:
+                lp=limited.new_page();lp.goto(base+'/asset.php?name=reports.html');login(lp,name,first);expect(lp.locator('#report')).to_be_visible()
+                call(lp,'iam/lifecycle/list',{},403)
+                row.get_by_role('button',name='تغییر رمز').click();loc('new-pass').fill(second);submit()
+                message('رمز حساب تغییر کرد');expect(row).to_be_focused()
+                # Epoch invalidates the prior real session before any new reads.
+                old=call(lp,'session');assert old['authenticated'] is False
+            finally:limited.close()
+            page.set_viewport_size({'width':1440,'height':900});loc('status').select_option('active')
+            row.get_by_role('button',name='غیرفعال‌کردن').click();submit();message('حساب غیرفعال شد');expect(loc('status')).to_have_value('active');expect(row).to_have_count(0);shot(page,'disable-hidden-1440');reveal()
+            loc('status').select_option('inactive');row.get_by_role('button',name='فعال‌سازی مجدد').click();loc('new-pass').fill(third);submit();message('حساب دوباره فعال شد');expect(loc('status')).to_have_value('inactive');expect(row).to_have_count(0);reveal();shot(page,'reenable-1440')
+            final=next(u for u in call(page,'iam/lifecycle/list',{})['users'] if u['username']==name)
+            assert final['epoch']=='5' and final['enabled'] and final['event_ids']==[eid] and final['roles']==['stage-report-reader'] and len(writes)==5
+            passed('role/password/disable/reenable exact epoch, filter and target focus, stale session denied')
+            # Installed classes create real payment intents without configuring or calling providers.
+            seed=r'''require $argv[1].'/core/TransactionCore.php';require $argv[1].'/core/Installer.php';require $argv[1].'/core/PaymentDecision.php';
+if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES')throw new RuntimeException('fixture only');
+$root=$argv[1];$cfg=json_decode(file_get_contents($root.'/config.json'),true,32,JSON_THROW_ON_ERROR);$db=$cfg['db'];
+if($db['db_name']!=='sz_crm_sub'||$db['db_user']!=='sz_qa'||$db['db_host']!=='127.0.0.1')throw new RuntimeException('fixture database');
+$schema=file_get_contents($root.'/core/schema.sql');$p=\SoknaEvents\Install\Installer::connectSchema($db,$schema,hash('sha256',$schema));$c=new \SoknaEvents\SharedHost\TransactionCore($p,true,true);$ring=new \SoknaEvents\TicketKeyring($cfg['keys'],'initial');$event=$argv[2];$q=$p->prepare('SELECT id FROM ticket_types WHERE event_id=?');$q->execute([$event]);$type=$q->fetchColumn();$provider='qa139-dense';$ids=[];
+for($n=0;$n<67;$n++){$phone=sprintf('+98912%07d',1390000+$n);$key=bin2hex(random_bytes(16));$quote=$c->quotePublic(['event'=>$event,'type'=>$type,'quantity'=>1,'code'=>null]);$h=$c->holdPublic($phone,['event'=>$event,'type'=>$type,'quantity'=>1,'code'=>null,'first'=>'QA','last'=>'Dense','key'=>$key,'event_version'=>$quote['event_version'],'expected_amount_irr'=>$quote['amount_irr']]);$r=$c->preparePayment($phone,$h['reservation_id'],$key,$provider);$id=$r['intent'];$c->claimPaymentDispatch($id);$a='qa139-authority-'.$n;$c->bindPaymentAuthority($id,$provider,$a);if($n<7){$verified=$n<5;$c->reconcilePayment($id,['intent'=>$id,'provider'=>$provider,'authority'=>$a,'outcome'=>$verified?'verified':'definite_failure','amount_irr'=>$verified?'125000':null,'receipt'=>$verified?'qa139-receipt-'.$n:null],$ring->activeCrypto());}$ids[]=$id;}
+echo json_encode($ids,JSON_THROW_ON_ERROR);'''
+            ids=json.loads(subprocess.check_output([*php,'-r',seed,str(private),eid],env=env,timeout=60));assert len(set(ids))==67
+            page.goto(base+'/asset.php?name=reports.html#event='+eid);expect(page.locator('#event')).to_have_value(eid);expect(page.locator('#payment-worklist')).to_be_visible()
+            caps=call(page,'session');assert caps['payment_reconcile_receipt'] is True and not caps.get('payment_poll',False)
+            aggregate=call(page,'report/summary',{'event':eid});assert aggregate['online_payments']['receipts_irr']=='625000'
+            cases=page.locator('#payment-rows .payment-case')
+            for filt,sizes in [('attention',[30,30]),('all',[30,30,7])]:
+                page.locator('#payment-filter').select_option(filt);page.locator('#payment-load').click()
+                cursor=None;seen=[]
+                for i,n in enumerate(sizes):
+                    api=call(page,'payment/worklist',{'event':eid,'filter':filt,'after':cursor,'limit':30})
+                    expect(cases).to_have_count(n)
+                    page.wait_for_function("(r)=>[...document.querySelectorAll('#payment-rows .payment-case')].every((e,i)=>e.textContent.includes(r[i]))",arg=[x['reservation_id'] for x in api['rows']])
+                    seen.extend(x['id'] for x in api['rows']);cursor=api['next']
+                    if i==0:shot(page,f'{filt}-first-1440')
+                    if cursor:page.locator('#payment-next').click()
+                expect(page.locator('#payment-next')).to_be_hidden()
+                assert sorted(seen)==sorted(ids if filt=='all' else ids[7:])
+                page.locator('#payment-prev').click();expect(cases).to_have_count(30)
+                page.set_viewport_size({'width':390,'height':900});shot(page,f'{filt}-previous-390');page.set_viewport_size({'width':1440,'height':900})
+                passed(f'{filt} exact real pagination, all rows once, previous')
+            limited=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+            try:
+                lp=limited.new_page();lp.goto(base+'/asset.php?name=reports.html#event='+eid);login(lp,name,third);expect(lp.locator('#report')).to_be_visible()
+                expect(lp.locator('#payment-worklist')).to_be_hidden();expect(lp.locator('#payment-reconcile-panel')).to_be_hidden()
+                call(lp,'payment/worklist',{'event':eid,'filter':'all','after':None,'limit':30},403);call(lp,'payment/reconcile-pending',{},403)
+                passed('restricted real browser hides financial worklist and exact receipt API rejects')
+            finally:limited.close()
+            assert call(page,'report/summary',{'event':eid})['online_payments']==aggregate['online_payments']
+            passed('read-only dense worklist preserves exact ledger; provider unqualified')
+        finally:ctx.close();browser.close()
+    return {'checks':verified,'visual':images,'all':67,'attention':60,'provider_calls':'none','production_authorized':False}

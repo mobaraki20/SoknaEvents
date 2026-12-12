@@ -377,7 +377,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if crm_targets:
     from test_contact_profiles import exercise_crm_zip,exercise_crm_migration,exercise_crm_routing
     v3_receipt['crm_zip']=exercise_crm_zip(crm_package,crm_inventory,crm_targets[:2],request,fields,tablecount,root,check,httpsport,evidence=report.parent/'v3-visual' if v3_browser else None)
-    v3_receipt['crm_routes']=exercise_crm_routing(crm_package,crm_inventory,crm_route_targets,request,fields,tablecount,root,check,sql)
+    v3_receipt['crm_routes']=exercise_crm_routing(crm_package,crm_inventory,crm_route_targets,request,fields,tablecount,root,check,sql,port=httpsport,evidence=report.parent/'v3-visual' if v3_browser else None,php=php,env=env)
     check('v7 nested destination leaves unrelated parent intact', (crm_parent/'index.php').read_bytes()==b'<?php echo "UNCHANGED CRM PARENT";')
     def upgrade(src,event,res,projection,client,share,before):
      return exercise_crm_migration(src,crm_targets[2],crm_targets[0],event,res,projection,client,share,before,crm_inventory,request,fields,tablecount,root,check,php,env,Path(__file__).resolve().parents[2],point_targets)

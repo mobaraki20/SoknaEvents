@@ -33,12 +33,12 @@ final class PaymentCoordinator {
  }
  /** Only a trusted server entrypoint may call this, after resolving intent ID.
   * All provider verification coordinates are read from persistent state. */
- public function refresh(string $id):array{
+ public function refresh(string $id,?\Closure $receiptReconcile=null):array{
   if(!self::id($id))throw new RuntimeException('payment identifier');
   $d=($this->descriptor)($id);self::fields($d,['intent','provider','authority','amount_irr']);
   if($d['intent']!==$id||$d['provider']!==$this->provider||!self::opaque($d['authority'])||!self::amount($d['amount_irr']))throw new RuntimeException('payment descriptor contract');
   try{$p=$this->gateway->verify($d);}catch(Throwable){$p=['intent'=>$id,'provider'=>$d['provider'],'authority'=>$d['authority'],'outcome'=>'unknown','amount_irr'=>null,'receipt'=>null];}
   // Reconciliation validates every returned field and commits under DB locks.
-  return ($this->reconcile)($id,$p);
+  return ($receiptReconcile??$this->reconcile)($id,$p);
  }
 }

@@ -290,6 +290,10 @@ jobs:
           expected_crm={f'crm-{n}-{w}.png' for w in (320,390,1440) for n in ('shared-phone','profile-history','editor','saved','dense-first')}|{f'crm-uncertain-{w}.png' for w in (320,390)}
           assert len(cv)==len(expected_crm) and {x['name'] for x in cv}==expected_crm
           assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in cv)
+          iam=r['php84']['standalone_v3']['crm_routes']['iam_finance_browser']
+          assert iam['all']==67 and iam['attention']==60 and iam['provider_calls']=='none' and iam['production_authorized'] is False
+          assert len(iam['checks'])==6 and len(iam['visual'])==8
+          assert len({x['name'] for x in iam['visual']})==8 and all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in iam['visual'])
           dense=r['php84']['standalone_v3']['crm_zip']['dense_report']
           assert len(dense)==2 and {x['name'] for x in dense}=={'dense-report-financial.pdf','dense-report-reader.pdf'}
           assert all(x['pages']>=3 and x['row_pages']>=2 and x['rows']==75 and x['all_rows_once'] is True and x['fresh_authorized_read'] is True and x['financial']==(x['name']=='dense-report-financial.pdf') and hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in dense)

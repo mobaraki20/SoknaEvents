@@ -79,3 +79,5 @@ html[data-theme="dark"] .report-brand-snapshot:not(:empty){background:#fff;color
  #report-print-snapshot .report-dense-table tr>:nth-child(3){width:15%}
  #report-print-snapshot .report-dense-table:not(:has(tr>:nth-child(3))) tr>:nth-child(2){width:65%}
 }
+
+@media print{#payment-reconcile-panel{display:none!important}}
