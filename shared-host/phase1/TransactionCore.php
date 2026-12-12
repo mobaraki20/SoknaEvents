@@ -234,6 +234,7 @@ final class TransactionCore {
    if($seatSelection===null)$this->seatPlanningOnly($event);
    if($manual!==null)$this->requirePermission($actor,$event,'reservations.discount');
    if($guest!==null)$this->requirePermission($actor,$event,'reservations.complimentary');
+   if($publicQuote===null)$this->guardRegistration($actor,match(true){$manual!==null=>'/api/discount-hold',$guest!==null=>'/api/guest-hold',$code!==null=>'/api/code-hold',default=>'/api/hold'},$event,$key,null);
    $moment=(string)$this->q('SELECT UTC_TIMESTAMP(6)')->fetchColumn();
    try{$this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at) VALUES(?,?,?,?,'in_progress',?)",[$scope,$actor,$key,$fingerprint,$moment]);}
    catch(PDOException $e){
@@ -447,6 +448,96 @@ final class TransactionCore {
  }
  private function moment():string{return (string)$this->q('SELECT UTC_TIMESTAMP(6)')->fetchColumn();}
  private static function fields(array $b,array $required):void{if(array_diff($required,array_keys($b))||array_diff(array_keys($b),$required))throw new RuntimeException('invalid fields');}
+ /** Durable staff sale intent in the existing transactional ledger. No customer fields
+  * are retained in the marker. Lock order is actor -> event -> ledger/reservation. */
+ private ?array $registrationWireIntent=null;
+ private bool $registrationWireRequired=false;
+ private const REGISTRATION_ROUTES=['/api/hold','/api/guest-hold','/api/discount-hold','/api/code-hold','/api/confirm'];
+ private function registrationCommand(string $route,array $b):array{
+  if(!in_array($route,self::REGISTRATION_ROUTES,true))throw new RuntimeException('invalid fields');
+  $event=self::id($b['event']??null);$key=$b['key']??null;
+  if(!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new RuntimeException('invalid fields');
+  $res=$route==='/api/confirm'?self::id($b['reservation']??null):null;
+  $paid=$route==='/api/confirm'&&($b['amount_irr']??null)!=='0';
+  return ['route'=>$route,'event'=>$event,'key'=>$key,'reservation'=>$res,'paid'=>$paid,'digest'=>hash('sha256',$route."\n".json_encode($b,JSON_THROW_ON_ERROR))];
+ }
+ /** Trusted web adapter supplies parsed wire command, not a client digest. Older
+  * direct integrations retain their existing contract but cannot bypass a pending intent. */
+ public function registrationWire(string $path,array $b,bool $required):void{
+  $this->registrationWireRequired=$required&&in_array($path,self::REGISTRATION_ROUTES,true);$this->registrationWireIntent=null;
+  if(in_array($path,self::REGISTRATION_ROUTES,true)&&is_string($b['key']??null)&&preg_match('/^[a-f0-9]{32}$/D',$b['key']))$this->registrationWireIntent=$this->registrationCommand($path,$b);
+ }
+ private function registrationMarker(string $actor,?string $key=null):?array{
+  $rows=($key===null?$this->q("SELECT idem_key,request_hash,status,response_safe_json FROM idempotency_records WHERE scope='registration-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$actor]):$this->q("SELECT idem_key,request_hash,status,response_safe_json FROM idempotency_records WHERE scope='registration-pending' AND actor_key=? AND idem_key=?",[$actor,$key]))->fetchAll(PDO::FETCH_ASSOC);
+  if(count($rows)>1)throw new RuntimeException('pending registration');if(!$rows)return null;
+  $r=$rows[0];$m=json_decode($r['response_safe_json'],true,16,JSON_THROW_ON_ERROR);self::fields($m,['route','event','key','reservation','paid','digest']);
+  if(!in_array($m['route'],self::REGISTRATION_ROUTES,true)||!is_string($m['key'])||!preg_match('/^[a-f0-9]{32}$/D',$m['key'])||$m['key']!==$r['idem_key']||!is_bool($m['paid'])||!is_string($m['digest'])||!preg_match('/^[a-f0-9]{64}$/D',$m['digest'])||!hash_equals($r['request_hash'],$m['digest']))throw new RuntimeException('pending registration');
+  self::id($m['event']);if($m['route']==='/api/confirm')self::id($m['reservation']);elseif($m['reservation']!==null||$m['paid'])throw new RuntimeException('pending registration');
+  return ['route'=>$m['route'],'event'=>$m['event'],'key'=>$m['key'],'reservation'=>$m['reservation'],'paid'=>$m['paid'],'digest'=>$m['digest'],'marker_status'=>$r['status']];
+ }
+ private function registrationAuthority(string $actor,string $epoch,array $m):void{
+  $this->lockScope($actor,$epoch,$m['event'],$m['route']==='/api/confirm'?'reservations.confirm':'reservations.write');
+  if($m['route']==='/api/guest-hold')$this->requirePermission($actor,$m['event'],'reservations.complimentary');
+  if($m['route']==='/api/discount-hold')$this->requirePermission($actor,$m['event'],'reservations.discount');
+  if($m['paid'])$this->requirePermission($actor,$m['event'],'payments.manual');
+  if($m['reservation']!==null&&!$this->row('SELECT id FROM reservations WHERE id=? AND event_id=?',[$m['reservation'],$m['event']]))throw new RuntimeException('forbidden');
+ }
+ private function registrationScope(array $m):string{return $m['route']==='/api/confirm'?'manual-confirm':'hold';}
+ private function registrationOutcome(string $actor,array $m):array{
+  $r=$this->row('SELECT status,request_hash,response_safe_json FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? FOR UPDATE',[$this->registrationScope($m),$actor,$m['key']]);
+  if(!$r){if($m['marker_status']!=='in_progress')throw new RuntimeException('pending registration');return ['state'=>'unknown'];}
+  $v=json_decode($r['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
+  if($r['status']==='review'&&$v===['fenced'=>true]&&hash_equals($r['request_hash'],$m['digest']))return ['state'=>'fenced'];
+  if($r['status']!=='completed'||!is_array($v)||$m['marker_status']==='review'||($v['status']??null)!==($m['route']==='/api/confirm'?'confirmed':'held'))throw new RuntimeException('pending registration');
+  $res=self::id($v['reservation_id']??null);if($m['reservation']!==null&&$res!==$m['reservation'])throw new RuntimeException('pending registration');
+  $row=$this->row('SELECT status,expires_at FROM reservations WHERE id=? AND event_id=?',[$res,$m['event']]);if(!$row)throw new RuntimeException('pending registration');
+  $status=$row['status']==='held'&&$row['expires_at']!==null&&$row['expires_at']<=$this->moment()?'expired':$row['status'];
+  return ['state'=>'committed','receipt'=>$v,'current_status'=>$status];
+ }
+ private function registrationProjection(array $m,array $out):array{unset($m['digest'],$m['marker_status']);return ['pending'=>$m,'restricted'=>false,'outcome'=>$out];}
+ public function beginRegistration(string $actor,string $epoch,array $b):array{
+  self::fields($b,['route','command']);if(!is_string($b['route'])||!is_array($b['command']))throw new RuntimeException('invalid fields');$m=$this->registrationCommand($b['route'],$b['command']);
+  return $this->atomic(function()use($actor,$epoch,$m){
+   $this->globalActor($actor,$epoch,'reservations.write');$this->registrationAuthority($actor,$epoch,$m);$active=$this->registrationMarker($actor);$old=$this->registrationMarker($actor,$m['key']);
+   if($active!==null&&$active['key']!==$m['key'])throw new RuntimeException('pending registration');
+   if($old!==null){$identity=$old;unset($identity['marker_status']);if($identity!==$m||$old['marker_status']!=='in_progress')throw new RuntimeException('idempotency mismatch');return $this->registrationProjection($old,$this->registrationOutcome($actor,$old));}
+   if($this->row("SELECT 1 FROM idempotency_records WHERE scope IN('hold','manual-confirm') AND actor_key=? AND idem_key=?",[$actor,$m['key']]))throw new RuntimeException('idempotency mismatch');
+   $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES('registration-pending',?,?,?,'in_progress',?,?)",[$actor,$m['key'],$m['digest'],$this->moment(),json_encode($m,JSON_THROW_ON_ERROR)]);
+   return $this->registrationProjection($m+['marker_status'=>'in_progress'],['state'=>'unknown']);
+  });
+ }
+ public function registrationPending(string $actor,string $epoch):array{
+  return $this->atomic(function()use($actor,$epoch){
+   $this->globalActor($actor,$epoch,'reservations.write');$m=$this->registrationMarker($actor);if(!$m)return ['pending'=>null,'restricted'=>false,'outcome'=>null];
+   try{$this->registrationAuthority($actor,$epoch,$m);}catch(RuntimeException $e){if($e->getMessage()==='forbidden')return ['pending'=>null,'restricted'=>true,'outcome'=>null];throw $e;}
+   return $this->registrationProjection($m,$this->registrationOutcome($actor,$m));
+  });
+ }
+ /** Explicit fence under the same actor lock as the writer. Absence of a receipt
+  * alone is UNKNOWN. A terminal marker remains available for exact late reads. */
+ public function reviewRegistration(string $actor,string $epoch,array $b):array{
+  self::fields($b,['key','mode']);if(!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!in_array($b['mode'],['read','ack','fence'],true))throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$b){
+   $this->globalActor($actor,$epoch,'reservations.write');$m=$this->registrationMarker($actor,$b['key']);if(!$m)throw new RuntimeException('pending registration');$this->registrationAuthority($actor,$epoch,$m);$out=$this->registrationOutcome($actor,$m);
+   if($b['mode']==='fence'&&$out['state']==='unknown'){
+    $this->q("INSERT INTO idempotency_records(scope,actor_key,idem_key,request_hash,status,created_at,response_safe_json) VALUES(?,?,?,?,'review',?,?)",[$this->registrationScope($m),$actor,$m['key'],$m['digest'],$this->moment(),'{"fenced":true}']);$out=['state'=>'fenced'];
+   }
+   if($b['mode']!=='read'&&$out['state']!=='unknown'&&$m['marker_status']==='in_progress'){
+    $status=$out['state']==='fenced'?'review':'completed';if($this->q("UPDATE idempotency_records SET status=? WHERE scope='registration-pending' AND actor_key=? AND idem_key=? AND status='in_progress'",[$status,$actor,$m['key']])->rowCount()!==1)throw new RuntimeException('pending registration');
+   }
+   return $this->registrationProjection($m,$out);
+  });
+ }
+ /** Same user row is locked by every existing hold/confirm writer. A delayed
+  * fenced command cannot mutate; a terminal committed key is exact replay only. */
+ private function guardRegistration(string $actor,string $route,string $event,string $key,?string $res,bool $paid=false):void{
+  $active=$this->registrationMarker($actor);if($active!==null&&$active['key']!==$key)throw new RuntimeException('pending registration');
+  $m=$this->registrationMarker($actor,$key);if(!$m){if($this->registrationWireRequired)throw new RuntimeException('pending registration');return;}
+  $status=$m['marker_status'];unset($m['marker_status']);
+  if($m['route']!==$route||$m['event']!==$event||$m['reservation']!==$res||$m['paid']!==$paid||$this->registrationWireIntent!==$m)throw new RuntimeException('idempotency mismatch');
+  if($status==='review')throw new RuntimeException('pending registration');
+  if($status==='completed'&&!$this->row('SELECT 1 FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? AND status=\'completed\'',[$this->registrationScope($m),$actor,$key]))throw new RuntimeException('pending registration');
+ }
  /** Resolve a lost response using the original actor's committed idempotency receipt.
   * Absence is not a verdict that a delayed request cannot still arrive. No writes or replay. */
  public function staffOperationReceipt(string $actor,string $epoch,array $b):array{
@@ -473,6 +564,7 @@ final class TransactionCore {
   return $this->atomic(function()use($actor,$epoch,$event,$res,$key,$amount,$method,$ref,$crypto){
    $ev=$this->lockScope($actor,$epoch,$event,'reservations.confirm');
    if($amount!=='0')$this->requirePermission($actor,$event,'payments.manual');
+   $this->guardRegistration($actor,'/api/confirm',$event,$key,$res,$amount!=='0');
    $moment=$this->moment();$old=$this->idem('manual-confirm',$actor,$key,[$event,$res,$amount,$method,$ref],$moment);if($old!==null)return $old;
    $r=$this->row('SELECT * FROM reservations WHERE id=? AND event_id=? FOR UPDATE',[$res,$event]);
    if($this->paymentCandidate&&$this->row("SELECT 1 FROM payment_intents WHERE reservation_id=? AND state<>'failed'",[$res]))throw new RuntimeException('online payment requires reconciliation');
@@ -597,18 +689,18 @@ final class TransactionCore {
   $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=? FOR UPDATE',[$m['intent'],$m['event']]);
   if(!$i)throw new RuntimeException('forbidden');return $i;
  }
- private function staffReconcileMarker(string $actor,?string $key=null):?array{
+ private function staffReconcileMarker(string $actor,?string $key=null,bool $readOnly=false):?array{
   // The key-specific read includes deferred cases, so late results retain
   // their original identity even when another case is active.
-  $rows=($key===null?$this->q("SELECT idem_key,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$actor]):$this->q("SELECT idem_key,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND idem_key=? AND status IN('in_progress','review') FOR UPDATE",[$actor,$key]))->fetchAll(PDO::FETCH_ASSOC);
+  $rows=($key===null?$this->q("SELECT idem_key,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND status='in_progress' LIMIT 2",[$actor]):$this->q("SELECT idem_key,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-pending' AND actor_key=? AND idem_key=? AND status IN('in_progress','review')".($readOnly?'':' FOR UPDATE'),[$actor,$key]))->fetchAll(PDO::FETCH_ASSOC);
   if(count($rows)>1)throw new RuntimeException('pending payment reconciliation');if(!$rows)return null;
   $m=json_decode($rows[0]['response_safe_json'],true,16,JSON_THROW_ON_ERROR);self::fields($m,['event','intent','key','resolve','digest']);
   self::id($m['event']);self::payId($m['intent']);self::payId($m['key']);
   if($m['key']!==$rows[0]['idem_key']||!is_bool($m['resolve'])||!is_string($m['digest'])||!preg_match('/^[a-f0-9]{64}$/D',$m['digest'])||!hash_equals($rows[0]['request_hash'],$m['digest']))throw new RuntimeException('pending payment reconciliation');
   return ['event'=>$m['event'],'intent'=>$m['intent'],'key'=>$m['key'],'resolve'=>$m['resolve'],'digest'=>$m['digest']];
  }
- private function staffReconcileOutcome(string $actor,array $m,array $i):array{
-  $r=$this->row("SELECT status,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-operation' AND actor_key=? AND idem_key=? FOR UPDATE",[$actor,$m['key']]);
+ private function staffReconcileOutcome(string $actor,array $m,array $i,bool $readOnly=false):array{
+  $r=$this->row("SELECT status,request_hash,response_safe_json FROM idempotency_records WHERE scope='staff-payment-operation' AND actor_key=? AND idem_key=?".($readOnly?'':' FOR UPDATE'),[$actor,$m['key']]);
   if(!$r)return ['state'=>'armed'];
   if(!hash_equals($r['request_hash'],$m['digest']))throw new RuntimeException('idempotency mismatch');
   if($r['status']==='in_progress'&&$r['response_safe_json']===null)return ['state'=>'unknown'];
@@ -676,6 +768,24 @@ final class TransactionCore {
    $more=count($keys)>8;$keys=array_slice($keys,0,8);$items=[];
    foreach($keys as $key){$m=$this->staffReconcileMarker($actor,$key);if(!$m||$m['event']!==$event)throw new RuntimeException('pending payment reconciliation');$i=$this->staffReconcileAuthority($actor,$epoch,$m);$out=$this->staffReconcileOutcome($actor,$m,$i);if(!in_array($out['state'],['unknown','completed'],true))throw new RuntimeException('pending payment reconciliation');unset($m['digest']);$items[]=['pending'=>$m,'restricted'=>false,'outcome'=>$out];}
    return ['event'=>$event,'items'=>$items,'next'=>$more?end($keys):null];
+  });
+ }
+ /** A successor can inspect claimed cases from another actor, not take over
+  * the command or acknowledge the other actor's marker. The event mutex
+  * protects case state; never lock the origin actor while holding the event. */
+ public function staffReconcileSuccessor(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','after']);$event=self::id($b['event']);$after=$b['after'];
+  if($after!==null){if(!is_array($after))throw new RuntimeException('invalid fields');self::fields($after,['actor','key']);self::id($after['actor']);if(!is_string($after['key']))throw new RuntimeException('invalid fields');self::payId($after['key']);}
+  return $this->atomic(function()use($actor,$epoch,$event,$after){
+   $this->staffReconcileActor($actor,$epoch);$this->lockScope($actor,$epoch,$event,'reports.read');foreach(['reports.finance','iam.manage'] as $perm)$this->requirePermission($actor,$event,$perm);
+   $cursor=$after===null?[]:[$after['actor'],$after['actor'],$after['key']];
+   $rows=$this->q("SELECT p.actor_key,p.idem_key FROM idempotency_records p JOIN idempotency_records o ON o.scope='staff-payment-operation' AND o.actor_key=p.actor_key AND o.idem_key=p.idem_key AND o.status IN('in_progress','completed') WHERE p.scope='staff-payment-pending' AND p.actor_key<>? AND p.status IN('in_progress','review') AND JSON_UNQUOTE(JSON_EXTRACT(p.response_safe_json,'$.event'))=?".($after===null?'':' AND (p.actor_key>? OR (p.actor_key=? AND p.idem_key>?))')." ORDER BY p.actor_key,p.idem_key LIMIT 9",[$actor,$event,...$cursor])->fetchAll(PDO::FETCH_ASSOC);
+   $more=count($rows)>8;$rows=array_slice($rows,0,8);$items=[];$last=null;
+   foreach($rows as $r){$origin=self::id($r['actor_key']);$key=$r['idem_key'];$m=$this->staffReconcileMarker($origin,$key,true);if(!$m||$m['event']!==$event)throw new RuntimeException('pending payment reconciliation');
+    $i=$this->row('SELECT i.* FROM payment_intents i JOIN reservations r ON r.id=i.reservation_id WHERE i.id=? AND r.event_id=?',[$m['intent'],$event]);if(!$i)throw new RuntimeException('pending payment reconciliation');$out=$this->staffReconcileOutcome($origin,$m,$i,true);
+    if(!in_array($out['state'],['unknown','completed'],true))throw new RuntimeException('pending payment reconciliation');unset($m['digest']);$items[]=['origin'=>$origin,'pending'=>$m,'restricted'=>false,'outcome'=>$out];$last=['actor'=>$origin,'key'=>$key];
+   }
+   return ['event'=>$event,'items'=>$items,'next'=>$more?$last:null];
   });
  }
  public function finishStaffReconcileReview(string $actor,string $epoch,array $b):array{

@@ -1638,6 +1638,11 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             return rows[0]
         page.goto(asset('registration.html')+'#event='+rid)
         expect(page.locator('#event')).to_have_value(rid);expect(page.locator('#hold')).to_be_visible()
+        page.locator('#source').select_option('in_person');page.locator('#event').select_option(eid)
+        expect(page.locator('#note')).to_contain_text('پیش‌نویس رویداد قبلی در همین صفحه محفوظ است')
+        expect(page.locator('#source')).to_have_value('whatsapp');page.locator('#event').select_option(rid)
+        expect(page.locator('#source')).to_have_value('in_person');page.locator('#source').select_option('whatsapp')
+        check(db+' REG-01 channel-only draft restored without personal data',True)
         # REG-01: an unsent ordinary draft stays in this authenticated page, not browser storage.
         page.locator('#first').fill('نام مصنوعی پیش نویس ۱۴۱');page.locator('#last').fill('آزمون بازگشت')
         page.locator('#quantity').fill('2');page.locator('#source').select_option('in_person')
@@ -1678,7 +1683,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 return r;};}""")
         receipts=[]
         def record_reg_receipt(req):
-            if req.method=='POST' and reg_url(req.url,'registration/receipt'):receipts.append(req.post_data_json)
+            if req.method=='POST' and reg_url(req.url,'registration/review') and req.post_data_json['mode'] in ('read','ack'):receipts.append(req.post_data_json)
         page.on('request',record_reg_receipt)
         try:
             page.locator('#submit-hold').click();expect(page.locator('#pending-review')).to_be_visible()
@@ -1686,17 +1691,25 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             lost=page.evaluate("()=>({body:window.__qaRegHold.body,result:window.__qaRegHold.result,status:window.__qaRegHold.status})")
             assert lost['status']==200 and lost['result']['status']=='held' and lost['result']['quantity']==1 and lost['result']['amount_irr']=='6500000'
             assert lost['body']['event']==rid and lost['body']['quantity']==1
-            marker=page.evaluate("JSON.parse(sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1'))")
-            assert marker=={'event':rid,'key':lost['body']['key']}
+            marker=api('registration/pending',{})['pending']
+            assert marker=={'event':rid,'key':lost['body']['key'],'route':'/api/hold','reservation':None,'paid':False}
+            cross=ctx.new_page()
+            try:
+                cross.goto(asset('registration.html')+'#event='+eid)
+                expect(cross.locator('#pending-review-text')).to_contain_text(marker['key'])
+                expect(cross.locator('#submit-hold')).to_be_disabled()
+                assert marker['key'] not in cross.evaluate('JSON.stringify([localStorage,sessionStorage])')
+                check(db+' REG-08 independent tab sees exact committed server marker without local storage',True)
+            finally:cross.close()
             expect(page.locator('#submit-hold')).to_be_disabled()
             page.once('dialog',lambda dialog:dialog.accept());page.locator('#event').select_option(eid)
             expect(page.locator('#event')).to_have_value(eid);expect(page.locator('#pending-review')).to_be_visible()
             expect(page.locator('#submit-hold')).to_be_disabled();expect(page.locator('#pending-review-check')).to_be_enabled()
-            assert page.evaluate("JSON.parse(sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1'))")==marker
+            assert api('registration/pending',{})['pending']==marker
             shot('reg01-other-event-unresolved')
             page.locator('#pending-review-check').click();expect(page.locator('#pending-review')).to_be_hidden()
             expect(page.locator('#event')).to_have_value(rid);expect(page.locator('#note')).to_contain_text('رسید ثبت درخواست قبلی تأیید شد')
-            assert len(receipts)==1 and receipts[0]=={'event':rid,'operation':'hold','key':marker['key'],'reservation':None}
+            assert receipts==[{'key':marker['key'],'mode':'read'},{'key':marker['key'],'mode':'ack'}] and api('registration/pending',{})['pending'] is None
             assert page.evaluate("window.__qaRegHold.calls")==1
             assert page.evaluate("sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1')===null")
             actual=reg_row('ظرفیت آزمایشی','تلاش دوباره')
@@ -1739,6 +1752,71 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         report=api('report/summary',{'event':rid})
         assert report['held_people']==3 and report['confirmed_people']==0 and report['finance']==base_report['finance']
         check(db+' REG-03 staff manual discount and code hold exact price and durable row without financial confirmation',True)
+        # REG-08: abort before the business command reaches the installed server.
+        page.locator('#jump-sale').click();page.locator('#first').fill('آزمون ایمنی');page.locator('#last').fill('مرحله ۱۴۲');page.locator('#quantity').fill('1')
+        missed=[];hold_match=lambda u:reg_url(u,'hold')
+        def miss_hold(route):
+            missed.append(route.request.post_data_json);route.abort('failed')
+        page.route(hold_match,miss_hold)
+        try:
+            page.locator('#submit-hold').click();expect(page.locator('#pending-review-fence')).to_be_visible();expect(page.locator('#pending-review-fence')).to_be_enabled()
+        finally:page.unroute(hold_match,miss_hold)
+        assert len(missed)==1
+        pending=api('registration/pending',{});assert pending['outcome']=={'state':'unknown'} and pending['pending']['key']==missed[0]['key']
+        other_tab=ctx.new_page()
+        def post(tab,op,body,protected=False):
+            return tab.evaluate("""async ({op,body,protectedWrite})=>{const s=await fetch('api/session').then(r=>r.json());const headers={'Content-Type':'application/json','X-CSRF-Token':s.csrf};if(protectedWrite)headers['X-Sokna-Registration-Intent']='1';const r=await fetch('api/'+op,{method:'POST',headers,body:JSON.stringify(body)});return [r.status,await r.json()]}""",{'op':op,'body':body,'protectedWrite':protected})
+        try:
+            other_tab.goto(asset('registration.html')+'#event='+rid)
+            expect(other_tab.locator('#pending-review-text')).to_contain_text(missed[0]['key'])
+            expect(other_tab.locator('#submit-hold')).to_be_disabled()
+            assert post(other_tab,'registration/begin',{'route':'/api/hold','command':dict(missed[0],key=uuid.uuid4().hex)})[0]==409
+            assert post(other_tab,'hold',dict(missed[0],quantity=2),True)[0]==409
+            assert post(other_tab,'hold',dict(missed[0],key=uuid.uuid4().hex))[0]==409
+            other_tab.locator('#pending-review-check').click();expect(other_tab.locator('#pending-review-fence')).to_be_visible()
+            assert api('registration/pending',{})['outcome']=={'state':'unknown'}
+        finally:other_tab.close()
+        page.once('dialog',lambda d:d.accept());page.locator('#pending-review-fence').click();expect(page.locator('#pending-review')).to_be_hidden()
+        assert api('registration/pending',{})['pending'] is None
+        assert post(page,'hold',missed[0],True)[0]==409
+        assert api('registration/review',{'key':missed[0]['key'],'mode':'read'})['outcome']=={'state':'fenced'}
+        assert api('report/summary',{'event':rid})['held_people']==3
+        check(db+' REG-08 abort before write blocks other keys and altered command, UNKNOWN until exact fence, delayed original rejected',True)
+        # REG-03: exhausted code does not become an unknown success or consume capacity.
+        if not page.locator('#sale-options').evaluate('(e)=>e.open'):page.locator('#sale-options > summary').click()
+        page.locator('#promo-code').fill('STAFFQA25');page.locator('#submit-hold').click()
+        expect(page.locator('#note')).to_contain_text('کد تخفیف معتبر یا قابل مصرف نیست')
+        expect(page.locator('#promo-code')).to_have_value('STAFFQA25');expect(page.locator('#pending-review')).to_be_hidden()
+        assert api('report/summary',{'event':rid})['held_people']==3
+        page.locator('#promo-code').fill('');page.locator('#submit-hold').click()
+        expect(page.locator('#recent-reservation-action')).to_have_text('ادامه برای تأیید همین رزرو')
+        row=reg_row('آزمون ایمنی','مرحله ۱۴۲');assert row['amount_irr']=='6500000' and row['status']=='held'
+        check(db+' REG-03 exhausted code retains draft and corrected retry creates one hold only',True)
+        page.locator('#recent-reservation-action').click();page.locator('#received-full').click();page.locator('#method').select_option('cash');page.locator('#ack').check()
+        page.evaluate("""()=>{const q=window.__qa142Confirm={original:window.fetch,count:0};window.fetch=async(...args)=>{const u=new URL(String(args[0]),location.href),r=await q.original(...args);if((u.pathname.endsWith('/api/confirm')||u.searchParams.get('route')==='confirm')&&args[1]?.method==='POST'){q.count++;q.body=JSON.parse(args[1].body);q.status=r.status;q.receipt=await r.clone().json();throw Error('QA lost committed confirmation');}return r;};}""")
+        page.locator('#submit-confirm').click();expect(page.locator('#pending-review')).to_be_visible();expect(page.locator('#pending-review-check')).to_be_enabled()
+        lost_confirm=page.evaluate("()=>({count:window.__qa142Confirm.count,body:window.__qa142Confirm.body,status:window.__qa142Confirm.status,receipt:window.__qa142Confirm.receipt})")
+        assert lost_confirm['count']==1 and lost_confirm['status']==200 and lost_confirm['receipt']['reservation_id']==row['id']
+        page.evaluate("()=>{window.fetch=window.__qa142Confirm.original;delete window.__qa142Confirm;}")
+        key=lost_confirm['body']['key']
+        fresh_session=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+        try:
+            q=fresh_session.new_page();q.goto(asset('registration.html')+'#event='+rid)
+            expect(q.locator('#login')).to_be_visible();q.locator('#username').fill(cfg['admin_user']);q.locator('#password').fill(cfg['admin_password']);q.locator('#login button').click()
+            expect(q.locator('#pending-review-text')).to_contain_text(key);expect(q.locator('#submit-hold')).to_be_disabled()
+            q.locator('#pending-review-check').click();expect(q.locator('#pending-review')).to_be_hidden()
+            expect(q.locator('#note')).to_contain_text('رسید ثبت درخواست قبلی تأیید شد')
+            assert api('registration/review',{'key':key,'mode':'read'})['outcome']['receipt']==lost_confirm['receipt']
+            assert key not in q.evaluate('JSON.stringify([localStorage,sessionStorage])')
+        finally:fresh_session.close()
+        page.locator('#pending-review-check').click();expect(page.locator('#pending-review')).to_be_hidden()
+        assert api('report/summary',{'event':rid})['finance']['receipts_irr']=='6500000'
+        assert reg_row('آزمون ایمنی','مرحله ۱۴۲')['status']=='confirmed'
+        assert api('ticket/retrieve',{'event':rid,'reservation':row['id']})['token']
+        assert post(page,'confirm',lost_confirm['body'],True)[1]==lost_confirm['receipt']
+        assert api('report/summary',{'event':rid})['finance']['receipts_irr']=='6500000'
+        check(db+' REG-08 committed confirmation recovered in fresh login and original tab with exact receipt and one payment',True)
+        shot('reg08-confirm-recovered')
         # REG-01/02 delta: reuse the existing genuine limited identity, with three
         # isolated disposable events (two allowed, one inaccessible). Keep earlier
         # accepted manager and staff controls unchanged.
@@ -1759,7 +1837,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             writes=[];receipts=[]
             def trace_limited(req):
                 if req.method=='POST' and reg_url(req.url,'hold'):writes.append(req.post_data_json)
-                if req.method=='POST' and reg_url(req.url,'registration/receipt'):receipts.append(req.post_data_json)
+                if req.method=='POST' and reg_url(req.url,'registration/review') and req.post_data_json['mode'] in ('read','ack'):receipts.append(req.post_data_json)
             p.on('request',trace_limited)
             with p.expect_response(lambda r:reg_response(r,'hold')) as rejected:
                 p.locator('#submit-hold').click()
@@ -1778,12 +1856,12 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             assert lost['status']==200 and lost['result']['status']=='held' and lost['result']['quantity']==1 and lost['result']['amount_irr']==scoped_price_irr,witness
             assert lost['body']['type']==reference[event_a][0]['id'] and len(stored)==1 and stored[0]['id']==lost['result']['reservation_id'] and stored[0]['quantity']==1 and stored[0]['amount_irr']==scoped_price_irr and stored[0]['discount_irr']=='0' and stored[0]['status']=='held',witness
             assert len(writes)==2 and writes[0]['key']!=writes[1]['key'] and writes[1]==lost['body'] and lost['body']['event']==event_a
-            marker={'event':event_a,'key':lost['body']['key']};read_marker="JSON.parse(sessionStorage.getItem(location.pathname.replace(/[^/]+$/, '')+'registration-pending-v1'))"
+            marker={'event':event_a,'key':lost['body']['key'],'route':'/api/hold','reservation':None,'paid':False};read_marker="""async()=>{const s=await fetch('api/session').then(r=>r.json());return (await fetch('api/registration/pending',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:'{}'}).then(r=>r.json())).pending;}"""
             assert p.evaluate(read_marker)==marker;expect(p.locator('#submit-hold')).to_be_disabled()
             p.once('dialog',lambda d:d.accept());p.locator('#event').select_option(event_b);expect(p.locator('#event')).to_have_value(event_b);expect(p.locator('#pending-review')).to_be_visible();expect(p.locator('#submit-hold')).to_be_disabled();assert p.evaluate(read_marker)==marker
             if evidence is not None:p.screenshot(path=str(evidence/(db+'-scoped-reg-other-event-pending.png')),animations='disabled')
             p.locator('#pending-review-check').click();expect(p.locator('#pending-review')).to_be_hidden();expect(p.locator('#event')).to_have_value(event_a);expect(p.locator('#note')).to_contain_text('رسید ثبت درخواست قبلی تأیید شد')
-            assert receipts==[{'event':event_a,'operation':'hold','key':marker['key'],'reservation':None}] and len(writes)==2 and p.evaluate(read_marker) is None
+            assert receipts==[{'key':marker['key'],'mode':'read'},{'key':marker['key'],'mode':'ack'}] and len(writes)==2 and p.evaluate(read_marker) is None
             rows=api('registration/page',{'event':event_a,'after':None,'limit':20,'query':'آزمایش نقش محدود رد ظرفیت و رسید'})['rows']
             assert len(rows)==1 and rows[0]['id']==lost['result']['reservation_id'] and rows[0]['status']=='held' and rows[0]['amount_irr']==scoped_price_irr and rows[0]['quantity']==1 and rows[0]['discount_irr']=='0'
             for e in fresh:

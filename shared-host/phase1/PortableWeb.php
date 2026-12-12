@@ -128,7 +128,7 @@ GATEWAY;
    if(!hash_equals($_SESSION['csrf'],$_SERVER['HTTP_X_CSRF_TOKEN']??''))$this->json(403,['error'=>'csrf']);
    if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json')$this->json(415,['error'=>'content_type']);
    $large=in_array($path,['/api/brand/save','/api/media/upload'],true);if($large&&!$auth)$this->json(401,['error'=>'unauthorized']);
-   $limit=$large?5596800:(in_array($path,['/api/venues/save','/api/venues/attach'],true)&&$auth?600000:($auth&&in_array($path,['/api/hold','/api/guest-hold','/api/discount-hold','/api/code-hold','/api/ticket/reissue-authorized','/api/ticket/reissue-prepare'],true)?150000:16384));$raw=file_get_contents('php://input',false,null,0,$limit+1);if($raw===false||strlen($raw)>$limit)$this->json(413,['error'=>'body_size']);
+   $limit=$large?5596800:(in_array($path,['/api/venues/save','/api/venues/attach'],true)&&$auth?600000:($auth&&in_array($path,['/api/hold','/api/guest-hold','/api/discount-hold','/api/code-hold','/api/registration/begin','/api/ticket/reissue-authorized','/api/ticket/reissue-prepare'],true)?150000:16384));$raw=file_get_contents('php://input',false,null,0,$limit+1);if($raw===false||strlen($raw)>$limit)$this->json(413,['error'=>'body_size']);
    try{$b=json_decode($raw,true,32,JSON_THROW_ON_ERROR);}catch(Throwable){$this->json(400,['error'=>'json']);}
    if(!is_array($b)||array_is_list($b)&&$b!==[])$this->json(400,['error'=>'fields']);
    if($path==='/api/login'){
@@ -176,6 +176,7 @@ GATEWAY;
    if($path==='/api/payment/reconcile'&&$this->paymentPoll!==null)$this->json(200,($this->paymentPoll)($a,$e,$b));
    // All actor/epoch values derive exclusively from server session.
    $c->managementWire($path,$raw);
+   $c->registrationWire($path,$b,($_SERVER['HTTP_X_SOKNA_REGISTRATION_INTENT']??'')==='1');
    $r=match($path){
     '/api/manage/list'=>$this->emptyCall($b,fn()=>$c->manageEvents($a,$e)),
     '/api/manage/pending'=>$this->emptyCall($b,fn()=>$c->managementPending($a,$e)),
@@ -198,6 +199,9 @@ GATEWAY;
     '/api/report/events'=>$this->emptyCall($b,fn()=>$c->scopedEvents($a,$e,'report')),
     '/api/registration/catalog'=>$this->checked($b,['event'],fn()=>$c->registrationCatalog($a,$e,$b['event'])),
     '/api/registration/receipt'=>$c->staffOperationReceipt($a,$e,$b),
+    '/api/registration/pending'=>$this->emptyCall($b,fn()=>$c->registrationPending($a,$e)),
+    '/api/registration/begin'=>$c->beginRegistration($a,$e,$b),
+    '/api/registration/review'=>$c->reviewRegistration($a,$e,$b),
     '/api/registration/recent'=>$this->checked($b,['event'],fn()=>$c->recentStaffRegistration($a,$e,$b['event'])),
     '/api/registration/contact'=>$c->contactHistory($a,$e,$b),
     '/api/registration/contact-profiles'=>$c->contactProfiles($a,$e,$b),
@@ -214,6 +218,7 @@ GATEWAY;
     '/api/payment/reconcile-finish'=>$this->managerReissueEnabled?$c->finishStaffReconcileReview($a,$e,$b):null,
     '/api/payment/reconcile-defer'=>$this->managerReissueEnabled?$c->deferStaffReconcile($a,$e,$b):null,
     '/api/payment/reconcile-deferred'=>$this->managerReissueEnabled?$c->staffReconcileDeferred($a,$e,$b):null,
+    '/api/payment/reconcile-successor'=>$this->managerReissueEnabled?$c->staffReconcileSuccessor($a,$e,$b):null,
     '/api/payment/detail'=>$this->managerReissueEnabled?$c->paymentDetail($a,$e,$b):null,
     '/api/payment/review-note'=>$this->managerReissueEnabled?$c->notePaymentReview($a,$e,$b):null,
     '/api/payment/worklist'=>$this->managerReissueEnabled?$c->paymentWorklist($a,$e,$b):null,
@@ -254,7 +259,7 @@ GATEWAY;
    if($r===null)$this->json(404,['error'=>'not_found']);$this->json(200,$r);
   }catch(PDOException $x){$this->json(503,['error'=>'unavailable']);}
   catch(\TypeError|\ValueError){$this->json(400,['error'=>'operation_rejected']);}
-  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','place unavailable','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable','pending management','pending contact','pending payment reconciliation'],true)=>409,default=>400};$safe=$path==='/api/ticket/reissue-authorized'&&$m==='invalid reauthentication'?'manager_confirmation':(str_starts_with($path,'/api/iam/')?match($m){'username already exists'=>'username_taken','invalid staff fields'=>'staff_fields','invalid password'=>'staff_password','invalid events','duplicate event'=>'staff_events','invalid reauthentication'=>'manager_confirmation','invalid change'=>'staff_change','stale account'=>'stale_account',default=>'operation_rejected'}:($path==='/api/qr/admit'&&$m==='stale admission preview'?'stale_admission':'operation_rejected'));if($code===409&&$m==='capacity insufficient'&&in_array($path,['/api/hold','/api/guest-hold','/api/discount-hold','/api/code-hold'],true))$safe='capacity_insufficient';$this->json($code,['error'=>$safe]);}
+  catch(RuntimeException $x){$m=$x->getMessage();$code=match(true){$m==='unauthorized'=>401,in_array($m,['forbidden','self change forbidden','invalid reauthentication'],true)=>403,$m==='reauthentication rate limited'=>429,str_contains($m,'stale')||str_contains($m,'immutable')||in_array($m,['capacity insufficient','place unavailable','code unavailable','idempotency mismatch','adjustment unavailable','refund exceeds balance','reissue unavailable','pending management','pending contact','pending payment reconciliation','pending registration'],true)=>409,default=>400};$safe=$path==='/api/ticket/reissue-authorized'&&$m==='invalid reauthentication'?'manager_confirmation':(str_starts_with($path,'/api/iam/')?match($m){'username already exists'=>'username_taken','invalid staff fields'=>'staff_fields','invalid password'=>'staff_password','invalid events','duplicate event'=>'staff_events','invalid reauthentication'=>'manager_confirmation','invalid change'=>'staff_change','stale account'=>'stale_account',default=>'operation_rejected'}:($path==='/api/qr/admit'&&$m==='stale admission preview'?'stale_admission':'operation_rejected'));if($code===409&&$m==='capacity insufficient'&&in_array($path,['/api/hold','/api/guest-hold','/api/discount-hold','/api/code-hold'],true))$safe='capacity_insufficient';if(($_SERVER['HTTP_X_SOKNA_REGISTRATION_INTENT']??'')==='1'&&in_array($path,['/api/hold','/api/guest-hold','/api/discount-hold','/api/code-hold'],true))$safe=match($m){'code unavailable','invalid code amount'=>'code_unavailable','place unavailable'=>'place_unavailable','invalid discount','discount outside paid amount'=>'discount_invalid','registration closed'=>'registration_closed','invalid ticket type'=>'tariff_unavailable',default=>$safe};$this->json($code,['error'=>$safe]);}
   catch(Throwable){$this->json(503,['error'=>'unavailable']);}
  }
  private function checked(array $b,array $keys,callable $fn):array{self::fields($b,$keys);return $fn();}

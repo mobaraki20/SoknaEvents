@@ -141,6 +141,30 @@ def exercise(target,port,private,php,env,sql,eid,browser,evidence,check):
                 assert sql(f"SELECT COUNT(*) FROM {db}.payment_entries WHERE reservation_id='{b['reservation_id']}'")=='0';assert sql(f"SELECT COUNT(*) FROM {db}.tickets WHERE reservation_id='{b['reservation_id']}'")=='0';assert sql(f"SELECT COUNT(*) FROM {db}.idempotency_records WHERE scope='staff-payment-operation' AND actor_key='{actor}' AND status='in_progress'")=='1'
                 stored=page.evaluate('JSON.stringify([localStorage,sessionStorage])');assert password not in stored and pb['pending']['key'] not in stored and receipt['key'] not in stored
                 page.set_viewport_size({'width':1440,'height':900});shot('deferred-1440','payment-deferred-title');passed('same case blocked, unrelated verification proceeds, exactly two credits and three synthetic calls')
+                # A different installation-manager may inspect the original claim
+                # only in an authorized event, without taking ownership or calling the gateway.
+                successor=str(uuid.uuid4());successor_name='qa142-successor';successor_password='Synthetic successor manager 1425!'
+                successor_hash=sp.check_output([*php,'-r','echo password_hash($argv[1],PASSWORD_ARGON2ID);',successor_password],env=env,text=True).strip()
+                assert re.fullmatch(r'\$argon2id\$[A-Za-z0-9$=,/+.\-]+',successor_hash)
+                sql(f"START TRANSACTION;INSERT INTO {db}.users VALUES('{successor}','installation','{successor_name}','{successor_hash}',1,1,UTC_TIMESTAMP(6));INSERT INTO {db}.user_roles SELECT '{successor}',id FROM {db}.roles WHERE name='installation-manager';INSERT INTO {db}.event_access VALUES('{successor}','{eid}');DELETE FROM {db}.event_access WHERE user_id='{actor}' AND event_id='{eid}';UPDATE {db}.users SET auth_epoch=auth_epoch+1 WHERE id='{actor}';COMMIT;")
+                successor_ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+                try:
+                    successor_ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(origin+'/') else r.abort())
+                    q=successor_ctx.new_page();q.goto(url);expect(q.locator('#login')).to_be_visible()
+                    q.locator('#username').fill(successor_name);q.locator('#password').fill(successor_password);q.locator('#login').get_by_role('button',name='ورود').click()
+                    expect(q.locator('#payment-successor')).to_be_visible();expect(q.locator('#payment-successor-rows')).to_contain_text(pb['pending']['key'])
+                    def successor_call(op,body):
+                        return q.evaluate("""async ({op,body})=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/'+op,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)});return [r.status,await r.json()]}""",{'op':op,'body':body})
+                    res=successor_call('payment/reconcile-successor',{'event':eid,'after':None});assert res[0]==200
+                    matches=[x for x in res[1]['items'] if x['pending']['key']==pb['pending']['key']]
+                    assert len(matches)==1 and matches[0]['origin']==actor and matches[0]['pending']['intent']==b['id'] and matches[0]['outcome']=={'state':'unknown'}
+                    assert successor_call('payment/reconcile-successor',{'event':other,'after':None})[0]==403
+                    assert successor_call('payment/reconcile-begin',{'event':eid,'intent':b['id'],'key':uuid.uuid4().hex,'resolve':False,'reason':''})[0]==409
+                    assert calls()==[a['id'],b['id'],c['id']]
+                    assert sql(f"SELECT COUNT(*) FROM {db}.idempotency_records WHERE scope='staff-payment-operation' AND actor_key='{actor}' AND idem_key='{pb['pending']['key']}' AND status='in_progress'")=='1'
+                    f=evidence/'staff-reconcile-successor-390.png';q.locator('#payment-successor').scroll_into_view_if_needed();q.screenshot(path=str(f),animations='disabled');images.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+                    passed('authorized successor reads original UNKNOWN after origin revocation; forbidden event rejected and no extra provider calls')
+                finally:successor_ctx.close()
             except BaseException:
                 log.flush();log.seek(0);print('QA140 isolated worker tail',log.read()[-4000:],flush=True);raise
             finally:
