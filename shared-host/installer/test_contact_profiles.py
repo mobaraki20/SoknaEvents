@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from test_standalone_v3 import exercise,restore_exercise
 
-def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,check,port):
+def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,check,port,evidence=None):
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
     sha=lambda b:hashlib.sha256(b).hexdigest()
     inv=json.loads(Path(inventory).read_text());assert inv['schema_profile']=='allocation-crm-v7' and inv['source_commit']==os.environ['GITHUB_SHA']
@@ -73,6 +73,8 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     staff('registration/contact-detail',detail(a,ids[1]),403);staff('registration/contact-detail',detail(c,ids[1]),403)
     staff('registration/contact-save',save(a,ids[0],2,'نام غیرمجاز'),403);staff('registration/contact-link',link(a,ra,None,ids[0]),403)
     check('CRM limited registration role reads only authorized identities and linked event history; mutations denied',True)
+    visual=exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,evidence) if evidence is not None else []
+    assert history(api)==before
     projection=[api('registration/contact-detail',detail(a,ids[0])),api('registration/contact-detail',detail(c,ids[1]))]
     bp='Synthetic CRM ZIP restore 1405!'
     st,backup,h=request(src[0],path('maintenance/backup'),{'csrf':auth['X-CSRF-Token'],'username':cfg['admin_user'],'password':cfg['admin_password'],'backup_password':bp,'mode':'fresh'},extra={'Cookie':auth['Cookie']})
@@ -82,7 +84,7 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     assert projection==[restored('registration/contact-detail',detail(a,ids[0])),restored('registration/contact-detail',detail(c,ids[1]))] and history(restored)==before
     assert sha((root(dest[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']
     check('CRM independent encrypted restore preserves identity, explicit relationships, ticket and ledger',True)
-    return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup)}
+    return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup),'browser_visual':visual}
 
 
 def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,before,inventory,request,fields,tablecount,root,check,php,env,repo):
@@ -99,7 +101,7 @@ def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,befo
     target_schema=schema+raw_ddl;target_hash=sha(target_schema)
     inv=json.loads(Path(inventory).read_text());assert inv['source_commit']==commit and inv['schema_profile']=='allocation-crm-v7' and inv['schema_sha256']==target_hash
     assert (root(clean[2])/'core/schema.sql').read_bytes()==target_schema and tablecount(clean[3])==33
-    ddl=[x.strip() for x in ';'.join(line for line in raw_ddl.decode().splitlines() if not line.startswith('--')).split(';') if x.strip()]
+    ddl=[x.strip() for x in '\n'.join(line for line in raw_ddl.decode().splitlines() if not line.startswith('--')).split(';') if x.strip()]
     assert len(ddl)==2 and ddl[0].startswith('CREATE TABLE contact_profiles (') and ddl[1].startswith('CREATE TABLE contact_reservations (')
     cfg,api,auth,path=client(src);assert projection(src,api,auth,path)==before
     body={'event':event,'reservation':res};assert api('ticket/link',body)==share
@@ -173,3 +175,69 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
     assert sha((root(dest[2])/'core/schema.sql').read_bytes())==target_hash
     check('CRM migrated installation preserves historical ticket, finance, media, template and explicit CRM identity through independent encrypted restore',True)
     return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}
+
+
+def exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,evidence):
+    """Real installed CRM v7 UI at both target widths; no simulated product or external provider."""
+    from playwright.sync_api import sync_playwright,expect
+    evidence.mkdir(parents=True,exist_ok=True)
+    results=[];host,prefix=src[:2];url=f'https://{host}:{port}{prefix}/asset.php?name=registration.html'
+    a,b,c=events;ra,rb,rc=reservations
+    query={'event':a,'phone':phone,'after':None};detail=lambda i:{'event':a,'contact':i,'after':None}
+    with sync_playwright() as p:
+        opts={'args':['--no-sandbox','--no-proxy-server','--host-resolver-rules=MAP *.qa.invalid 127.0.0.1, EXCLUDE localhost'],'headless':True}
+        if os.getenv('SOKNA_CHROMIUM'):opts['executable_path']=os.environ['SOKNA_CHROMIUM']
+        browser=p.chromium.launch(**opts)
+        try:
+            for width in (390,1440):
+                ctx=browser.new_context(ignore_https_errors=True,viewport={'width':width,'height':900})
+                page=ctx.new_page();page.set_default_timeout(25000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+                writes=[]
+                def trace(req):
+                    u=urllib.parse.unquote(req.url)
+                    if req.method=='POST' and any(x in u for x in ('registration/contact-save','registration/contact-link','route=hold','/api/hold','route=confirm','/api/confirm')):writes.append(u)
+                page.on('request',trace)
+                def shot(label):
+                    f=evidence/f'crm-{label}-{width}.png';page.screenshot(path=str(f),animations='disabled');results.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+                    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
+                def loc(i):return page.locator('#'+i)
+                def accept(button):
+                    page.once('dialog',lambda d:d.accept());button.click()
+                def select(name):
+                    loc('contact-profile-list').get_by_role('button',name=name,exact=False).click()
+                    expect(loc('contact-profile-detail')).to_be_visible();expect(loc('contact-profile-name')).to_contain_text(name)
+                try:
+                    page.goto(url+'#event='+a);expect(loc('login')).to_be_visible();loc('username').fill(cfg['admin_user']);loc('password').fill(cfg['admin_password']);loc('login').get_by_role('button',name='ورود').click()
+                    expect(loc('event')).to_have_value(a);expect(loc('jump-sale')).to_be_visible();loc('jump-sale').click()
+                    loc('first').fill('پیش‌نویس');loc('last').fill('ثبت‌نام آزمایشی');loc('phone').fill('۰۹۱۲۰۰۰۰۰۰۰');loc('quantity').fill('۲')
+                    loc('contact-lookup').click();expect(loc('contact-profile-list').get_by_role('button')).to_have_count(2);expect(loc('contact-title')).to_be_focused();expect(loc('contact-rows').locator('article')).to_have_count(3)
+                    shot('shared-phone');select('نام اصلاح شده');expect(loc('contact-profile-history')).to_contain_text('رویداد مخاطب 0')
+                    shot('profile-history')
+                    # Explicit unlink, then correction through selecting another profile, then restore original link.
+                    row=loc('contact-profile-history').locator('article').filter(has_text='رویداد مخاطب 0');accept(row.get_by_role('button',name='قطع پیوند'))
+                    expect(loc('contact-profile-status')).to_contain_text('تغییر پیوند ثبت شد');assert api('registration/contact-link-state',{'event':a,'reservation':ra})['contact'] is None
+                    select('شخص دوم')
+                    row=loc('contact-rows').locator('article').filter(has_text='نام تاریخی 0');accept(row.get_by_role('button',name='پیوند به پرونده انتخاب‌شده'))
+                    expect(loc('contact-profile-status')).to_contain_text('تغییر پیوند ثبت شد');assert api('registration/contact-link-state',{'event':a,'reservation':ra})['contact']['id']==ids[1]
+                    select('نام اصلاح شده');accept(row.get_by_role('button',name='پیوند به پرونده انتخاب‌شده'))
+                    expect(loc('contact-profile-status')).to_contain_text('تغییر پیوند ثبت شد');assert api('registration/contact-link-state',{'event':a,'reservation':ra})['contact']['id']==ids[0]
+                    expect(loc('first')).to_have_value('پیش‌نویس');expect(loc('last')).to_have_value('ثبت‌نام آزمایشی');expect(loc('quantity')).to_have_value('۲')
+                    check(f'CRM installed browser {width}: shared phone, explicit unlink and correction without modifying sale draft',True)
+                    # New independent dossier on a separate synthetic number, edit and test Enter safety.
+                    number='+9891200000'+('02' if width==390 else '03');loc('phone').fill(number);loc('contact-lookup').click();expect(loc('contact-profile-create')).to_be_visible();loc('contact-profile-create').click()
+                    expect(loc('contact-profile-first')).to_be_focused();loc('contact-profile-first').fill('پرونده مرورگر');loc('contact-profile-last').fill('آزمایشی '+str(width));loc('contact-profile-first').press('Enter')
+                    expect(loc('contact-profile-editor')).to_be_visible();assert not any('route=hold' in u or '/api/hold' in u for u in writes)
+                    shot('editor')
+                    accept(loc('contact-profile-save'));expect(loc('contact-profile-status')).to_contain_text('پرونده ذخیره شد');expect(loc('contact-profile-name')).to_contain_text('پرونده مرورگر')
+                    q=query|{'phone':number};profiles=api('registration/contact-profiles',q)['profiles'];assert len(profiles)==1;cid=profiles[0]['id']
+                    loc('contact-profile-edit').click();loc('contact-profile-first').fill('ویرایش مرورگر')
+                    accept(loc('contact-profile-save'));expect(loc('contact-profile-status')).to_contain_text('پرونده ذخیره شد')
+                    after=api('registration/contact-profiles',q)['profiles'];assert len(after)==1 and after[0]['id']==cid and after[0]['version']==2 and after[0]['first']=='ویرایش مرورگر'
+                    expect(loc('first')).to_have_value('پیش‌نویس');expect(loc('last')).to_have_value('ثبت‌نام آزمایشی');expect(loc('quantity')).to_have_value('۲')
+                    assert not any('route=hold' in u or '/api/hold' in u or 'route=confirm' in u or '/api/confirm' in u for u in writes)
+                    assert not errors,errors
+                    shot('saved')
+                    check(f'CRM installed browser {width}: create and edit independent dossier, Enter safe, no hold or confirmation',True)
+                finally:ctx.close()
+        finally:browser.close()
+    return results

@@ -360,7 +360,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    upgrade=None
    if crm_targets:
     from test_contact_profiles import exercise_crm_zip,exercise_crm_migration
-    v3_receipt['crm_zip']=exercise_crm_zip(crm_package,crm_inventory,crm_targets[:2],request,fields,tablecount,root,check,httpsport)
+    v3_receipt['crm_zip']=exercise_crm_zip(crm_package,crm_inventory,crm_targets[:2],request,fields,tablecount,root,check,httpsport,evidence=report.parent/'v3-visual' if v3_browser else None)
     def upgrade(src,event,res,projection,client,share,before):
      return exercise_crm_migration(src,crm_targets[2],crm_targets[0],event,res,projection,client,share,before,crm_inventory,request,fields,tablecount,root,check,php,env,Path(__file__).resolve().parents[2])
    if media_targets:
