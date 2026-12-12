@@ -172,12 +172,13 @@ function sz_handle(array $s):array{
   // Recheck the exact staged files, private boundary and unmodified host settings before any DDL.
   su_deploy($c,$root,$token);
   sz_dest($c,$root,su_state($root,$c));sz_limits($c,$root);
+  if(SZ_SCHEMA_SHA256!==null&&!hash_equals(SZ_SCHEMA_SHA256,hash_file('sha256',$root.'/core/schema.sql')))su_fail('invalid_package');
   sz_begin_db($c,$root,$mode);
   if($mode==='restore'){header('Location: '.$c['prefix'].'/restore.php',true,303);exit;}
   require_once SZ_ROOT.'/bootstrap.php';$i=sokna_load($root);$r=$i->run($b,$standalone?null:$token,$c['origin'],$c['prefix'],file_get_contents($root.'/core/schema.sql'));
-  if(($r['installed']??false)!==true||($r['tables']??0)!==31)su_fail('verification_failed');
+  if(($r['installed']??false)!==true||($r['tables']??0)!==SZ_SCHEMA_TABLES)su_fail('verification_failed');
   [$db,$payment,$allocated]=\SoknaEvents\Install\Installer::installedConnection($i->readPrivate('config.json'),$root.'/core/schema.sql');
-  if(!$payment||!$allocated||(int)$db->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchColumn()!==31)su_fail('verification_failed');
+  if(!$payment||!$allocated||(int)$db->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchColumn()!==SZ_SCHEMA_TABLES)su_fail('verification_failed');
   $s['routing']=$GLOBALS['sz_route_mode'];$s['entry_url']=$s['routing']==='direct'?'asset.php?name=events.html':'events.html';
   $s['cleanup_pending']=sz_complete($c,$root);$s['done']=true;$s['ready']=false;
   if($standalone)sz_finish_session($c);

@@ -16,6 +16,8 @@ def exercise(package,inventory,modes,request,fields,tablecount,root,check,port=N
     check('standalone signed manifest contains no claim or installation credential', 'claim_sha256' not in manifest and b'SU_CLAIM_HASH' not in files['setup-engine.php'] and b'#claim=' not in files['setup-assets/setup.js'])
     with zipfile.ZipFile(io.BytesIO(files['setup-package/payload.php'][len(guard):])) as z:
         check('v3 code-only payload has no distributed install authority or routing marker',not {'private/install-token.json','private/first-use-claim.json','private/routing-mode.json'}.intersection(z.namelist()))
+    if inv.get('schema_profile') in ('allocation-v5','allocation-media-v6','allocation-crm-v7'):
+        check('signed standalone schema profile, exact schema hash and table count bound',manifest.get('schema_profile')==inv['schema_profile'] and manifest.get('schema_tables')==expected_tables and manifest.get('schema_sha256')==inv['schema_sha256'])
     for host,prefix,web,db,mode in modes:
         assert mode=='direct'
         endpoint=prefix+'/setup.php'
