@@ -220,6 +220,7 @@ GATEWAY;
     '/api/payment/reconcile-defer'=>$this->managerReissueEnabled?$c->deferStaffReconcile($a,$e,$b):null,
     '/api/payment/reconcile-deferred'=>$this->managerReissueEnabled?$c->staffReconcileDeferred($a,$e,$b):null,
     '/api/payment/reconcile-successor'=>$this->managerReissueEnabled?$c->staffReconcileSuccessor($a,$e,$b):null,
+    '/api/payment/reconcile-successor-ack'=>$this->managerReissueEnabled?$c->acknowledgeStaffReconcileSuccessor($a,$e,$b):null,
     '/api/payment/detail'=>$this->managerReissueEnabled?$c->paymentDetail($a,$e,$b):null,
     '/api/payment/review-note'=>$this->managerReissueEnabled?$c->notePaymentReview($a,$e,$b):null,
     '/api/payment/worklist'=>$this->managerReissueEnabled?$c->paymentWorklist($a,$e,$b):null,

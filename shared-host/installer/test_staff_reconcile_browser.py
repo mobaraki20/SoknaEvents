@@ -28,6 +28,12 @@ try{
    if($d['provider']!=='qa139-dense'||$d['amount_irr']!=='125000'||!preg_match('/^[a-f0-9]{32}$/D',$d['intent'])||!preg_match('/^qa139-authority-[0-9]+$/D',$d['authority']))throw new RuntimeException('fixture coordinates');
    $old=umask(0077);try{file_put_contents($this->dir.'/calls.ndjson',json_encode(['intent'=>$d['intent']],JSON_THROW_ON_ERROR)."\n",FILE_APPEND|LOCK_EX);}finally{umask($old);}
    if(is_file($this->dir.'/stop-intent')&&trim(file_get_contents($this->dir.'/stop-intent'))===$d['intent'])sleep(90);
+   // Independent native HTTP session may defer the exact live claim before
+   // this original synthetic verification returns its proof. Bounded wait.
+   if(is_file($this->dir.'/wait-intent')&&trim(file_get_contents($this->dir.'/wait-intent'))===$d['intent']){
+    $until=microtime(true)+18;do{clearstatcache(true,$this->dir.'/release-intent');if(is_file($this->dir.'/release-intent')&&trim(file_get_contents($this->dir.'/release-intent'))===$d['intent'])break;usleep(25000);}while(microtime(true)<$until);
+    if(!is_file($this->dir.'/release-intent')||trim(file_get_contents($this->dir.'/release-intent'))!==$d['intent'])throw new RuntimeException('fixture proof not released');
+   }
    return $d+['outcome'=>'verified','receipt'=>'qa140-receipt-'.$d['intent']];
   }
  };
@@ -114,7 +120,7 @@ def exercise(target,port,private,php,env,sql,eid,browser,evidence,check):
                 def click_confirm(id):page.once('dialog',lambda d:d.accept());loc(id).click()
                 page.goto(url);login();expect(loc('event')).to_have_value(eid);expect(loc('payment-worklist')).to_be_visible();assert call('session')['payment_poll'] is True
                 start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=5);call('manage/save',{'id':other,'version':0,'title':'رویداد مستقل پیگیری ۱۴۰','venue':'QA','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':2,'slug':'qa140-other','summary':'synthetic','price_irr':'125000'});page.reload();expect(loc('event')).to_have_value(eid);expect(loc('event')).to_be_enabled()
-                aggregate=call('report/summary',{'event':eid})['online_payments'];cases=call('payment/worklist',{'event':eid,'filter':'attention','after':None,'limit':30})['rows'];a,b,c=cases[:3]
+                aggregate=call('report/summary',{'event':eid})['online_payments'];cases=call('payment/worklist',{'event':eid,'filter':'attention','after':None,'limit':30})['rows'];a,b,c,d=cases[:4]
                 matcher=re.compile(r'(?:/api/payment/reconcile(?:\?|$)|[?&]route=payment(?:%2[fF]|/)reconcile(?:&|$))')
                 open_case(a)
                 def drop_before(route):trace.append({'before':route.request.post_data_json['key']});route.abort('failed')
@@ -164,6 +170,43 @@ def exercise(target,port,private,php,env,sql,eid,browser,evidence,check):
                 assert sql(f"SELECT COUNT(*) FROM {db}.payment_entries WHERE reservation_id='{b['reservation_id']}'")=='0';assert sql(f"SELECT COUNT(*) FROM {db}.tickets WHERE reservation_id='{b['reservation_id']}'")=='0';assert sql(f"SELECT COUNT(*) FROM {db}.idempotency_records WHERE scope='staff-payment-operation' AND actor_key='{actor}' AND status='in_progress'")=='1'
                 stored=page.evaluate('JSON.stringify([localStorage,sessionStorage])');assert password not in stored and pb['pending']['key'] not in stored and receipt['key'] not in stored
                 page.set_viewport_size({'width':1440,'height':900});shot('deferred-1440','payment-deferred-title');passed('same case blocked, unrelated verification proceeds, exactly two credits and three synthetic calls')
+                # A distinct original command remains in flight while an independent
+                # native session of its authorized actor defers it. Return the
+                # exact synthetic proof from that same process, not a second poll.
+                native_origin='https://'+native_host;native_ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+                try:
+                    native_ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(native_origin+'/') else r.abort())
+                    np=native_ctx.new_page();np.goto(native_origin+'/asset.php?name=reports.html#event='+eid)
+                    np.locator('#username').fill(user);np.locator('#password').fill(password);np.locator('#login').get_by_role('button',name='ورود').click()
+                    expect(np.locator('#event')).to_have_value(eid)
+                    def native_call(op,body):
+                        result=np.evaluate("""async ({op,body})=>{const s=await fetch('api/session').then(r=>r.json());const r=await fetch('api/'+op,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':s.csrf},body:JSON.stringify(body)});return [r.status,await r.json()]}""",{'op':op,'body':body})
+                        assert result[0]==200,(op,result[0]);return result[1]
+                    wait=fixture/'wait-intent';release=fixture/'release-intent';wait.write_text(d['id']);wait.chmod(0o644)
+                    open_case(d);submit()
+                    deadline=time.monotonic()+10
+                    while calls()!=[a['id'],b['id'],c['id'],d['id']] and time.monotonic()<deadline:page.wait_for_timeout(50)
+                    assert calls()==[a['id'],b['id'],c['id'],d['id']]
+                    pd=native_call('payment/reconcile-pending',{});assert pd['outcome']=={'state':'unknown'} and pd['pending']['intent']==d['id']
+                    assert native_call('payment/reconcile-defer',{'key':pd['pending']['key']})=={'state':'unknown','deferred':True}
+                    assert native_call('payment/reconcile-pending',{})['pending'] is None
+                    assert sql(f"SELECT COUNT(*) FROM {db}.payment_entries WHERE reservation_id='{d['reservation_id']}'")=='0'
+                    release.write_text(d['id']);release.chmod(0o644)
+                    deadline=time.monotonic()+12
+                    while sql(f"SELECT status FROM {db}.idempotency_records WHERE scope='staff-payment-operation' AND actor_key='{actor}' AND idem_key='{pd['pending']['key']}'")!='completed' and time.monotonic()<deadline:page.wait_for_timeout(100)
+                    deferred=native_call('payment/reconcile-deferred',{'event':eid,'after':None})['items']
+                    late=[x for x in deferred if x['pending']['key']==pd['pending']['key']]
+                    assert len(late)==1 and late[0]['outcome']['state']=='completed'
+                    late_receipt=late[0]['outcome']['receipt'];assert late_receipt=={'intent':d['id'],'reservation':d['reservation_id'],'amount_irr':'125000','state':'credited','review':False}
+                    assert calls()==[a['id'],b['id'],c['id'],d['id']]
+                    assert sql(f"SELECT COUNT(*) FROM {db}.payment_entries WHERE reservation_id='{d['reservation_id']}' AND kind='receipt'")=='1'
+                    assert sql(f"SELECT COUNT(*) FROM {db}.tickets WHERE reservation_id='{d['reservation_id']}'")=='1'
+                    passed('actual deferred live claim receives exact late proof and one credit without second provider call')
+                finally:
+                    native_ctx.close()
+                    for name in ('wait-intent','release-intent'):
+                        p=fixture/name
+                        if p.is_file():p.unlink()
                 # A different installation-manager may inspect the original claim
                 # only in an authorized event, without taking ownership or calling the gateway.
                 sql(f"START TRANSACTION;DELETE FROM {db}.event_access WHERE user_id='{actor}' AND event_id='{eid}';UPDATE {db}.users SET auth_epoch=auth_epoch+1 WHERE id='{actor}';COMMIT;")
@@ -183,14 +226,44 @@ def exercise(target,port,private,php,env,sql,eid,browser,evidence,check):
                     expect(q.locator('#payment-successor-rows')).to_contain_text('بدون شاهد قطعی نتیجه تغییر نمی‌کند')
                     assert successor_call('payment/reconcile-successor',{'event':other,'after':None})[0]==403
                     assert successor_call('payment/reconcile-begin',{'event':eid,'intent':b['id'],'key':uuid.uuid4().hex,'resolve':False,'reason':''})[0]==409
-                    assert calls()==[a['id'],b['id'],c['id']]
+                    assert calls()==[a['id'],b['id'],c['id'],d['id']]
                     assert sql(f"SELECT COUNT(*) FROM {db}.idempotency_records WHERE scope='staff-payment-operation' AND actor_key='{actor}' AND idem_key='{pb['pending']['key']}' AND status='in_progress'")=='1'
                     f=evidence/'staff-reconcile-successor-390.png';q.locator('#payment-successor').scroll_into_view_if_needed();q.screenshot(path=str(f),animations='disabled');images.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
                     passed('authorized successor reads original UNKNOWN after origin revocation; forbidden event rejected and no extra provider calls')
+                    completed=[x for x in res[1]['items'] if x['pending']['key']==pd['pending']['key']]
+                    assert len(completed)==1 and completed[0]['origin']==actor and completed[0]['outcome']=={'state':'completed','receipt':late_receipt}
+                    command={'event':eid,'origin':actor,'key':pd['pending']['key'],'receipt':late_receipt,'confirmed':True}
+                    unknown=command|{'key':pb['pending']['key'],'receipt':late_receipt|{'intent':b['id'],'reservation':b['reservation_id']}}
+                    assert successor_call('payment/reconcile-successor-ack',unknown)[0]==409
+                    assert successor_call('payment/reconcile-successor-ack',command|{'event':other})[0]==403
+                    assert successor_call('payment/reconcile-successor-ack',command|{'receipt':late_receipt|{'amount_irr':'1'}})[0]==409
+                    financial_before=successor_call('report/summary',{'event':eid})[1]
+                    card=q.locator('#payment-successor-rows article').filter(has_text=pd['pending']['key'])
+                    expect(card.get_by_role('button',name='تأیید مشاهده رسید قطعی مدیر قبلی')).to_be_visible()
+                    assert q.locator('#payment-successor-rows article').filter(has_text=pb['pending']['key']).get_by_role('button',name='تأیید مشاهده رسید قطعی مدیر قبلی').count()==0
+                    f=evidence/'staff-reconcile-successor-late-390.png';card.scroll_into_view_if_needed();q.screenshot(path=str(f),animations='disabled');images.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+                    q.once('dialog',lambda dialog:dialog.accept())
+                    with q.expect_response(lambda r:r.request.method=='POST' and (urllib.parse.urlsplit(r.url).path.endswith('/api/payment/reconcile-successor-ack') or urllib.parse.parse_qs(urllib.parse.urlsplit(r.url).query).get('route') == ['payment/reconcile-successor-ack'])) as ack:
+                        card.get_by_role('button',name='تأیید مشاهده رسید قطعی مدیر قبلی').click()
+                    assert ack.value.status==200;acknowledged=ack.value.json()
+                    assert acknowledged['event']==eid and acknowledged['origin']==actor and acknowledged['key']==command['key'] and acknowledged['receipt']==late_receipt and acknowledged['reviewed_by']==successor
+                    expect(q.locator('#note')).to_contain_text('ثبت مشاهده همین رسید قطعی تأیید شد')
+                    assert successor_call('payment/reconcile-successor-ack',command)==[200,acknowledged]
+                    expect(q.locator('#payment-successor-rows')).not_to_contain_text(pd['pending']['key'])
+                    expect(q.locator('#payment-successor-rows')).to_contain_text(pb['pending']['key'])
+                    financial_after=successor_call('report/summary',{'event':eid})[1]
+                    assert {k:v for k,v in financial_after.items() if k!='as_of'}=={k:v for k,v in financial_before.items() if k!='as_of'}
+                    assert sql(f"SELECT COUNT(*) FROM {db}.idempotency_records WHERE scope='staff-payment-pending' AND actor_key='{actor}' AND idem_key='{pd['pending']['key']}' AND status='completed'")=='1'
+                    assert sql(f"SELECT COUNT(*) FROM {db}.idempotency_records WHERE scope='staff-payment-operation' AND actor_key='{actor}' AND idem_key='{pd['pending']['key']}' AND status='completed'")=='1'
+                    assert sql(f"SELECT COUNT(*) FROM {db}.idempotency_records WHERE scope='staff-payment-successor-review' AND actor_key='{actor}' AND idem_key='{pd['pending']['key']}' AND status='completed'")=='1'
+                    assert sql(f"SELECT COUNT(*) FROM {db}.audit_events WHERE actor_id='{successor}' AND action='payment.staff_receipt_successor_reviewed'")=='1'
+                    assert calls()==[a['id'],b['id'],c['id'],d['id']] and int(financial_after['online_payments']['receipts_irr'])==int(aggregate['receipts_irr'])+375000
+                    f=evidence/'staff-reconcile-successor-ack-390.png';q.locator('#note').scroll_into_view_if_needed();q.screenshot(path=str(f),animations='disabled');images.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+                    passed('authorized successor acknowledges only exact late credited receipt with durable replay and audit; UNKNOWN and money unchanged')
                 finally:successor_ctx.close()
             except BaseException:
                 log.flush();log.seek(0);print('QA140 isolated worker tail',log.read()[-4000:],flush=True);raise
             finally:
                 if ctx:ctx.close()
                 stop();server.shutdown();server.server_close();thread.join(timeout=3)
-    return {'checks':checks,'visual':images,'provider_calls':3,'real_provider_calls':0,'scope':'exact installed v7 UI and business classes; isolated QA PortableWeb composition with synthetic transport; no live qualification','production_authorized':False}
+    return {'checks':checks,'visual':images,'provider_calls':4,'real_provider_calls':0,'scope':'exact installed v7 UI and business classes; isolated QA PortableWeb composition with synthetic transport; no live qualification','production_authorized':False}

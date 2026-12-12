@@ -7,7 +7,85 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from test_standalone_v3 import exercise,restore_exercise
 
-def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,check,port,evidence=None):
+def exercise_worker_v7(private,php,env,api,events,request,host,path,auth,cfg,check):
+    """Actual fixed CLI worker on a populated, exact, disposable v7 install.
+    The separate DB lock is on a table not used by v7's pre-capture validation.
+    Preserve the existing manual independent restore; verify the new automatic
+    export independently with the product's exact snapshot validator.
+    """
+    import pwd,select,subprocess as sp,time,tempfile,zipfile
+    assert os.geteuid()==0 and os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    assert private.resolve()==private and private.parent.parent==Path('/home') and private.parent.name.startswith('sokna-zip-qa-') and private.name.startswith('sokna-events-private-')
+    db=json.loads((private/'config.json').read_text());schema=db['schema']
+    assert db['db']['db_name']=='sz_crm_clean' and db['db']['db_user']=='sz_qa' and db['db']['db_host']=='127.0.0.1' and schema=='51d3298691c9a52240f370dc54b8117e5ea769d82fdff54115688c40ec31d3d3'
+    u=pwd.getpwnam('www-data');as_worker={'user':u.pw_uid,'group':u.pw_gid,'extra_groups':[]}
+    store=private/'backups';core=private/'core';worker_entry=private/'control/worker.php'
+    assert worker_entry.is_file() and not worker_entry.is_symlink() and (core/'schema.sql').is_file()
+    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+    load=r'require $argv[1]."/core/TransactionCore.php";require $argv[1]."/core/Installer.php";require $argv[1]."/core/BackupWorker.php";'
+    def status():
+        return json.loads(sp.check_output([*php,'-r',load+r'echo json_encode(\SoknaEvents\Recovery\BackupWorker::status($argv[1]),JSON_THROW_ON_ERROR);',str(private)],env=env,timeout=10,**as_worker))
+    def run_worker():
+        r=sp.run([*php,str(worker_entry)],env=env,capture_output=True,text=True,timeout=90,**as_worker)
+        assert r.returncode==0 and r.stdout.strip()=='completed',(r.returncode,r.stdout,r.stderr)
+    initial={p.name:sha(p) for p in store.iterdir() if p.is_file()}
+    assert not list(store.glob('work-*')) and all(json.loads(p.read_text())['kind']!='automatic' for p in store.glob('sokna-backup-*.skb.json'))
+    run_worker();assert status()['automatic_export_available'] and status()['worker_active']
+    assert all(sha(store/n)==h for n,h in initial.items())
+    # Only scheduling metadata of the newly generated synthetic automatic receipt
+    # is aged; archive bytes and the business DB are untouched.
+    auto=[p for p in store.glob('sokna-backup-*.skb.json') if json.loads(p.read_text())['kind']=='automatic']
+    assert len(auto)==1;old=json.loads(auto[0].read_text());assert old['schema']==schema
+    old['created_at']=min(old['created_at'],int(time.time())-22000);auto[0].write_text(json.dumps(old))
+    before={p.name:sha(p) for p in store.iterdir() if p.is_file()};vault=sha(private/'backup-vault.json')
+    # brand_profiles is not read by validateBusiness; the worker has already
+    # streamed populated reservation rows when it blocks on this actual table.
+    lock=r'$i=new \SoknaEvents\Install\Installer($argv[1]);$cfg=$i->readPrivate("config.json");$p=$i::connect($cfg["db"]);if($p->query("SELECT DATABASE()")->fetchColumn()!=="sz_crm_clean")throw new RuntimeException("fixture only");$p->exec("LOCK TABLES brand_profiles WRITE");echo "READY\n";fflush(STDOUT);fgets(STDIN);$p->exec("UNLOCK TABLES");'
+    blocker=sp.Popen([*php,'-r',load+lock,str(private)],env=env,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE,text=True,**as_worker)
+    child=None;abandoned=None
+    try:
+        assert select.select([blocker.stdout],[],[],10)[0] and blocker.stdout.readline().strip()=='READY'
+        child=sp.Popen([*php,str(worker_entry)],env=env,stdout=sp.PIPE,stderr=sp.PIPE,text=True,**as_worker)
+        end=time.monotonic()+20
+        while time.monotonic()<end:
+            assert child.poll() is None,'worker finished before v7 capture boundary'
+            work=list(store.glob('work-*'))
+            if len(work)==1 and (work[0]/'brand_profiles.rows').is_file() and (work[0]/'reservations.rows').stat().st_size>0:
+                abandoned=work[0];break
+            time.sleep(.025)
+        assert abandoned is not None,'v7 actual capture boundary not reached'
+        marker=private/'backup-worker-scratch.json';st=abandoned.stat()
+        assert marker.stat().st_mode&0o077==0 and json.loads(marker.read_text())=={'format':1,'name':abandoned.name,'device':str(st.st_dev),'inode':str(st.st_ino),'owner':str(st.st_uid)}
+        running=status();assert running['worker_status']=='running' and not running['worker_active']
+        child.kill();child.wait(timeout=10);assert child.returncode==-9
+        interrupted=status();assert interrupted['worker_status']=='interrupted' and not interrupted['worker_active'] and interrupted['automatic_export_available']
+        assert {p.name:sha(p) for p in store.iterdir() if p.is_file()}==before and sha(private/'backup-vault.json')==vault
+        check('SYS02 exact v7 populated capture interrupted after reservation rows, prior archive and receipt preserved',True)
+    finally:
+        if child is not None and child.poll() is None:child.kill();child.wait(timeout=10)
+        if blocker.poll() is None:blocker.stdin.write('\n');blocker.stdin.flush()
+        blocker.wait(timeout=10)
+    assert blocker.returncode==0 and abandoned is not None
+    run_worker();final=status();assert final['worker_active'] and final['worker_status']=='completed' and final['automatic_export_available']
+    assert not abandoned.exists() and not (private/'backup-worker-scratch.json').exists() and not list(store.glob('work-*'))
+    assert sha(private/'backup-vault.json')==vault and all(sha(store/n)==h for n,h in before.items())
+    new=[p for p in store.glob('sokna-backup-*.skb.json') if p.name not in before];assert len(new)==1
+    receipt_hash=sha(new[0]);receipt=json.loads(new[0].read_text());assert receipt['kind']=='automatic' and receipt['verified'] and receipt['schema']==schema and sha(store/receipt['name'])==receipt['sha256']
+    password='Synthetic v7 automatic export 146!'
+    status_code,raw,headers=request(host,path('maintenance/backup'),{'csrf':auth['X-CSRF-Token'],'username':cfg['admin_user'],'password':cfg['admin_password'],'backup_password':password,'mode':'automatic'},extra={'Cookie':auth['Cookie']})
+    assert status_code==200 and raw.startswith(b'SOKNA-SKB1\n') and hashlib.sha256(raw).hexdigest()==headers['X-Backup-SHA256']
+    # Rewrap/export must not alter the newly verified encrypted source. Inspect
+    # the complete authenticated archive with the actual installed validator.
+    with tempfile.TemporaryDirectory(prefix='v7-worker-verify-') as name:
+        d=Path(name);sealed=d/'export.skb';plain=d/'payload.zip';sealed.write_bytes(raw)
+        script=r'require $argv[1]."/core/TransactionCore.php";require $argv[1]."/core/Installer.php";require $argv[1]."/core/BusinessSnapshot.php";$schema=file_get_contents($argv[1]."/core/schema.sql");$cfg=json_decode(file_get_contents($argv[1]."/config.json"),true,32,JSON_THROW_ON_ERROR);\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($argv[2],$argv[3],$argv[4]);$m=\SoknaEvents\Recovery\BusinessSnapshot::inspect($argv[3],$schema,$cfg["release"]);echo json_encode(["tables"=>count($m["tables"]),"profiles"=>$m["tables"]["contact_profiles"]["rows"],"links"=>$m["tables"]["contact_reservations"]["rows"],"reservations"=>$m["tables"]["reservations"]["rows"],"schema"=>$m["schema"]],JSON_THROW_ON_ERROR);'
+        projection=json.loads(sp.check_output([*php,'-r',script,str(private),str(sealed),str(plain),password],env=env,timeout=60))
+        assert projection['tables']==33 and projection['schema']==schema and projection['profiles']>=2 and projection['links']>=3 and projection['reservations']>=3
+    assert sha(store/receipt['name'])==receipt['sha256'] and sha(new[0])==receipt_hash
+    check('SYS02 exact v7 retry creates verified automatic snapshot and authenticated export with all 33 tables and populated CRM',True)
+    return {'schema':schema,'tables':33,'interrupted':True,'previous_preserved':True,'tracked_scratch_removed':True,'automatic_receipt_sha256':receipt['sha256'],'portable_sha256':hashlib.sha256(raw).hexdigest(),'projection':projection,'production_authorized':False}
+
+def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,check,port,evidence=None,php=None,env=None):
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
     sha=lambda b:hashlib.sha256(b).hexdigest()
     inv=json.loads(Path(inventory).read_text());assert inv['schema_profile']=='allocation-crm-v7' and inv['source_commit']==os.environ['GITHUB_SHA']
@@ -107,7 +185,11 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     assert projection==[restored('registration/contact-detail',detail(a,ids[0])),restored('registration/contact-detail',detail(c,ids[1]))] and history(restored)==before
     assert sha((root(dest[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']
     check('CRM independent encrypted restore preserves identity, explicit relationships, ticket and ledger',True)
-    return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup),'browser_visual':visual,'dense_report':dense_report}
+    worker=None
+    if php is not None and env is not None:
+        worker=exercise_worker_v7(root(src[2]),php,env,api,events,request,src[0],path,auth,cfg,check)
+        assert history(api)==before and projection==[api('registration/contact-detail',detail(a,ids[0])),api('registration/contact-detail',detail(c,ids[1]))]
+    return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup),'browser_visual':visual,'dense_report':dense_report,'worker_v7':worker}
 
 
 def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,before,inventory,request,fields,tablecount,root,check,php,env,repo,point_targets,port=None,evidence=None):
