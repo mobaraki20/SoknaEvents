@@ -51,12 +51,13 @@ function quote(){complimentaryMode();discountMode();const t=selectedType(),q=sel
 
 async function readCatalog(initial){const event=selected,e=events.find(x=>x.id===event);if(!auth||!e)throw Error('catalog event');try{const d=await api('api/registration/catalog',{event});if(!Array.isArray(d.types)||d.types.length>500||d.types.some(t=>!uuid.test(t.id)||typeof t.name!=='string'||typeof t.price_irr!=='string'||!amount.test(t.price_irr)||BigInt(t.price_irr)>1000000000000n)||new Set(d.types.map(t=>t.id)).size!==d.types.length)throw Error('catalog');if(!initial&&!d.seating)throw Error('missing seat catalog');const oldType=$('type').value;types=d.types;seatMode(d.seating||null);$('type').replaceChildren(...types.map(t=>new Option(t.name+' — '+money(t.price_irr),t.id)));if(!initial&&types.some(t=>t.id===oldType))$('type').value=oldType;const open=['scheduled','active'].includes(e.status)&&e.registration_status==='open';$('event-state').textContent=open?(types.length?'ثبت‌نام باز است؛ بررسی نهایی با سرور.':'ثبت‌نام باز است، اما تعرفه قابل فروش وجود ندارد.'):'ثبت‌نام بسته یا متوقف است.';show('hold',open&&types.length>0);show('sale-panel',open&&types.length>0);show('jump-sale',open&&types.length>0);catalogRetry=null;quote();}catch(ex){if(auth&&selected===event){catalogRetry={event,initial};readState();ex.registrationReadHandled=true;}throw ex;}}
 let contactGeneration=0,contactState=null;
-function contactPhone(){const p=digits($('phone').value.trim());if(/^09[0-9]{9}$/.test(p))return '+98'+p.slice(1);if(/^\+989[0-9]{9}$/.test(p))return p;if(/^(?:0098|98)9[0-9]{9}$/.test(p))return '+'+p.replace(/^00/,'');return null;}
-function clearContact(){++contactGeneration;contactState=null;$('contact-rows').replaceChildren();$('contact-status').textContent='';show('contact-more',false);show('contact-history',false);}
+function normalizeContactPhone(value){const p=digits(value.trim());if(/^09[0-9]{9}$/.test(p))return '+98'+p.slice(1);if(/^\+989[0-9]{9}$/.test(p))return p;if(/^(?:0098|98)9[0-9]{9}$/.test(p))return '+'+p.replace(/^00/,'');return null;}
+function contactPhone(){return normalizeContactPhone($('phone').value);}
+function clearContact(){++contactGeneration;contactState=null;clearProfiles();$('contact-rows').replaceChildren();$('contact-status').textContent='';show('contact-more',false);show('contact-history',false);}
 $('phone').addEventListener('input',clearContact);
 $('contact-close').onclick=()=>{clearContact();$('contact-lookup').focus();};
 function contactLabel(x){return x.first+' '+x.last;}
-function contactCard(x){const card=document.createElement('article'),title=document.createElement('b'),event=document.createElement('p'),info=document.createElement('small'),use=document.createElement('button');card.className='reservation-row contact-history-row';title.textContent=contactLabel(x);event.textContent=x.title+' · '+new Intl.DateTimeFormat('fa-IR-u-ca-persian',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tehran'}).format(new Date(x.starts_at));info.textContent=stateLabels[x.status]+' · '+fmt(x.quantity)+' نفر · حضور '+fmt(x.admitted_count)+' نفر';use.type='button';use.className='btn';use.textContent='استفاده از این نام';use.onclick=()=>{if(busy||!auth||uncertain||!contactState||contactState.event!==selected||contactState.phone!==contactPhone())return;const different=($('first').value.trim()||$('last').value.trim())&&($('first').value.trim()!==x.first||$('last').value.trim()!==x.last);if(different&&!confirm('نام واردشده با این نام جایگزین شود؟ فقط فرم فعلی تغییر می‌کند.'))return;$('first').value=x.first;$('last').value=x.last;clearContact();$('first').focus();};card.append(title,event,info,use);return card;}
+function contactCard(x){const card=document.createElement('article'),title=document.createElement('b'),event=document.createElement('p'),info=document.createElement('small'),use=document.createElement('button');card.className='reservation-row contact-history-row';title.textContent=contactLabel(x);event.textContent=x.title+' · '+new Intl.DateTimeFormat('fa-IR-u-ca-persian',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Tehran'}).format(new Date(x.starts_at));info.textContent=stateLabels[x.status]+' · '+fmt(x.quantity)+' نفر · حضور '+fmt(x.admitted_count)+' نفر';use.type='button';use.className='btn';use.textContent='استفاده از این نام';use.onclick=()=>{if(busy||!auth||uncertain||!contactState||contactState.event!==selected||contactState.phone!==contactPhone())return;const different=($('first').value.trim()||$('last').value.trim())&&($('first').value.trim()!==x.first||$('last').value.trim()!==x.last);if(different&&!confirm('نام واردشده با این نام جایگزین شود؟ فقط فرم فعلی تغییر می‌کند.'))return;$('first').value=x.first;$('last').value=x.last;clearContact();$('first').focus();};const link=document.createElement('button');link.type='button';link.className='btn contact-link-action';link.textContent='پیوند به پرونده انتخاب‌شده';link.hidden=!(contactState?.profile&&contactState?.canCreate);link.onclick=()=>run(()=>changeContactLink(x,false));card.append(title,event,info,use,link);return card;}
 async function loadContact(more=false){
  if(!auth||uncertain||!uuid.test(selected)||confirmDraft||adjustDraft||reissueDraft)return;
  const phone=contactPhone();if(!phone){clearContact();show('contact-history',true);$('contact-status').textContent='برای جست‌وجوی دقیق، شماره موبایل ایران را وارد کنید.';return;}
@@ -68,7 +69,74 @@ async function loadContact(more=false){
  if(d.phone!==phone||!Array.isArray(d.rows)||d.rows.length>50||d.rows.some(x=>!uuid.test(x.id)||!uuid.test(x.event)||typeof x.first!=='string'||typeof x.last!=='string'||typeof x.title!=='string'||!Number.isFinite(Date.parse(x.starts_at))||!Object.hasOwn(stateLabels,x.status)||!Number.isSafeInteger(x.quantity)||x.quantity<1||!Number.isSafeInteger(x.admitted_count)||x.admitted_count<0||x.admitted_count>x.quantity)||d.next!==null&&(!d.next||!uuid.test(d.next.id)||typeof d.next.created_at!=='string'||!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$/.test(d.next.created_at)))throw Error('contact response');
  $('contact-rows').replaceChildren(...d.rows.map(contactCard));state.next=d.next;show('contact-more',!!state.next);$('contact-status').textContent=d.rows.length?(more?'صفحه قبلی · ':'')+fmt(d.rows.length)+' سابقه در رویدادهای مجاز': 'سابقه‌ای برای این شماره در رویدادهای مجاز پیدا نشد.';
  }catch{if(auth&&contactState===state&&contactGeneration===generation){$('contact-rows').replaceChildren();state.next=null;show('contact-more',false);$('contact-status').textContent='دریافت سوابق ممکن نشد؛ فقط همین جست‌وجو را دوباره انجام دهید.';}}
+ if(!more&&profileCurrent(state))await loadProfiles(state);
 }
+function profileCurrent(state){return !!state&&auth&&contactState===state&&selected===state.event&&contactPhone()===state.phone&&!document.hidden&&!uncertain;}
+function validProfile(c){return c&&uuid.test(c.id)&&typeof c.first==='string'&&typeof c.last==='string'&&typeof c.phone==='string'&&/^\+989[0-9]{9}$/.test(c.phone)&&Number.isSafeInteger(c.version)&&c.version>0&&typeof c.editable==='boolean';}
+function profileKey(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');}
+function clearProfiles(){for(const id of ['contact-profile-panel','contact-profile-detail','contact-profile-editor','contact-profile-more','contact-profile-create','contact-profile-edit','contact-profile-history-more'])show(id,false);for(const id of ['contact-profile-list','contact-profile-history'])$(id).replaceChildren();for(const id of ['contact-profile-status','contact-profile-name','contact-profile-number'])$(id).textContent='';for(const id of ['contact-profile-first','contact-profile-last','contact-profile-phone'])$(id).value='';}
+function syncContactLinks(){document.querySelectorAll('.contact-link-action').forEach(el=>el.hidden=!(contactState?.profile&&contactState.canCreate));}
+function closeContactProfile(){if(contactState){contactState.profile=null;contactState.profileDraft=null;contactState.profileHistoryNext=null;}show('contact-profile-detail',false);show('contact-profile-editor',false);$('contact-profile-history').replaceChildren();syncContactLinks();}
+async function loadProfiles(state,more=false){
+ if(!profileCurrent(state)||more&&!state.profileNext)return;
+ try{const d=await api('api/registration/contact-profiles',{event:state.event,phone:state.phone,after:more?state.profileNext:null},true);
+ if(!profileCurrent(state))return;
+ if(typeof d.available!=='boolean'||typeof d.can_create!=='boolean'||!Array.isArray(d.profiles)||d.profiles.length>50||d.profiles.some(c=>!validProfile(c)||c.phone!==state.phone)||d.next!==null&&!uuid.test(d.next))throw Error('profile list');
+ show('contact-profile-panel',d.available);if(!d.available)return;state.canCreate=d.can_create;state.profileNext=d.next;show('contact-profile-create',d.can_create);show('contact-profile-more',!!d.next);
+ const list=$('contact-profile-list');list.replaceChildren(...d.profiles.map(c=>{const b=document.createElement('button');b.type='button';b.className='btn';b.textContent=c.first+' '+c.last+' · '+c.id.slice(-8);b.onclick=()=>run(()=>readContactProfile(state,c.id));return b;}));
+ $('contact-profile-status').textContent=d.profiles.length?'پرونده را با نام و سوابق صریح آن تطبیق دهید.':'برای این شماره پرونده مستقلی در محدوده مجاز پیدا نشد.';syncContactLinks();
+ }catch{if(profileCurrent(state)){show('contact-profile-panel',true);$('contact-profile-list').replaceChildren();show('contact-profile-create',false);show('contact-profile-more',false);$('contact-profile-status').textContent='دریافت پرونده‌ها ممکن نشد؛ جست‌وجوی سوابق شماره را دوباره انجام دهید.';}}
+}
+async function readContactProfile(state,id,more=false){
+ if(!profileCurrent(state)||more&&(!state.profileHistoryNext||state.profile?.id!==id))return;
+ try{const d=await api('api/registration/contact-detail',{event:state.event,contact:id,after:more?state.profileHistoryNext:null},true);
+ if(!profileCurrent(state))return;
+ if(!validProfile(d.profile)||d.profile.id!==id||!Array.isArray(d.rows)||d.rows.length>50||d.rows.some(x=>!uuid.test(x.id)||!uuid.test(x.event)||typeof x.first!=='string'||typeof x.last!=='string'||typeof x.title!=='string'||!Number.isFinite(Date.parse(x.starts_at))||!Object.hasOwn(stateLabels,x.status)||!Number.isSafeInteger(x.quantity)||!Number.isSafeInteger(x.admitted_count))||d.next!==null&&!uuid.test(d.next))throw Error('profile detail');
+ state.profile=d.profile;state.profileHistoryNext=d.next;state.profileDraft=null;show('contact-profile-editor',false);show('contact-profile-detail',true);show('contact-profile-edit',d.profile.editable);show('contact-profile-history-more',!!d.next);
+ $('contact-profile-name').textContent=d.profile.first+' '+d.profile.last;$('contact-profile-number').textContent=d.profile.phone+' · '+d.profile.id.slice(-8);
+ const list=$('contact-profile-history');list.replaceChildren(...d.rows.map(x=>{const row=document.createElement('article'),label=document.createElement('p'),info=document.createElement('small'),remove=document.createElement('button');row.className='reservation-row';label.textContent=x.title+' · '+contactLabel(x);info.textContent=stateLabels[x.status]+' · '+fmt(x.quantity)+' نفر · حضور '+fmt(x.admitted_count)+' نفر';remove.type='button';remove.className='btn';remove.textContent='قطع پیوند';remove.hidden=!state.canCreate;remove.onclick=()=>run(()=>changeContactLink(x,true));row.append(label,info,remove);return row;}));
+ if(!d.rows.length){const p=document.createElement('p');p.className='muted';p.textContent='هنوز سابقه‌ای در محدوده مجاز به این پرونده پیوند نخورده است.';list.append(p);}
+ syncContactLinks();$('contact-profile-status').textContent='پرونده انتخاب شد. برای اتصال سابقه، اقدام صریح روی همان رزرو لازم است.';
+ }catch{if(profileCurrent(state))$('contact-profile-status').textContent='دریافت پرونده ممکن نشد؛ هیچ پیوندی تغییر نکرده است.';}
+}
+function openContactEditor(create){
+ const st=contactState;if(busy||!profileCurrent(st)||create&&!st.canCreate||!create&&!st.profile?.editable)return;
+ const p=create?{id:crypto.randomUUID(),version:0,first:$('first').value.trim(),last:$('last').value.trim(),phone:st.phone}:st.profile;
+ st.profileDraft={id:p.id,version:p.version,body:null};$('contact-profile-first').value=p.first;$('contact-profile-last').value=p.last;$('contact-profile-phone').value=p.phone;show('contact-profile-editor',true);$('contact-profile-first').focus();
+}
+async function saveContactProfile(){
+ const st=contactState,d=st?.profileDraft;if(!profileCurrent(st)||!d)return;
+ const first=$('contact-profile-first').value.trim(),last=$('contact-profile-last').value.trim(),phone=normalizeContactPhone($('contact-profile-phone').value);
+ if(!first||!last||!phone){$('contact-profile-status').textContent='نام، نام خانوادگی و شماره همراه معتبر وارد کنید.';return;}
+ const body=d.body??{event:st.event,contact:d.id,version:d.version,first,last,phone,key:profileKey()};
+ if(d.body&&(body.first!==first||body.last!==last||body.phone!==phone)){$('contact-profile-status').textContent='ابتدا نتیجه ذخیره قبلی را با همان اطلاعات تعیین تکلیف کنید؛ اطلاعات قبلی را بازگردانید یا پرونده را بازخوانی کنید.';return;}
+ if(!confirm(d.body?'همان درخواست ذخیره قبلی با شناسه ثابت بررسی شود؟':'این اطلاعات در پرونده مستقل مخاطب ذخیره شود؟'))return;
+ d.body=body;
+ try{const r=await api('api/registration/contact-save',body,true);if(!profileCurrent(st)||st.profileDraft!==d)return;if(r.id!==d.id||r.version!==d.version+1)throw Error('receipt');st.profileDraft=null;await loadProfiles(st);await readContactProfile(st,d.id);if(profileCurrent(st))$('contact-profile-status').textContent='پرونده ذخیره شد؛ اطلاعات تاریخی رزروها تغییر نکرد.';}
+ catch(e){if(!profileCurrent(st))return;if(e.status===400||e.status===403||e.status===409){d.body=null;$('contact-profile-status').textContent='ذخیره رد شد؛ اطلاعات، مجوز یا نسخه پرونده را بازخوانی کنید.';}else $('contact-profile-status').textContent='نتیجه ذخیره تأیید نشد. همان درخواست با شناسه ثابت قابل بررسی است؛ پرونده جدید دیگری نسازید.';}
+}
+async function changeContactLink(x,remove){
+ const st=contactState,c=st?.profile;if(!profileCurrent(st)||!c||!st.canCreate)return;
+ try{const prior=await api('api/registration/contact-link-state',{event:x.event,reservation:x.id},true);if(!profileCurrent(st)||st.profile!==c)return;
+ if(typeof prior.editable!=='boolean'||prior.contact!==null&&!validProfile(prior.contact))throw Error('link state');
+ if(!prior.editable){$('contact-profile-status').textContent='مجوز تغییر پیوند این رزرو وجود ندارد.';return;}
+ const previous=prior.contact?.id??null,desired=remove?null:c.id;
+ if(remove&&previous!==c.id){$('contact-profile-status').textContent='پیوند تغییر کرده است؛ پرونده را بازخوانی کنید.';return;}
+ if(previous===desired){$('contact-profile-status').textContent='همین پیوند قبلاً ثبت شده است.';return;}
+ const action=remove?'قطع پیوند':previous?'جایگزینی پیوند قبلی به '+prior.contact.first+' '+prior.contact.last:'ایجاد پیوند';
+ if(!confirm(action+' برای رزرو '+contactLabel(x)+' در '+x.title+' و پرونده '+c.first+' '+c.last+'؟ اطلاعات رزرو و بلیت تغییر نمی‌کند.'))return;
+ const result=await api('api/registration/contact-link',{event:x.event,reservation:x.id,contact:desired,previous,confirmed:true,key:profileKey()},true);
+ if(!profileCurrent(st)||st.profile!==c)return;if(result.reservation!==x.id||result.contact!==desired)throw Error('link receipt');
+ await readContactProfile(st,c.id);if(profileCurrent(st))$('contact-profile-status').textContent='تغییر پیوند ثبت شد؛ هیچ رزرو یا تراکنش جدیدی ایجاد نشد.';
+ }catch{if(profileCurrent(st))$('contact-profile-status').textContent='نتیجه تغییر پیوند تأیید نشد. پیش از هر اقدام، وضعیت همان رزرو دوباره خوانده می‌شود.';}
+}
+$('contact-profile-more').onclick=()=>run(()=>loadProfiles(contactState,true));
+$('contact-profile-create').onclick=()=>openContactEditor(true);
+$('contact-profile-edit').onclick=()=>openContactEditor(false);
+$('contact-profile-save').onclick=()=>run(saveContactProfile);
+$('contact-profile-cancel').onclick=()=>{if(contactState?.profileDraft?.body&&!confirm('نتیجه ذخیره قبلی تأیید نشده است. پیش از ایجاد پرونده دیگری، شماره را جست‌وجو کنید. انصراف؟'))return;if(contactState)contactState.profileDraft=null;show('contact-profile-editor',false);};
+$('contact-profile-unselect').onclick=closeContactProfile;
+$('contact-profile-history-more').onclick=()=>{const st=contactState;if(st?.profile)run(()=>readContactProfile(st,st.profile.id,true));};
 function focusContactResult(event,phone){if(!auth||busy||uncertain||selected!==event||contactPhone()!==phone||$('contact-history').hidden||document.hidden||confirmDraft||adjustDraft||reissueDraft||!$('sale-panel').open)return;const title=$('contact-title');title.focus({preventScroll:true});title.scrollIntoView({block:'center',behavior:'instant'});}
 function contactAction(more=false){if(busy)return;const event=selected,phone=contactPhone();run(()=>loadContact(more)).then(()=>focusContactResult(event,phone));}
 $('contact-lookup').onclick=()=>contactAction();$('contact-more').onclick=()=>contactAction(true);
