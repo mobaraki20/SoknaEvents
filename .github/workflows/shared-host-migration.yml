@@ -42,6 +42,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-zip
           php8.3 -l shared-host/update/MigrationJournal.php
           php8.3 -l shared-host/update/test-migration.php
+          php8.3 shared-host/update/test-crm-plan.php
       - env:
           DB_CONTAINER: ${{ job.services.db.id }}
           DB_PORT: ${{ job.services.db.ports[3306] }}

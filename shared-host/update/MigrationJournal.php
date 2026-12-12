@@ -11,6 +11,39 @@ final class MigrationJournal {
  public const DELIVERY_FORMAT='sokna-events-delivery-migration-v3';
  public const VENUE_FORMAT='sokna-events-venue-planning-migration-v4';
  public const ALLOCATION_FORMAT='sokna-events-seat-allocation-migration-v5';
+ // This exact additive contract is intentionally separate from generic ALTER plans.
+ public const CRM_FORMAT='sokna-events-contact-profiles-migration-v7';
+ public const CRM_SOURCE_SCHEMA='8ae8fbf1ff5adff9f4d01ba7de38ea06403e5b3e8706ab03d2a15c1af927870a';
+ public const CRM_TARGET_SCHEMA='51d3298691c9a52240f370dc54b8117e5ea769d82fdff54115688c40ec31d3d3';
+ public const CRM_TABLES=[
+ <<<'SQL'
+CREATE TABLE contact_profiles (
+ id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ org_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ origin_event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ first_name VARCHAR(80) NOT NULL, last_name VARCHAR(80) NOT NULL,
+ phone VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ version INT NOT NULL CHECK(version>0),
+ created_at DATETIME(6) NOT NULL, updated_at DATETIME(6) NOT NULL,
+ UNIQUE(id,org_id), INDEX contact_phone(org_id,phone,id),
+ FOREIGN KEY(org_id) REFERENCES organizations(id), FOREIGN KEY(origin_event_id) REFERENCES events(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+SQL,
+ <<<'SQL'
+CREATE TABLE contact_reservations (
+ reservation_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ event_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ contact_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ org_id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ linked_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ linked_at DATETIME(6) NOT NULL,
+ INDEX contact_history(contact_id,event_id,reservation_id),
+ FOREIGN KEY(reservation_id,event_id) REFERENCES reservations(id,event_id),
+ FOREIGN KEY(contact_id,org_id) REFERENCES contact_profiles(id,org_id),
+ FOREIGN KEY(linked_by) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+SQL
+ ];
  public const ALLOCATION_SQL=<<<'SQL'
 CREATE TABLE seat_allocations (
  reservation_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -178,9 +211,11 @@ SQL
   $key=$this->root.'/release-trust.pub';if(!is_file($key)||is_link($key)||filesize($key)>256)throw new RuntimeException('migration trust');
   $pk=base64_decode(trim(file_get_contents($key)),true);if(!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,$raw,$pk))throw new RuntimeException('migration signature');
   $m=json_decode($raw,true,16,JSON_THROW_ON_ERROR);
-  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
+  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT,self::CRM_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
   $payment=$m['format']===self::PAYMENT_FORMAT;
   $delivery=$m['format']===self::DELIVERY_FORMAT;$venue=$m['format']===self::VENUE_FORMAT;$allocation=$m['format']===self::ALLOCATION_FORMAT;
+  $crm=$m['format']===self::CRM_FORMAT;
+  if($crm&&($from!==self::CRM_SOURCE_SCHEMA||$to!==self::CRM_TARGET_SCHEMA||count($m['steps'])!==count(self::CRM_TABLES)))throw new RuntimeException('migration contract');
   if($allocation&&count($m['steps'])!==count(self::VENUE_TABLES)+1)throw new RuntimeException('migration contract');
   if($venue&&count($m['steps'])!==count(self::VENUE_TABLES))throw new RuntimeException('migration contract');
   if($delivery&&count($m['steps'])!==1)throw new RuntimeException('migration contract');
@@ -189,7 +224,8 @@ SQL
   foreach($m['steps'] as $index=>$step){
    if(!is_array($step)||!self::digest($step['before']??null)||!self::digest($step['after']??null)||$step['before']===$step['after']||($prior!==null&&$prior!==$step['before'])||!is_string($step['sql']??null)||strlen($step['sql'])>8192)throw new RuntimeException('migration step');
    // Narrow initial gate: factory-approved additive DDL only. Not a general SQL sanitizer.
-   if($allocation){$expected=[...self::VENUE_TABLES,self::ALLOCATION_SQL];if($step['sql']!==$expected[$index])throw new RuntimeException('unsupported DDL');}
+   if($crm){if($step['sql']!==self::CRM_TABLES[$index])throw new RuntimeException('unsupported DDL');}
+   elseif($allocation){$expected=[...self::VENUE_TABLES,self::ALLOCATION_SQL];if($step['sql']!==$expected[$index])throw new RuntimeException('unsupported DDL');}
    elseif($venue){if($step['sql']!==self::VENUE_TABLES[$index])throw new RuntimeException('unsupported DDL');}
    elseif($delivery){if($step['sql']!==self::DELIVERY_SQL)throw new RuntimeException('unsupported DDL');}
    elseif($payment){

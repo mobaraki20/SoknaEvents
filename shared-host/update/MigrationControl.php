@@ -36,7 +36,7 @@ final class MigrationControl {
    \SoknaEvents\Install\Installer::assertVenueMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
   }elseif($plan['format']===MigrationJournal::ALLOCATION_FORMAT){
    \SoknaEvents\Install\Installer::assertAllocationMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
-  }elseif($routine){
+  }elseif($routine||(defined(MigrationJournal::class.'::CRM_FORMAT')&&$plan['format']===MigrationJournal::CRM_FORMAT)){
    \SoknaEvents\Install\Installer::assertAdditiveMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
   }
   return [$p,$plan,$dir];
@@ -72,7 +72,15 @@ final class MigrationControl {
   if(!is_file($point)||is_link($point)||hash_file('sha256',$point)!==$j['recovery']['sha256'])throw new RuntimeException('recovery point');
   require_once $dir.'/PortableWeb.php';
   $paymentSchema=\SoknaEvents\Install\Installer::schemaHasPayment(file_get_contents($dir.'/schema.sql'));
-  $core=new \SoknaEvents\SharedHost\TransactionCore($p,$paymentSchema);
+  // A CRM target must have the complete signed installed catalog before reopening.
+  $crm=defined(MigrationJournal::class.'::CRM_TARGET_SCHEMA')&&$j['to']===MigrationJournal::CRM_TARGET_SCHEMA;
+  $targetCfg=$cfg;$targetCfg['schema']=$j['to'];
+  $allocated=false;
+  if($crm){
+   [$p,$paymentSchema,$allocated]=\SoknaEvents\Install\Installer::installedConnection($targetCfg,$dir.'/schema.sql');
+   if(!$paymentSchema||!$allocated||(int)$p->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchColumn()!==33)throw new RuntimeException('CRM schema contract');
+  }
+  $core=new \SoknaEvents\SharedHost\TransactionCore($p,$paymentSchema,$allocated);
   // A journaled migration remains closed until the complete schema and reserved
   // principal are present. Payment provider routes are not activated here.
   if($paymentSchema){
@@ -85,6 +93,12 @@ final class MigrationControl {
    $p->rollBack();
   }finally{if($p->inTransaction())$p->rollBack();}
   if($paymentSchema&&is_file($dir.'/CustomerRuntime.php')){require_once $dir.'/CustomerRuntime.php';\SoknaEvents\OtpLab\CustomerRuntime::provision($this->root);}
+  // A verified post-DDL recovery point is required before CRM publication.
+  // The source pin remains protected by the journal; no automatic code rollback.
+  if($crm){
+   $post=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($p,$this->root,$targetCfg);
+   if(($post['receipt']['schema']??null)!==$j['to']||($post['receipt']['verified']??null)!==true)throw new RuntimeException('CRM recovery point');
+  }
   // The journal blocks runtime even if interruption occurs between these writes.
   $cfg['schema']=$j['to'];\SoknaEvents\Recovery\Maintenance::writePrivate($this->root.'/config.json',$cfg,true);
   $this->slots->publishMigrated($j);
