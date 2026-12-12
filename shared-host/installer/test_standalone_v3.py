@@ -1675,6 +1675,23 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         shot('reg01-changed-pricing-policy')
         page.locator('#type').select_option(second);page.locator('#quantity').fill('2')
         expect(page.locator('#quote')).to_contain_text('۷۲۰٬۰۰۰ تومان')
+        before_quote=api('report/summary',{'event':draft_event})
+        if not page.locator('#sale-options').evaluate('e=>e.open'):page.locator('#sale-options summary').click()
+        with page.expect_response(lambda r:reg_response(r,'registration/code-quote')) as no_code:
+            page.locator('#code-preview').click()
+        assert no_code.value.status==200 and no_code.value.json()=={'event':draft_event,'quantity':2,'gross_irr':'8000000','discount_irr':'800000','amount_irr':'7200000','code_applied':None}
+        expect(page.locator('#quote')).to_contain_text('پیشنهاد خودکار')
+        page.locator('#last').fill('آزمون اعتبارسنجی')
+        page.locator('#discount-kind').select_option('percent');page.locator('#discount-value').fill('100')
+        page.locator('#submit-hold').click()
+        expect(page.locator('#discount-value')).to_have_attribute('aria-invalid','true');expect(page.locator('#discount-value')).to_be_focused()
+        page.locator('#discount-value').fill('20');page.locator('#discount-reason').fill('')
+        expect(page.locator('#quote')).to_contain_text('۶۴۰٬۰۰۰ تومان')
+        page.locator('#submit-hold').click()
+        expect(page.locator('#discount-reason')).to_have_attribute('aria-invalid','true');expect(page.locator('#discount-reason')).to_be_focused()
+        after_quote=api('report/summary',{'event':draft_event})
+        assert after_quote['held_people']==before_quote['held_people']==0 and after_quote['finance']==before_quote['finance']
+        check(db+' REG-03 exact no-code group preview, manual error focus and nonstacking without mutation',True)
         page.once('dialog',lambda dialog:dialog.accept());page.goto(asset('registration.html')+'#event='+rid)
         expect(page.locator('#event')).to_have_value(rid);expect(page.locator('#hold')).to_be_visible()
         # REG-01: an unsent ordinary draft stays in this authenticated page, not browser storage.

@@ -396,6 +396,24 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     if seat_mode:
      expect(page.locator("#ticket-details")).to_contain_text("سالن اصلی / A / 1")
      manager_page=mgr.new_page();manager_page.goto(base+"/registration.html");expect(manager_page.locator("#event")).to_be_visible(timeout=15000);manager_page.locator("#event").select_option(manager["event"]);expect(manager_page.locator("#seat-selection")).to_be_visible();capture(manager_page,"staff-map")
+     place=manager_page.locator(f'#seat-selection [data-place="{manager["places"][2]}"]')
+     place.click();expect(place).to_have_attribute("aria-pressed","true")
+     manager_page.once("dialog",lambda d:d.dismiss());manager_page.locator("#event").select_option(manager["large_event"])
+     expect(manager_page.locator("#event")).to_have_value(manager["event"]);expect(place).to_have_attribute("aria-pressed","true")
+     manager_page.once("dialog",lambda d:d.accept());manager_page.locator("#event").select_option(manager["large_event"])
+     expect(manager_page.locator("#event")).to_have_value(manager["large_event"])
+     expect(manager_page.locator("#seat-selection [data-place]").first).to_be_visible(timeout=15000)
+     manager_page.locator("#event").select_option(manager["event"]);expect(place).to_have_attribute("aria-pressed","false")
+     before_preview=api(mgr,"registration/page",{"event":manager["event"],"after":None,"limit":20},csrf)
+     place.click()
+     if not manager_page.locator("#sale-options").evaluate("e=>e.open"):manager_page.locator("#sale-options summary").click()
+     with manager_page.expect_response(lambda r:r.url.endswith("/api/registration/code-quote") and r.request.method=="POST") as preview:
+      manager_page.locator("#code-preview").click()
+     assert preview.value.ok and preview.value.json()=={"event":manager["event"],"quantity":1,"gross_irr":"75000","discount_irr":"0","amount_irr":"75000","code_applied":None}
+     expect(manager_page.locator("#quote")).to_contain_text("بدون تخفیف")
+     check("REG-01 seated draft cancel preserves selection, confirmed switch discards; REG-03 exact read-only seat preview",api(mgr,"registration/page",{"event":manager["event"],"after":None,"limit":20},csrf)==before_preview)
+     place.click()
+     if manager_page.locator("#sale-options").evaluate("e=>e.open"):manager_page.locator("#sale-options summary").click()
      staff_holds=[]
      def lose_staff_hold(r):
       assert not staff_holds

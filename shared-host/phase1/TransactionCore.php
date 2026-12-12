@@ -146,7 +146,7 @@ final class TransactionCore {
   * identity data, reservation, coupon consumption or idempotency write. */
  public function staffCodeQuote(string $actor,string $epoch,array $b):array{
   $selection=$this->staffSeatInput($b);self::fields($b,['event','type','quantity','code']);$event=self::id($b['event']);$type=$selection===null?self::id($b['type']):null;$qty=$b['quantity'];$code=$b['code'];
-  if(!is_int($qty)||$qty<1||$qty>100000||!is_string($code)||!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code))throw new RuntimeException('invalid code request');
+  if(!is_int($qty)||$qty<1||$qty>100000||($code!==null&&(!is_string($code)||!preg_match('/^[A-Z0-9][A-Z0-9_-]{2,31}$/D',$code))))throw new RuntimeException('invalid code request');
   return $this->atomic(function()use($actor,$epoch,$event,$type,$qty,$code,$selection){
    $ev=$this->lockScope($actor,$epoch,$event,'reservations.write');$moment=$this->moment();
    if(!in_array($ev['status'],['scheduled','active'],true)||$ev['registration_status']!=='open'||($ev['registration_from']!==null&&$ev['registration_from']>$moment)||($ev['registration_to']!==null&&$ev['registration_to']<=$moment))throw new RuntimeException('registration closed');
