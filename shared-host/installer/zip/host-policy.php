@@ -327,7 +327,7 @@ function sz_complete(array $c,string $root):array{
   $st=su_state($root,$c);if(($st['phase']??null)!=='ready'||!sz_plan_ht_matches($c,$plan))su_fail('verification_failed');
   require_once SZ_ROOT.'/bootstrap.php';$i=sokna_load($root);
   [$db,$payment,$allocated]=\SoknaEvents\Install\Installer::installedConnection($i->readPrivate('config.json'),$root.'/core/schema.sql');
-  if(!$payment||!$allocated||(int)$db->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchColumn()!==31)su_fail('verification_failed');
+  if(!$payment||!$allocated||(int)$db->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchColumn()!==SZ_SCHEMA_TABLES)su_fail('verification_failed');
   // Publish original product entry before cleaning the old wizard, so interruption cannot remove the only entry.
   sz_replace_known($root,SZ_ROOT.'/index.php',$plan['stub'],$plan['index'],0644);
   // Atomic replacement does not invalidate cached PHP bytecode. Invalidate this entry
