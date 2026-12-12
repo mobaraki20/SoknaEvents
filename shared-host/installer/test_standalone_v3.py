@@ -1297,11 +1297,22 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 expect(p.locator('#ticket-template')).to_have_value(original)
                 expect(p.locator('#ticket-template-error')).to_be_hidden()
                 # Intercept the external browser action only, never contact WhatsApp in CI.
-                p.evaluate("window.__wa=[]; window.open=(...args)=>{window.__wa.push(args);return null}")
-                p.once('dialog',lambda d:d.dismiss());p.locator('#ticket-whatsapp').click()
-                assert p.evaluate('window.__wa.length')==0
-                p.once('dialog',lambda d:d.accept());p.locator('#ticket-whatsapp').click()
+                p.evaluate("()=>{window.__wa=[];window.__cf=[];const native=window.confirm;window.confirm=(...args)=>{const v=native(...args);window.__cf.push(v);return v;};window.open=(...args)=>{window.__wa.push(args);return null;};}")
+                assert p.evaluate('window.__wa.length')==0, 'stub must not execute while installed'
+                dialogs=[]
+                expected_dialog='متن و لینک محرمانه این بلیت به واتساپ منتقل شود؟ گیرنده را خودتان انتخاب و ارسال را بررسی کنید.'
+                def decide_whatsapp(dialog,accept):
+                    dialogs.append({'type':dialog.type,'message':dialog.message,'accepted':accept})
+                    if accept and dialog.type=='confirm' and dialog.message==expected_dialog:dialog.accept()
+                    else:dialog.dismiss()
+                p.once('dialog',lambda d:decide_whatsapp(d,False));p.locator('#ticket-whatsapp').click()
+                assert dialogs==[{'type':'confirm','message':expected_dialog,'accepted':False}],dialogs
+                assert p.evaluate('window.__cf')==[False] and p.evaluate('window.__wa.length')==0
+                p.once('dialog',lambda d:decide_whatsapp(d,True));p.locator('#ticket-whatsapp').click()
+                assert len(dialogs)==2 and dialogs[1]=={'type':'confirm','message':expected_dialog,'accepted':True},dialogs
+                assert p.evaluate('window.__cf')==[False,True]
                 wa=p.evaluate('window.__wa');assert len(wa)==1 and wa[0][1:]==['_blank','noopener,noreferrer']
+                print('WA_DIALOG_WITNESS '+json.dumps({'dialogs':dialogs,'cancel_open_count':0,'accept_open_count':len(wa)},ensure_ascii=False),flush=True)
                 wu=urllib.parse.urlsplit(wa[0][0]);assert wu.scheme=='https' and wu.netloc=='wa.me' and urllib.parse.parse_qs(wu.query)['text']==[preview]
                 guest=ctx.browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
                 try:
