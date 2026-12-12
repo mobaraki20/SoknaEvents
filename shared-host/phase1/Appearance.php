@@ -46,6 +46,34 @@ trait Appearance {
   $email=is_string($a['email']??null)&&strlen($a['email'])<=120&&filter_var($a['email'],FILTER_VALIDATE_EMAIL)?$a['email']:'';
   return ['revision'=>$d['revision'],'display_name'=>$d['display_name'],'product_name'=>$d['product_name'],'palette'=>$d['palette'],'phone'=>$phone,'email'=>$email,'logo_id'=>$d['logo']['id']??null];
  }
+ private const DEFAULT_TICKET_TEMPLATE="سلام {{first_name}} {{last_name}} عزیز\n\nثبت‌نام شما برای {{event_title}} با موفقیت انجام شد.\nتعداد نفرات: {{quantity}}\nتاریخ: {{date_fa}} | ساعت: {{time_fa}}\nمکان: {{venue}}\nکد رزرو: {{booking_code}}\nبلیت اختصاصی: {{ticket_url}}\nلطفاً هنگام ورود بلیت خود را به همراه داشته باشید.";
+ private static function validTicketTemplate(mixed $v):bool{
+  if(!is_string($v)||strlen($v)>6400||preg_match('//u',$v)!==1||!preg_match('/\A.{1,1600}\z/us',$v)||preg_match('/[\x00-\x09\x0b-\x1f\x7f\x{061c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]/u',$v)||substr_count($v,'{{ticket_url}}')!==1)return false;
+  $rest=preg_replace('/\{\{(?:first_name|last_name|event_title|quantity|date_fa|time_fa|venue|booking_code|ticket_url)\}\}/','',$v);
+  return !str_contains($rest,'{{')&&!str_contains($rest,'}}');
+ }
+ private function ticketTemplate(array $brand):string{
+  $profile=json_decode($brand['profile_json'],true,32,JSON_THROW_ON_ERROR);
+  $v=$profile['ticket_template']??self::DEFAULT_TICKET_TEMPLATE;
+  if(!self::validTicketTemplate($v))throw new RuntimeException('invalid ticket template');
+  return $v;
+ }
+ public function saveTicketTemplate(string $actor,string $epoch,array $b):array{
+  self::fields($b,['revision','template']);$revision=$b['revision'];$template=$b['template'];
+  if(!is_int($revision)||$revision<1||$revision>=2147483647||!self::validTicketTemplate($template))throw new RuntimeException('invalid ticket template');
+  return $this->atomic(function()use($actor,$epoch,$revision,$template){
+   $u=$this->globalActor($actor,$epoch,'brand.manage');$old=$this->activeBrand($u['org_id'],true);
+   if((int)$old['revision']!==$revision)throw new RuntimeException('stale profile');
+   $previous=$this->ticketTemplate($old);if($previous===$template)return ['revision'=>$revision,'template'=>$template];
+   $profile=json_decode($old['profile_json'],false,32,JSON_THROW_ON_ERROR);if(!is_object($profile))throw new RuntimeException('unsupported appearance');
+   $profile->ticket_template=$template;$id=self::uuid();$next=$revision+1;
+   $this->q('INSERT INTO brand_profiles(id,org_id,revision,display_name,product_name,profile_json,created_at,organizer_logo_id) VALUES(?,?,?,?,?,?,?,?)',[$id,$u['org_id'],$next,$old['display_name'],$old['product_name'],json_encode($profile,JSON_THROW_ON_ERROR),$this->moment(),$old['organizer_logo_id']]);
+   $this->q('UPDATE active_brands SET brand_profile_id=? WHERE org_id=?',[$id,$u['org_id']]);
+   // Only the revision and hashes are audited; never store rendered message or link proof.
+   $this->audit(['org_id'=>$u['org_id']],$actor,'brand.ticket_template_changed','brand_profile',$id,self::uuid(),$this->moment(),['revision'=>$next,'before_sha256'=>hash('sha256',$previous),'after_sha256'=>hash('sha256',$template)]);
+   return ['revision'=>$next,'template'=>$template];
+  });
+ }
  public function readBrand(string $actor,string $epoch):array{
   return $this->atomic(function()use($actor,$epoch){$u=$this->globalActor($actor,$epoch,'brand.manage');return $this->settings($this->activeBrand($u['org_id']));});
  }

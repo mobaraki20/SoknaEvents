@@ -658,7 +658,28 @@ final class TransactionCore {
    if(!hash_equals($t['token_hash'],hash('sha256',$crypto->decrypt($t['token_ciphertext'],$event,$res))))throw new RuntimeException('ticket unavailable');
    $proof=$crypto->linkProof($event,$res,$t['token_hash']);
    $this->audit($ev,$actor,'ticket.link_prepared','ticket',$t['id'],self::uuid(),$this->moment());
-   return ['event'=>$event,'reservation'=>$res,'proof'=>$proof,'booking_code'=>$r['booking_code']];
+   $brand=$this->activeBrand($ev['org_id']);$editable=(bool)$this->row("SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=? AND rp.permission='brand.manage' LIMIT 1",[$actor]);
+   return ['event'=>$event,'reservation'=>$res,'proof'=>$proof,'booking_code'=>$r['booking_code'],'ticket_id'=>$t['id'],'template'=>$this->ticketTemplate($brand),'template_revision'=>(int)$brand['revision'],'template_editable'=>$editable,'manual'=>$this->manualTicketStatus($ev['org_id'],$t['id'])];
+  });
+ }
+ private const MANUAL_TICKET_CHANNELS=['whatsapp','instagram','phone','in_person','other'];
+ private function manualTicketStatus(string $org,string $ticket):array{
+  $rows=$this->q("SELECT action,MIN(created_at) AS recorded_at FROM audit_events WHERE org_id=? AND entity_type='ticket' AND entity_id=? AND action IN('ticket.manual_sent.whatsapp','ticket.manual_sent.instagram','ticket.manual_sent.phone','ticket.manual_sent.in_person','ticket.manual_sent.other') GROUP BY action ORDER BY action",[$org,$ticket])->fetchAll(PDO::FETCH_ASSOC);
+  return array_map(fn($r)=>['channel'=>substr($r['action'],strlen('ticket.manual_sent.')),'recorded_at'=>self::iso($r['recorded_at']),'status'=>'reported_sent'], $rows);
+ }
+ /** Explicit operator attestation, not provider delivery. At most one receipt per current ticket/channel.
+  * The same explicit request after loss returns the already committed receipt; never sends externally. */
+ public function recordManualTicket(string $actor,string $epoch,array $b):array{
+  self::fields($b,['event','reservation','ticket_id','channel','confirmed']);$event=self::id($b['event']);$res=self::id($b['reservation']);$tid=self::id($b['ticket_id']);$channel=$b['channel'];
+  if(!in_array($channel,self::MANUAL_TICKET_CHANNELS,true)||$b['confirmed']!==true)throw new RuntimeException('invalid fields');
+  return $this->atomic(function()use($actor,$epoch,$event,$res,$tid,$channel){
+   $ev=$this->lockScope($actor,$epoch,$event,'tickets.distribute');
+   $r=$this->row("SELECT status,quantity,admitted_count FROM reservations WHERE id=? AND event_id=? FOR UPDATE",[$res,$event]);
+   $t=$this->row("SELECT id FROM tickets WHERE id=? AND event_id=? AND reservation_id=? AND status='active' FOR UPDATE",[$tid,$event,$res]);
+   if(!$r||!$t||$r['status']!=='confirmed'||(int)$r['admitted_count']>=(int)$r['quantity']||!in_array($ev['status'],['scheduled','active'],true)||$ev['ends_at']<=$this->moment())throw new RuntimeException('ticket unavailable');
+   $action='ticket.manual_sent.'.$channel;
+   if(!$this->row("SELECT id FROM audit_events WHERE org_id=? AND entity_type='ticket' AND entity_id=? AND action=? LIMIT 1",[$ev['org_id'],$tid,$action]))$this->audit($ev,$actor,$action,'ticket',$tid,self::uuid(),$this->moment(),['status'=>'reported_sent','channel'=>$channel]);
+   return ['ticket_id'=>$tid,'manual'=>$this->manualTicketStatus($ev['org_id'],$tid)];
   });
  }
  public function retrieveLinkedTicket(array $b,TicketKeyring $ring,?string $mediaRoot=null):?array{

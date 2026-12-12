@@ -204,6 +204,8 @@ GATEWAY;
     '/api/ticket/reissue-review'=>$this->managerReissueEnabled?$c->reviewTicketReissue($a,$e,$b):null,
     '/api/ticket/retrieve'=>$this->checked($b,['event','reservation'],fn()=>$c->retrieveTicket($a,$e,$b['event'],$b['reservation'],$this->ring,null,$this->mediaDir)),
     '/api/ticket/link'=>$c->prepareTicketLink($a,$e,$b,$this->ring),
+    '/api/ticket/template-save'=>$c->saveTicketTemplate($a,$e,$b),
+    '/api/ticket/manual-record'=>$c->recordManualTicket($a,$e,$b),
     '/api/qr/preview'=>$this->checked($b,['event','token'],fn()=>$c->previewQr($a,$e,$b['event'],$b['token'])),
     '/api/qr/admit'=>$this->checked($b,array_key_exists('expected_admitted',$b)?['event','token','quantity','key','expected_admitted']:['event','token','quantity','key'],function()use($c,$a,$e,$b){if(array_key_exists('expected_admitted',$b)&&!is_int($b['expected_admitted']))throw new RuntimeException('invalid fields');return $c->admitQr($a,$e,$b['event'],$b['token'],$b['quantity'],$b['key'],$b['expected_admitted']??null);}),
     '/api/qr/outcome'=>$this->checked($b,['event','key'],fn()=>$c->admissionOutcome($a,$e,$b['event'],$b['key'])),
