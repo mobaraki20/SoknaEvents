@@ -4,6 +4,31 @@ No external providers, production credentials, or replacement factory.
 import hashlib,json,re,urllib.parse,zipfile,io,os
 from pathlib import Path
 
+def quote_read_witness(before,after,pending_before,pending_after,rows_before,rows_after):
+    """Compare every business field; as_of alone is a read timestamp, not a balance.
+    Log exact changed field names, safe numeric values, and digests for other
+    fields before assertions. The exact pending response and reservation rows
+    must remain unchanged, not merely the displayed totals.
+    """
+    from datetime import datetime,timedelta
+    def digest(x):
+        return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+    changes={}
+    for k in sorted(set(before)|set(after)):
+        if k not in before or k not in after or before[k]!=after[k]:
+            if k=='as_of' or k in ('finance','online_payments','capacity','available','confirmed_bookings','held_bookings','expired_bookings','cancelled_bookings','confirmed_people','held_people','paid_people','free_people','invited_people','admitted_people','remaining_people','absent_people'):
+                changes[k]={'before':before.get(k),'after':after.get(k),'before_present':k in before,'after_present':k in after}
+            else:changes[k]={'before_sha256':digest(before.get(k)),'after_sha256':digest(after.get(k)),'before_present':k in before,'after_present':k in after}
+    witness={'changed_fields':changes,'as_of_before':before.get('as_of'),'as_of_after':after.get('as_of'),'report_before_sha256':digest(before),'report_after_sha256':digest(after),'pending_before_null':pending_before.get('pending','missing') is None,'pending_after_null':pending_after.get('pending','missing') is None,'pending_equal':pending_before==pending_after,'pending_before_sha256':digest(pending_before),'pending_after_sha256':digest(pending_after),'rows_equal':rows_before==rows_after,'rows_before_sha256':digest(rows_before),'rows_after_sha256':digest(rows_after)}
+    print('REG03_QUOTE_READ_WITNESS '+json.dumps(witness,sort_keys=True),flush=True)
+    assert 'as_of' in before and 'as_of' in after
+    a,b=(datetime.fromisoformat(x['as_of']) for x in (before,after))
+    assert a.tzinfo is not None and b.tzinfo is not None and a.utcoffset()==b.utcoffset()==timedelta(0) and b>=a
+    assert {k:v for k,v in before.items() if k!='as_of'}=={k:v for k,v in after.items() if k!='as_of'},witness
+    assert pending_before['pending'] is None and pending_after['pending'] is None and pending_before==pending_after,witness
+    assert rows_before==rows_after,witness
+    return set(changes)=={'as_of'}
+
 def exercise(package,inventory,modes,request,fields,tablecount,root,check,port=None):
     p=Path(package);inv=json.loads(Path(inventory).read_text());h=lambda b:hashlib.sha256(b).hexdigest()
     assert h(p.read_bytes())==inv['package_sha256']
@@ -1786,12 +1811,25 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             else:
                 expect(page.locator('#promo-code')).to_be_visible();page.locator('#promo-code').fill('STAFFQA25')
                 before_quote=api('report/summary',{'event':rid})
+                before_pending=api('registration/pending',{})
+                before_rows=api('registration/page',{'event':rid,'after':None,'limit':20})
+                assert before_pending['pending'] is None and before_rows['next'] is None
                 with page.expect_response(lambda r:reg_response(r,'registration/code-quote')) as quote_response:
                     page.locator('#code-preview').click()
                 assert quote_response.value.status==200
                 q=quote_response.value.json();assert q=={'event':rid,'quantity':1,'gross_irr':'6500000','discount_irr':expected_delta,'amount_irr':expected_amount,'code_applied':True}
                 expect(page.locator('#quote')).to_contain_text('پیش‌نمایش سرور');expect(page.locator('#note')).to_contain_text('هنوز رزرو ثبت نشده')
-                assert api('report/summary',{'event':rid})==before_quote and api('registration/pending',{})['pending'] is None
+                after_quote=api('report/summary',{'event':rid})
+                after_pending=api('registration/pending',{})
+                after_rows=api('registration/page',{'event':rid,'after':None,'limit':20})
+                only_time=quote_read_witness(before_quote,after_quote,before_pending,after_pending,before_rows,after_rows)
+                # Reproduce the exact clock-boundary case even if this quote
+                # happened within one second. No business commands are sent.
+                if not only_time:
+                    import time
+                    time.sleep(1.1)
+                    assert quote_read_witness(after_quote,api('report/summary',{'event':rid}),after_pending,api('registration/pending',{}),after_rows,api('registration/page',{'event':rid,'after':None,'limit':20})), 'read timestamp did not advance across clock boundary'
+                check(db+' REG-03 exact quote witness isolates read time and preserves every business field, full rows and empty pending state',True)
                 check(db+' REG-03 exact server coupon preview is read only and does not consume code',True)
                 shot('reg03-code-preview')
             with page.expect_response(lambda r:reg_response(r,mode)) as response:
