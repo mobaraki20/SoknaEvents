@@ -40,7 +40,7 @@ final class BackupWorker {
   return null;
  }
  public static function status(string $root):array{
-  $rows=self::inventory($root);$last=$rows[0]['created_at']??null;$worker=self::read($root.'/backup-worker.json');
+  $rows=self::inventory($root);$last=$rows[0]['created_at']??null;$worker=self::workerHeartbeat($root);
   $cfg=self::read($root.'/config.json')??[];$schema=$cfg['schema']??null;
   $portable=self::read($root.'/last-portable.json');$offsite=self::read($root.'/offsite-confirmation.json');
   if(($portable['schema']??null)!==$schema)$portable=null;
@@ -52,6 +52,19 @@ final class BackupWorker {
   if(!$available)$s['worker_active']=false;
   $post=null;try{$post=self::postMigrationReceipt($root,$cfg,false);}catch(RuntimeException){}
   return $s+['post_migration_export_available'=>$post!==null,'post_migration_created_at'=>$post['created_at']??null,'worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>$available,'last_portable'=>$portable,'offsite_confirmation'=>$offsite];
+ }
+ /** A killed process cannot execute catch/finally. A durable running marker
+  * is interrupted only when its private worker lock is demonstrably free.
+  * Re-read under lock to avoid mistaking concurrent completion for interruption. */
+ private static function workerHeartbeat(string $root):?array{
+  $path=$root.'/backup-worker.json';$h=self::read($path);if(($h['status']??null)!=='running')return $h;
+  $p=$root.'/backup-worker.lock';clearstatcache(true,$p);
+  if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0)return $h+['lock_unverified'=>true];
+  $f=@fopen($p,'rb');if(!$f)return $h+['lock_unverified'=>true];
+  try{$a=fstat($f);$b=lstat($p);if(!$a||!$b||$a['dev']!==$b['dev']||$a['ino']!==$b['ino']||($b['mode']&0170000)!==0100000||($b['mode']&0077)!==0)return $h+['lock_unverified'=>true];
+   if(!flock($f,LOCK_SH|LOCK_NB))return $h;
+   $h=self::read($path);if(($h['status']??null)==='running')$h['status']='interrupted';return $h;
+  }finally{fclose($f);}
  }
  private static function heartbeat(string $root,string $status):void{
   Maintenance::writePrivate($root.'/backup-worker.json',['format'=>1,'last_run_at'=>time(),'status'=>$status],true);
@@ -83,6 +96,7 @@ final class BackupWorker {
    if($cfg['release']!==Installer::RELEASE)throw new RuntimeException('release mismatch');
    $vault=self::vault($root,true);$latest=self::lastAutomatic($root,$vault,self::inventory($root),$cfg['schema']);
    if($latest&&time()-$latest['created_at']<BackupPolicy::INTERVAL){self::heartbeat($root,'not_due');return 'not_due';}
+   self::heartbeat($root,'running');
    [$p]=Installer::installedConnection($cfg,__DIR__.'/schema.sql');Maintenance::capture($p,$root,$cfg,$vault['password'],'automatic',$vault['id']);
    self::prune($root,$vault);self::heartbeat($root,'completed');return 'completed';
   }catch(Throwable $e){self::heartbeat($root,'failed');throw $e;}

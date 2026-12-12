@@ -238,6 +238,8 @@ jobs:
           assert not list(store.glob("work-*")) and not list(store.glob("*.prune-*"))
           print("PASS actual retention keeps 28 verified receipt points and preserves orphan and portable manual point")
           PY
+      - name: Interrupt actual automatic capture and verify protected prior snapshot and controlled retry
+        run: sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES python shared-host/installer/test-worker-interrupt-ci.py
       - name: Signed code-only update and real pre-update recovery point
         env:
           SOKNA_DISPOSABLE_DB: 'YES'

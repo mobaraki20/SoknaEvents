@@ -161,6 +161,8 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
         def call(action=None,body=None,upload=False,expected=200):
             st,b,_=request(host,route if action else route+'?status=1',{'action':action,**(body or {})} if action else None,extra=auth,files={'archive':('migration.zip',raw)} if upload else None);assert st==expected,(action,st,b[:400]);return json.loads(b).get('routine')
         legacy_control=exercise_prior_crm_control(private,raw,src,request,tablecount,check,php,env,repo,d,key,state)
+        web_expected=web_before|{'emergency-v2.php':legacy_control['bridge']['gateway_sha256']}
+        assert {x.relative_to(webroot).as_posix():hashlib.sha256(x.read_bytes()).hexdigest() for x in webroot.rglob('*') if x.is_file() and not x.is_symlink()}==web_expected
         p=call('inspect',upload=True)['preview'];assert p['mode']=='migration' and p['migration']['steps']==2 and p['archive_sha256']==archive_hash
         s=call('start',{'confirmed':'yes','archive_sha256':archive_hash,'release':p['release']},True);job=s['job']['id'];assert s['state']=='staged' and s['application_available'] and tablecount(src[3])==31
         s=call('next',{'job':job,'phase':s['phase']});assert s['phase']=='migration-0' and not s['application_available'] and not s['can_cancel'] and tablecount(src[3])==31
@@ -179,7 +181,7 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
         post=[x for x in post if x['schema']==target_hash];assert len(post)==1
         post_hash=verified(post[0],target_hash)
         final=json.loads((private/'release-state.json').read_text());assert final['current']==target and final['schema']==target_hash
-        assert {x.relative_to(webroot).as_posix():hashlib.sha256(x.read_bytes()).hexdigest() for x in webroot.rglob('*') if x.is_file() and not x.is_symlink()}==web_before
+        assert {x.relative_to(webroot).as_posix():hashlib.sha256(x.read_bytes()).hexdigest() for x in webroot.rglob('*') if x.is_file() and not x.is_symlink()}==web_expected
         check('CRM signed routine update verifies source and target recovery points; stale checkpoint rejected; installed webroot byte-for-byte unchanged',True)
     cfg,api,auth,path=client(src)
     post_pin=json.loads((private/'post-migration-recovery.json').read_text());assert post_pin=={'format':1,'schema':target_hash,'recovery':{'name':post[0]['name'],'sha256':post_hash}}
@@ -265,9 +267,26 @@ def exercise_prior_crm_control(private,app_zip,src,request,tablecount,check,php,
     assert (private/'release-state.json').read_bytes()==app_before and tablecount(src[3])==31 and not (private/'migration-journal.json').exists()
     assert call('control-status')['control_active']==old['control_active']
     new,new_receipt=signed(private/'control',old,'crm-control')
+    # Explicit add-only action on exact HTTP entry, not an implicit probe or
+    # status side effect. Historical fixed files remain untouched.
+    gateway=Path(src[2])/'emergency-v2.php';assert not gateway.exists() and not gateway.is_symlink()
+    gateway.write_bytes(b'disposable collision sentinel');gateway.chmod(0o644)
+    call('rescue-gateway-install',expected=400);assert gateway.read_bytes()==b'disposable collision sentinel';gateway.unlink()
+    installed=call('rescue-gateway-install');assert installed['rescue_gateway_installed'] is True
+    gh=sha(gateway.read_bytes());assert installed['rescue_gateway_sha256']==gh and gateway.stat().st_mode&0o022==0
+    inode=gateway.stat().st_ino
+    assert call('rescue-gateway-install')['rescue_gateway_sha256']==gh and gateway.stat().st_ino==inode
+    st,gateway_html,_=request(host,prefix+'/emergency-v2.php');assert st==200 and b'name="recovery_key"' in gateway_html
+    # Real compatible rollback and re-upgrade, with monotonic high-water.
+    high=new['control_high_water'];back=call('control-rollback');assert back['control_active']==old['control_active'] and back['control_high_water']==high
+    st,gateway_html,_=request(host,prefix+'/emergency-v2.php');assert st==503 and b'name="recovery_key"' not in gateway_html and sha(gateway.read_bytes())==gh
+    new,new_receipt=signed(private/'control',back,'crm-control-after-rollback');assert new['control_high_water']==high+1
+    assert call('rescue-gateway-install')['rescue_gateway_sha256']==gh and gateway.stat().st_ino==inode
+    st,gateway_html,_=request(host,prefix+'/emergency-v2.php');assert st==200 and b'name="recovery_key"' in gateway_html
+    check('CRM actual signed historical control upgrade adds exact gateway without overwrite; compatible rollback disables ABI and signed retry preserves gateway and high-water',True)
     assert all(sha((private/n).read_bytes())==h for n,h in immutable.items())
     check('CRM historical control exact bytes reject new signed plan; signed Control V2 upgrade preserves v6 source and immutable trust',True)
-    return {'historical_source_commit':old_sha,'historical_files':old_manifest['files'],'old_control_digest':old['control_active'],'new_control_digest':new['control_active'],'old_archive_sha256':old_receipt['archive_sha256'],'new_archive_sha256':new_receipt['archive_sha256'],'old_rejected_without_ddl':True,'signed_upgrade':True,'immutable_preserved':True}
+    return {'historical_source_commit':old_sha,'historical_files':old_manifest['files'],'old_control_digest':old['control_active'],'new_control_digest':new['control_active'],'old_archive_sha256':old_receipt['archive_sha256'],'new_archive_sha256':new_receipt['archive_sha256'],'old_rejected_without_ddl':True,'signed_upgrade':True,'immutable_preserved':True,'bridge':{'gateway_sha256':gh,'collision_rejected':True,'retry_same_inode':True,'rollback_disables_abi':True,'signed_reupgrade':True,'high_water_preserved':True,'production_authorized':False}}
 
 
 def exercise_emergency_points(private,src,points,manager_export,bp,request,check,php,env,port,evidence):
@@ -301,6 +320,21 @@ def exercise_emergency_points(private,src,points,manager_export,bp,request,check
             assert h['X-Backup-Source-SHA256']==point[1] and h['X-Backup-Schema']==point[2] and h['X-Backup-Kind']==mode and h['X-Backup-SHA256']==sha(raw)
             exports[point[3]]=raw
         assert plaintext_sha(exports[33])==plaintext_sha(manager_export)
+        # New gateway uses selected signed Dispatch and immutable rescue ABI.
+        # It must produce the exact same authenticated plaintext, without core.
+        bridge_route=prefix+'/emergency-v2.php'
+        st,html,_=request(host,bridge_route);assert st==200 and b'name="recovery_key"' in html and recovery.encode() not in html
+        bform={'recovery_key':recovery,'backup_password':bp}
+        st,bridge,bh=request(host,bridge_route,bform);assert st==200 and bridge.startswith(b'SOKNA-SKB1\n')
+        assert bh['X-Backup-Source-SHA256']==points[1][1] and bh['X-Backup-Schema']==points[1][2] and bh['X-Backup-Kind']=='post-migration' and bh['X-Backup-SHA256']==sha(bridge)
+        assert plaintext_sha(bridge)==plaintext_sha(exports[33])==plaintext_sha(manager_export)
+        st,rejected,_=request(host,bridge_route,bform|{'recovery_key':'0'*64});assert st==403 and not rejected.startswith(b'SOKNA-SKB1\n') and bp.encode() not in rejected
+        try:
+            pointer.write_text(json.dumps({'format':1,'schema':points[1][2],'recovery':{'name':points[0][0]['name'],'sha256':points[0][1]}}))
+            st,rejected,_=request(host,bridge_route,bform);assert st in (400,503) and not rejected.startswith(b'SOKNA-SKB1\n') and bp.encode() not in rejected
+        finally:pointer.write_bytes(pointer_bytes)
+        old_destination_digest=sha(exports[33]);exports[33]=bridge
+        check('CRM added gateway with damaged core returns exact destination only; wrong key and source substitution rejected; gateway bytes selected for independent restore',True)
         check('CRM independent emergency HTTP source and exact destination points with actual damaged active core; manager payload identical',True)
         st,raw,_=request(host,route,form('post-migration','0'*64));assert st==403 and not raw.startswith(b'SOKNA-SKB1\n') and recovery.encode() not in raw and bp.encode() not in raw
         try:
@@ -335,7 +369,7 @@ def exercise_emergency_points(private,src,points,manager_export,bp,request,check
     finally:core.write_bytes(original)
     assert sha(core.read_bytes())==sha(original) and all(sha(Path(n).read_bytes())==h for n,h in protected.items())
     check('CRM emergency export source core restored exactly, pointers and encrypted source archives unchanged',True)
-    return exports,{'source_sha256':points[0][1],'destination_sha256':points[1][1],'source_export_sha256':sha(exports[31]),'destination_export_sha256':sha(exports[33]),'normal_manager_payload_equal':True,'active_core_damaged':True,'source_unchanged':True,'wrong_key_and_substitution_rejected':True,'browser_export_sha256':browser_digest,'visual':visual,'production_authorized':False}
+    return exports,{'source_sha256':points[0][1],'destination_sha256':points[1][1],'source_export_sha256':sha(exports[31]),'destination_export_sha256':sha(exports[33]),'historical_bridge':{'gateway_export_sha256':sha(exports[33]),'old_endpoint_export_sha256':old_destination_digest,'exact_authenticated_payload_equal':True,'source_substitution_rejected':True,'bad_key_rejected':True,'active_core_damaged':True,'production_authorized':False},'normal_manager_payload_equal':True,'active_core_damaged':True,'source_unchanged':True,'wrong_key_and_substitution_rejected':True,'browser_export_sha256':browser_digest,'visual':visual,'production_authorized':False}
 
 
 def restore_exact_crm_points(points,targets,projection,client,share,before,body,request,fields,tablecount,root,check,exports,bp):

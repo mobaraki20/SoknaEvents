@@ -12,6 +12,7 @@ final class Dispatch {
   $old=umask(0077);try{$lock=fopen($path,'c+b');}finally{umask($old);}
   if(!$lock||!flock($lock,LOCK_EX|LOCK_NB)){if($lock)fclose($lock);throw new RuntimeException('maintenance_busy');}
   try{
+   if($action==='rescue-gateway-install')return self::rescueGatewayInstall($root,$archive,$slots,$gate);
    if(str_starts_with($action,'routine-'))return self::routine($root,$action,$archive,$slots,$gate);
    if(in_array($action,['status','rollback'],true)){
     $runtime=Slots::runtimeLock($root,true);try{if($action==='rollback')$slots->rollback();return $gate->status();}finally{flock($runtime,LOCK_UN);fclose($runtime);}
@@ -26,6 +27,90 @@ final class Dispatch {
    require_once $engine.'/Control.php';
    return (new Control($root))->execute($action,$archive);
   }finally{flock($lock,LOCK_UN);fclose($lock);}
+ }
+ /** Add-only historical rescue gateway. Its exact source is covered by the
+  * signed Dispatch slot. A rollback to a slot without ABI 1 disables it. */
+ public const RESCUE_GATEWAY_ABI=1;
+ private static function rescuePrivateJson(string $p,int $max=65536):array{
+  clearstatcache(true,$p);if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>$max)throw new RuntimeException('rescue unavailable');
+  $raw=file_get_contents($p,false,null,0,$max+1);if(!is_string($raw)||strlen($raw)>$max)throw new RuntimeException('rescue unavailable');$v=json_decode($raw,true,32,JSON_THROW_ON_ERROR);if(!is_array($v))throw new RuntimeException('rescue unavailable');return $v;
+ }
+ private static function rescueWebroot(string $root,string $entry):string{
+  if(!function_exists('sokna_root')||!function_exists('sokna_route')||\sokna_root()!==$root)throw new RuntimeException('rescue unavailable');
+  [$origin,$prefix]=\sokna_route();$cfg=self::rescuePrivateJson($root.'/config.json',1048576);$script=$_SERVER['SCRIPT_FILENAME']??null;$doc=realpath($_SERVER['DOCUMENT_ROOT']??'');
+  if(!is_string($script)||!$doc||realpath($script)!==$script||is_link($script)||!is_file($script)||$script!==$doc.$prefix.'/'.$entry||($_SERVER['SCRIPT_NAME']??'')!==$prefix.'/'.$entry||($cfg['origin']??null)!==$origin||($cfg['prefix']??null)!==$prefix)throw new RuntimeException('rescue unavailable');
+  $web=dirname($script);if(realpath($web)!==$web||is_link($web)||!is_dir($web)||(fileperms($web)&0022)!==0||!is_file($web.'/bootstrap.php')||is_link($web.'/bootstrap.php'))throw new RuntimeException('rescue unavailable');
+  return $web;
+ }
+ private static function rescueGatewaySource():string{
+  return <<<'SOKNA_RESCUE_GATEWAY'
+<?php
+declare(strict_types=1);
+require __DIR__.'/bootstrap.php';
+header('Cache-Control: no-store, private');header('Referrer-Policy: same-origin');header('X-Content-Type-Options: nosniff');header('X-Robots-Tag: noindex, nofollow');header('Content-Type: text/html; charset=utf-8');header("Content-Security-Policy: default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+$ready=false;$error='';$lock=null;
+try{
+ [$origin,$prefix]=sokna_route();$root=sokna_root();$anchor=sokna_anchor($root);if(!$anchor)throw new RuntimeException('rescue unavailable');
+ $p=$root.'/control-anchor.lock';if(is_link($p)||!is_file($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0)throw new RuntimeException('rescue unavailable');
+ $lock=@fopen($p,'r+b');if(!$lock||!flock($lock,LOCK_SH|LOCK_NB))throw new RuntimeException('maintenance_busy');
+ $f=fstat($lock);$s=lstat($p);if(!$f||!$s||$f['ino']!==$s['ino']||$f['dev']!==$s['dev']||($s['mode']&0170000)!==0100000||($s['mode']&0077)!==0)throw new RuntimeException('rescue unavailable');
+ $dir=$anchor->activeDir();require_once $dir.'/Dispatch.php';$dispatch=\SoknaEvents\Update\Dispatch::class;
+ if(!defined($dispatch.'::RESCUE_GATEWAY_ABI')||constant($dispatch.'::RESCUE_GATEWAY_ABI')!==1||!method_exists($dispatch,'rescueGatewayCheck')||!method_exists($dispatch,'rescueGatewayExport'))throw new RuntimeException('rescue unavailable');
+ $dispatch::rescueGatewayCheck($root);$ready=true;
+ if($_SERVER['REQUEST_METHOD']==='POST'){
+  if(($_SERVER['HTTP_ORIGIN']??'')!==$origin||(int)($_SERVER['CONTENT_LENGTH']??0)>8192||count($_POST)!==2||!is_string($_POST['recovery_key']??null)||!is_string($_POST['backup_password']??null)||$_FILES)throw new RuntimeException('request');
+  $anchor->authorize($_POST['recovery_key'],$origin,$prefix);$r=$dispatch::rescueGatewayExport($root,$_POST['backup_password']);
+  register_shutdown_function(fn()=>\SoknaEvents\Recovery\Maintenance::clean($r['work']));
+  header('Content-Type: application/octet-stream');header('Content-Disposition: attachment; filename="'.$r['name'].'"');header('Content-Length: '.$r['bytes']);header('X-Backup-SHA256: '.$r['sha256']);header('X-Backup-Source-SHA256: '.$r['source_sha256']);header('X-Backup-Schema: '.$r['schema']);header('X-Backup-Created-At: '.$r['created_at']);header('X-Backup-Kind: post-migration');readfile($r['path']);exit;
+ }elseif($_SERVER['REQUEST_METHOD']!=='GET')throw new RuntimeException('request');
+}catch(Throwable $e){http_response_code(match($e->getMessage()){'unauthorized'=>403,'rate limited'=>429,'maintenance_busy','rescue unavailable'=>503,default=>400});$error='دریافت پشتیبان مقصد انجام نشد. وضعیت کنترل و نقطهٔ بازگشت را بررسی کنید؛ هیچ پشتیبان دیگری جایگزین نشده است.';}
+finally{if(is_resource($lock))fclose($lock);}
+?>
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>دریافت مستقل نقطه مقصد</title><link rel="stylesheet" href="install.css"><main><header class="rescue-head"><span class="eyebrow">سکنا · ابزار مستقل</span><h1>دریافت پشتیبان دقیق مقصد</h1><p>فقط نقطه تأییدشده پس از مهاجرت کامل؛ بدون اتصال به دیتابیس یا اجرای هسته اصلی.</p></header><?php if($error):?><p role="alert"><?=htmlspecialchars($error,ENT_QUOTES,'UTF-8')?></p><?php endif;if($ready):?><form method="post" autocomplete="off"><label>کلید مستقل نگهداری<input type="password" name="recovery_key" required maxlength="64" autocomplete="off" dir="ltr"></label><label>رمز جدید آرشیو (حداقل ۱۲ نویسه)<input type="password" name="backup_password" required minlength="12" autocomplete="new-password"></label><p>رمز آرشیو را جدا از فایل و خارج از هاست نگهداری کنید. بازیابی فقط در مقصد مستقل با نصاب سازگار.</p><button>دریافت فایل رمزنگاری‌شده</button></form><?php endif;?><nav class="rescue-links"><a href="emergency.php">سایر نقاط بازیابی مستقل</a><a href="update.php">نگهداری مستقل</a></nav></main></html>
+SOKNA_RESCUE_GATEWAY;
+ }
+ private static function rescueGatewayMatches(string $dest,string $bytes):bool{
+  clearstatcache(true,$dest);return is_file($dest)&&!is_link($dest)&&realpath($dest)===$dest&&(fileperms($dest)&0022)===0&&filesize($dest)===strlen($bytes)&&hash_equals(hash('sha256',$bytes),hash_file('sha256',$dest));
+ }
+ /** No-clobber publication: source is private, fully written and synced.
+  * link() is atomic, cannot replace any existing entry, and fails across devices.
+  * No rename/copy fallback is allowed. Crash leftovers contain only public code. */
+ private static function rescueGatewayPublish(string $root,string $web,string $bytes):void{
+  $dest=$web.'/emergency-v2.php';if(file_exists($dest)||is_link($dest)){if(self::rescueGatewayMatches($dest,$bytes))return;throw new RuntimeException('rescue collision');}
+  if(!is_writable($web)||!function_exists('link')||stat($root)['dev']!==stat($web)['dev'])throw new RuntimeException('rescue publication unavailable');
+  $tmp=$root.'/rescue-gateway-'.bin2hex(random_bytes(16)).'.tmp';$old=umask(0077);try{$f=@fopen($tmp,'xb');}finally{umask($old);}if(!$f)throw new RuntimeException('rescue publication unavailable');
+  try{try{for($i=0,$n=strlen($bytes);$i<$n;){$w=fwrite($f,substr($bytes,$i));if(!$w)throw new RuntimeException('rescue publication unavailable');$i+=$w;}if(!fflush($f)||!fsync($f)||!chmod($tmp,0644))throw new RuntimeException('rescue publication unavailable');}finally{fclose($f);}
+   if(!self::rescueGatewayMatches($tmp,$bytes)||!@link($tmp,$dest)){if(!self::rescueGatewayMatches($dest,$bytes))throw new RuntimeException('rescue publication unavailable');}
+   if(!self::rescueGatewayMatches($dest,$bytes))throw new RuntimeException('rescue publication unavailable');
+   $d=@fopen($web,'r');if($d){@fsync($d);fclose($d);}
+  }finally{if(is_file($tmp)&&!is_link($tmp))unlink($tmp);}
+ }
+ private static function rescueGatewayInstall(string $root,?string $archive,Slots $slots,FixedGate $gate):array{
+  if($archive!==null||($_SERVER['REQUEST_METHOD']??'')!=='POST'||count($_POST)!==2||($_POST['action']??null)!=='rescue-gateway-install'||!is_string($_POST['recovery_key']??null)||$_FILES)throw new RuntimeException('request');
+  $web=self::rescueWebroot($root,'update.php');[$origin,$prefix]=\sokna_route();if(($_SERVER['HTTP_ORIGIN']??'')!==$origin)throw new RuntimeException('request');
+  $anchor=\sokna_anchor($root);if(!$anchor||$anchor->activeDir()!==__DIR__)throw new RuntimeException('rescue unavailable');$anchor->authorize($_POST['recovery_key'],$origin,$prefix);
+  $lock=Slots::runtimeLock($root,true);try{if((new MigrationJournal($root))->state()!==null||$slots->state()['phase']!=='ready')throw new RuntimeException('rescue unavailable');$status=$gate->status();if(!$status['current_files_verified'])throw new RuntimeException('rescue unavailable');self::rescueGatewayPublish($root,$web,self::rescueGatewaySource());return $status+['rescue_gateway_installed'=>true,'rescue_gateway_sha256'=>hash('sha256',self::rescueGatewaySource())];}finally{fclose($lock);}
+ }
+ public static function rescueGatewayCheck(string $root):void{
+  $web=self::rescueWebroot($root,'emergency-v2.php');$anchor=\sokna_anchor($root);if(!$anchor||$anchor->activeDir()!==__DIR__||!self::rescueGatewayMatches($web.'/emergency-v2.php',self::rescueGatewaySource()))throw new RuntimeException('rescue unavailable');
+ }
+ /** Explicit destination only. The fixed rescue ABI verifies the envelope
+  * and complete exact schema, never an active application class or DB. */
+ public static function rescueGatewayExport(string $root,#[\SensitiveParameter] string $password):array{
+  self::rescueGatewayCheck($root);if(($_SERVER['REQUEST_METHOD']??'')!=='POST'||!is_string($_POST['recovery_key']??null))throw new RuntimeException('request');[$origin,$prefix]=\sokna_route();if(($_SERVER['HTTP_ORIGIN']??'')!==$origin)throw new RuntimeException('request');\sokna_anchor($root)->authorize($_POST['recovery_key'],$origin,$prefix);
+  $lock=Slots::runtimeLock($root,true);$work=null;
+  try{
+   $slots=new Slots($root);$s=$slots->state();if((new MigrationJournal($root))->state()!==null||$s['phase']!=='ready')throw new RuntimeException('rescue unavailable');
+   $cfg=self::rescuePrivateJson($root.'/config.json',1048576);$v=self::rescuePrivateJson($root.'/backup-vault.json',1024);$point=self::rescuePrivateJson($root.'/post-migration-recovery.json',4096);$pin=$point['recovery']??null;
+   if(($cfg['schema']??null)!==$s['schema']||count($point)!==3||($point['format']??null)!==1||($point['schema']??null)!==$s['schema']||!is_array($pin)||count($pin)!==2||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$pin['name']??'')||!preg_match('/^[a-f0-9]{64}$/D',$pin['sha256']??'')||($v['format']??null)!==1||!is_string($v['password']??null)||!preg_match('/^[a-f0-9]{64}$/D',$v['password'])||($v['id']??null)!==hash('sha256',$v['password']))throw new RuntimeException('rescue unavailable');
+   $store=$root.'/backups';if(realpath($store)!==$store||is_link($store)||!is_dir($store)||(fileperms($store)&0077)!==0)throw new RuntimeException('rescue unavailable');$path=$store.'/'.$pin['name'];$r=self::rescuePrivateJson($path.'.json');
+   if(($r['name']??null)!==$pin['name']||($r['kind']??null)!=='recovery'||($r['verified']??null)!==true||($r['sha256']??null)!==$pin['sha256']||($r['vault_id']??null)!==$v['id']||($r['schema']??null)!==$s['schema']||($r['release']??null)!==($cfg['release']??null)||!is_string($r['release']??null)||!is_int($r['created_at']??null)||$r['created_at']<1||$r['created_at']>time()||!is_file($path)||is_link($path)||realpath($path)!==$path||(fileperms($path)&0077)!==0||filesize($path)!==($r['bytes']??null)||hash_file('sha256',$path)!==$pin['sha256'])throw new RuntimeException('rescue unavailable');
+   $schema=self::rescuePrivateJson($store.'/schema-'.$s['schema'].'.json',1048576)['schema']??null;if(!is_string($schema)||hash('sha256',$schema)!==$s['schema'])throw new RuntimeException('rescue unavailable');
+   $slots->verifyRescue();$rescue=$root.'/rescue';require_once $rescue.'/TicketKeyring.php';require_once $rescue.'/Maintenance.php';if(!method_exists(\SoknaEvents\Recovery\BusinessSnapshot::class,'inspectRescue'))throw new RuntimeException('rescue unavailable');
+   \SoknaEvents\Recovery\maintenance_secure_backup_validate_passphrase($password);$work=\SoknaEvents\Recovery\Maintenance::workspace($store);$plain=$work.'/payload.zip';$export=$work.'/recovery.skb';$verify=$work.'/verify.zip';
+   \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($path,$plain,$v['password']);\SoknaEvents\Recovery\BusinessSnapshot::inspectRescue($plain,$schema,$r['release']);\SoknaEvents\Recovery\maintenance_secure_backup_encrypt_file($plain,$export,$password);\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($export,$verify,$password);if(hash_file('sha256',$plain)!==hash_file('sha256',$verify))throw new RuntimeException('rescue unavailable');unlink($plain);unlink($verify);
+   return ['path'=>$export,'work'=>$work,'name'=>'sokna-recovery-export-'.bin2hex(random_bytes(16)).'.skb','schema'=>$s['schema'],'created_at'=>$r['created_at'],'kind'=>'post-migration','source_sha256'=>$pin['sha256'],'sha256'=>hash_file('sha256',$export),'bytes'=>filesize($export)];
+  }catch(\Throwable $e){if($work!==null)\SoknaEvents\Recovery\Maintenance::clean($work);throw $e;}finally{fclose($lock);}
  }
  /** Routine uses the existing dispatch and runtime locks, signature validator and engine.
   * The independent emergency credential is never read, derived or stored by this route. */
