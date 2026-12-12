@@ -512,6 +512,16 @@ def exercise_dense_report(src,port,cfg,api,roles,client,check,evidence,browser,m
             row_pages=[x for x in pages if re.search(r'RPT[0-9]{3}',x)]
             assert len(row_pages)>=2 and all(('۷۵' in x or '75' in x) for x in row_pages)
             assert len(found)==75,(financial,len(found))
+            # PDF geometry, not only text completeness: the final row and
+            # following tariff heading must never occupy overlapping bands.
+            import xml.etree.ElementTree as ET
+            bbox=subprocess.check_output(['pdftotext','-bbox',str(f),'-'])
+            pdf_pages=ET.fromstring(bbox).findall('.//{*}page')
+            last_row=[(i,float(w.attrib['yMax'])) for i,pg in enumerate(pdf_pages) for w in pg.findall('{*}word') if w.text=='RPT075']
+            tariff=[(i,float(w.attrib['yMin'])) for i,pg in enumerate(pdf_pages) for w in pg.findall('{*}word') if w.text in ('تعرفه','هفرعت')]
+            assert len(last_row)==1 and tariff,(financial,last_row,tariff)
+            end_i,end_y=last_row[0];head_i,head_y=tariff[-1]
+            assert head_i>end_i or head_i==end_i and head_y>=end_y+1,(financial,last_row,tariff[-1])
             output.append({'name':f.name,'sha256':hashlib.sha256(raw).hexdigest(),'pages':page_count,'row_pages':len(row_pages),'rows':75,'financial':financial,'all_rows_once':True,'fresh_authorized_read':True})
             page.emulate_media(media='screen');page.evaluate("()=>{window.print=window.__denseOriginal;window.dispatchEvent(new Event('afterprint'));}");expect(snap).to_have_count(0)
             check('dense actual allocated report '+('financial' if financial else 'restricted reader')+': 75 rows, multipage, repeated heading, no buyer data',True)

@@ -76,6 +76,7 @@ function densePrintGroups(copy,r,options){
  if(nodes.length!==groups.length)throw Error('گروه‌های چاپ نامعتبر است.');
  for(const [index,group] of groups.entries()){
   if(group.rows.length<=12)continue;
+  container.classList.add('report-print-dense-groups');
   const financial=r.finance!==null&&includeExport(options,'finance'),table=document.createElement('table');
   table.className='report-dense-table';
   const head=document.createElement('thead'),title=document.createElement('tr'),heading=document.createElement('th');
