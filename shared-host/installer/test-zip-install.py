@@ -7,6 +7,7 @@ from pathlib import Path
 package,owner,inventory,deps,report=map(lambda x:Path(x).resolve(),sys.argv[1:]);meta=json.loads(inventory.read_text());digest=lambda b:hashlib.sha256(b).hexdigest();original=digest(package.read_bytes());assert original==meta['package_sha256'];checks=[];visual=[];v3_receipt=None
 v3_package=os.getenv('SOKNA_QA_V3_PACKAGE');v3_inventory=os.getenv('SOKNA_QA_V3_INVENTORY');assert bool(v3_package)==bool(v3_inventory)
 media_package=os.getenv('SOKNA_QA_MEDIA_PACKAGE');media_inventory=os.getenv('SOKNA_QA_MEDIA_INVENTORY');assert bool(media_package)==bool(media_inventory) and (not media_package or v3_package)
+crm_package=os.getenv('SOKNA_QA_CRM_PACKAGE');crm_inventory=os.getenv('SOKNA_QA_CRM_INVENTORY');assert bool(crm_package)==bool(crm_inventory) and (not crm_package or media_package)
 def check(n,v):
  if not v:raise AssertionError(n)
  checks.append(n);print('PASS '+n,flush=True)
@@ -81,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    x=p/n
    if not x.parent.exists():mk(x.parent)
    put(x,b)
- v3_modes=[];v3_hosts={};v3_browser=[];v3_restore=None;media_targets=[]
+ v3_modes=[];v3_hosts={};v3_browser=[];v3_restore=None;media_targets=[];crm_targets=[]
  if v3_package:
   assert os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
   with zipfile.ZipFile(v3_package) as zv3:v3_entries={n:zv3.read(n) for n in zv3.namelist()};assert zv3.testzip() is None
@@ -105,6 +106,15 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   for host,prefix,dest,db,mode in media_targets:
    v3_hosts[host]=media_parent if prefix else dest
    for n,b in media_entries.items():
+    p=dest/n
+    if not p.parent.exists():mk(p.parent)
+    put(p,b)
+ if crm_package:
+  with zipfile.ZipFile(crm_package) as z:crm_entries={n:z.read(n) for n in z.namelist()};assert z.testzip() is None
+  crm_targets=[('crm-clean.qa.invalid','',mk(home/'crm-clean'),'sz_crm_clean','direct'),('crm-restore.qa.invalid','',mk(home/'crm-restore'),'sz_crm_restore','direct')]
+  for host,prefix,dest,db,mode in crm_targets:
+   v3_hosts[host]=dest
+   for n,b in crm_entries.items():
     p=dest/n
     if not p.parent.exists():mk(p.parent)
     put(p,b)
@@ -159,7 +169,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if subprocess.run(cli+['-e','SELECT 1'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
    time.sleep(.15)
   else:raise RuntimeError('DB startup')
-  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+[m[3] for m in media_targets]+([v3_restore[3],'sz_migration_plan','sz_media_clean','sz_media_restore'] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
+  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+[m[3] for m in media_targets+crm_targets]+([v3_restore[3],'sz_migration_plan','sz_media_clean','sz_media_restore'] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
   httpsport=port();httpport=port();vhosts={'root.qa.invalid':independent,'events.qa.invalid':sub,'main.qa.invalid':main,'unsafe.qa.invalid':unavailable,'sodium.qa.invalid':nosodium,'limits.qa.invalid':lowlimits,'routing.qa.invalid':norewrite}|v3_hosts
   router=w/'router.php';router.write_text(r'''<?php
   $doc=realpath(getenv('QA_DOC'));$path=explode('?',$_SERVER['REQUEST_URI'],2)[0];$file=realpath('/'.ltrim($path,'/'));
@@ -351,6 +361,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
     from test_routine_migration import exercise_media_zip
     v3_receipt['media_zip']=exercise_media_zip(media_package,media_inventory,media_targets,request,fields,tablecount,root,check,httpsport,sql)
     check('v6 subfolder preserves unrelated parent bytes', (media_parent/'index.php').read_bytes()==b'<?php echo "UNCHANGED MEDIA PARENT";')
+   if crm_targets:
+    from test_contact_profiles import exercise_crm_zip
+    v3_receipt['crm_zip']=exercise_crm_zip(crm_package,crm_inventory,crm_targets,request,fields,tablecount,root,check,httpsport)
    if v3_browser:
     visual_dir=report.parent/'v3-visual';browser_exercise(httpsport,fields,v3_browser,check,evidence=visual_dir,routine_package=v3_package);v3_receipt['browser_destinations']=[m[2] for m in v3_browser]
     v3_receipt['routine_visual']=[{'name':p.name,'sha256':digest(p.read_bytes())} for p in sorted(visual_dir.glob('*-routine-*.png'))];check('actual routine browser evidence for both destinations',len(v3_receipt['routine_visual'])==42)

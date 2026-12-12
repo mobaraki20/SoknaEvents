@@ -133,6 +133,7 @@ async function changeContactLink(x,remove){
 $('contact-profile-more').onclick=()=>run(()=>loadProfiles(contactState,true));
 $('contact-profile-create').onclick=()=>openContactEditor(true);
 $('contact-profile-edit').onclick=()=>openContactEditor(false);
+$('contact-profile-editor').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target instanceof HTMLInputElement){e.preventDefault();e.stopPropagation();}});
 $('contact-profile-save').onclick=()=>run(saveContactProfile);
 $('contact-profile-cancel').onclick=()=>{if(contactState?.profileDraft?.body&&!confirm('نتیجه ذخیره قبلی تأیید نشده است. پیش از ایجاد پرونده دیگری، شماره را جست‌وجو کنید. انصراف؟'))return;if(contactState)contactState.profileDraft=null;show('contact-profile-editor',false);};
 $('contact-profile-unselect').onclick=closeContactProfile;

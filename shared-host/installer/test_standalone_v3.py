@@ -7,6 +7,7 @@ from pathlib import Path
 def exercise(package,inventory,modes,request,fields,tablecount,root,check,port=None):
     p=Path(package);inv=json.loads(Path(inventory).read_text());h=lambda b:hashlib.sha256(b).hexdigest()
     assert h(p.read_bytes())==inv['package_sha256']
+    expected_tables=33 if inv.get('schema_profile')=='allocation-crm-v7' else 31
     with zipfile.ZipFile(p) as z:
         files={n:z.read(n) for n in z.namelist()};assert z.testzip() is None
     guard=b'<?php http_response_code(404); exit; __halt_compiler();\n'
@@ -71,7 +72,7 @@ def exercise(package,inventory,modes,request,fields,tablecount,root,check,port=N
         for path in [prefix+'/bootstrap.php',prefix+'/private-location.php',prefix+'/private/config.json',prefix+'/setup-package/payload.php',prefix+'/setup-package/manifest.php',prefix+'/setup-package/manifest-sig.php',prefix+'/setup-engine.php']:
             check(db+' protected '+path,request(host,path)[0] in (403,404))
         check(db+' real prepared UI and unavailable API',request(host,asset('events.html'))[0]==200 and request(host,api('session'))[0]==503)
-        st,raw,_=request(host,endpoint,data,extra=auth);assert st==200,(db,st,raw);check(db+' actual install 31 tables and no residual install token',json.loads(raw)['installed'] and tablecount(db)==31 and not (root(web)/'install-token.json').exists() and not (root(web)/'first-use-claim.json').exists())
+        st,raw,_=request(host,endpoint,data,extra=auth);assert st==200,(db,st,raw);check(db+f' actual install {expected_tables} tables and no residual install token',json.loads(raw)['installed'] and tablecount(db)==expected_tables and not (root(web)/'install-token.json').exists() and not (root(web)/'first-use-claim.json').exists())
         st,raw,headers=request(host,api('session'));assert st==200;session=json.loads(raw);sess=headers['Set-Cookie'].split(';')[0]
         st,raw,headers=request(host,api('login'),extra={'Cookie':sess,'X-CSRF-Token':session['csrf']},jsonbody={'username':data['admin_user'],'password':data['admin_password']});check(db+' manager login via actual selected transport',st==200 and json.loads(raw)['authenticated'])
         st,raw,_=request(host,api('release'));check(db+' active version matches signed v3 payload',st==200 and json.loads(raw)['product_version']==inv['product_version'])
@@ -82,7 +83,8 @@ def exercise(package,inventory,modes,request,fields,tablecount,root,check,port=N
     check('v3 exact archive unchanged',h(p.read_bytes())==inv['package_sha256'])
     return {'package_sha256':inv['package_sha256'],'source_commit':inv['source_commit'],'destinations':[m[3] for m in modes],'production_authorized':False}
 
-def restore_exercise(target,request,fields,tablecount,root,check,backup,password):
+def restore_exercise(target,request,fields,tablecount,root,check,backup,password,expected_tables=31):
+    assert expected_tables in (31,33)
     host,prefix,web,db,mode=target
     assert mode=='direct'
     endpoint=prefix+'/setup.php';ajax={'Accept':'application/json'}
@@ -95,7 +97,7 @@ def restore_exercise(target,request,fields,tablecount,root,check,backup,password
     st,raw,_=request(host,prefix+'/restore.php');check('open setup independent restore has no install key field',st==200 and b'name="token"' not in raw)
     params={k:data[k] for k in ('db_host','db_port','db_name','db_user','db_password')};params['backup_password']=password
     st,raw,_=request(host,prefix+'/restore.php',params,extra=auth,files={'archive':('fixture.skb',backup)})
-    check('open setup signed encrypted backup restores 31 tables without install credential',st==200 and b'id="restored"' in raw and tablecount(db)==31 and not (root(web)/'install-token.json').exists())
+    check(f'open setup signed encrypted backup restores {expected_tables} tables without install credential',st==200 and b'id="restored"' in raw and tablecount(db)==expected_tables and not (root(web)/'install-token.json').exists())
     check('successful restore presents required setup finalization as primary action',b'class="rescue-button" href="setup.php"' in raw and b'name="db_password"' not in raw)
     st,raw,headers=request(host,prefix+'/setup.php');check('open setup restored destination finalizes and closes installation',st==303 and headers.get('Location')=='asset.php?name=events.html' and request(host,prefix+'/install.php')[0]==409 and request(host,prefix+'/api.php?route=session')[0]==200)
     return True

@@ -2,7 +2,7 @@ name: Shared hosting extracted ZIP installer acceptance
 on:
   push:
     branches: [dev/shared-host-mysql-mariadb-20261203]
-    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','shared-host/installer/test_routine_browser.py','shared-host/installer/test_routine_migration.py','shared-host/installer/build.py','shared-host/phase1/PortableWeb.php','shared-host/update/Dispatch.php','shared-host/product-ui/maintenance.js','shared-host/installer/test-litespeed-install.py','.github/workflows/shared-host-zip-install.yml']
+    paths: ['shared-host/installer/package-zip.py','shared-host/installer/zip/**','shared-host/installer/test-zip-install.py','shared-host/installer/test-host-policy.php','shared-host/installer/zip_browser.py','shared-host/installer/zip-fixture.py','shared-host/installer/test_standalone_v3.py','shared-host/installer/test_routine_browser.py','shared-host/installer/test_routine_migration.py','shared-host/installer/test_contact_profiles.py','shared-host/installer/build.py','shared-host/phase1/PortableWeb.php','shared-host/update/Dispatch.php','shared-host/product-ui/maintenance.js','shared-host/installer/test-litespeed-install.py','.github/workflows/shared-host-zip-install.yml']
 permissions:
   contents: read
 jobs:
@@ -32,6 +32,9 @@ jobs:
           SOKNA_FACTORY_SCHEMA=allocation-media-v6 SOKNA_INSTALLER_FORMAT=standalone-v3 python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture-media" build
           cp "$RUNNER_TEMP/fixture-media/setup.zip" "$RUNNER_TEMP/zip-input/setup-media-v3.zip"
           cp "$RUNNER_TEMP/fixture-media/inventory.json" "$RUNNER_TEMP/zip-input/inventory-media-v3.json"
+          SOKNA_FACTORY_SCHEMA=allocation-crm-v7 SOKNA_INSTALLER_FORMAT=standalone-v3 python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture-crm" build
+          cp "$RUNNER_TEMP/fixture-crm/setup.zip" "$RUNNER_TEMP/zip-input/setup-crm-v3.zip"
+          cp "$RUNNER_TEMP/fixture-crm/inventory.json" "$RUNNER_TEMP/zip-input/inventory-crm-v3.json"
           sha256sum "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/setup-media-v3.zip"
       - name: Record producing artifact identity
         id: package_ref
@@ -85,7 +88,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-fpm php8.3-mysql php8.3-zip php8.3-gd php8.3-mbstring php8.3-curl apache2 openssl default-mysql-client media-types
           python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture"
-          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES SOKNA_QA_NATIVE_PHP=1 SOKNA_QA_EXTERNAL_DB=1 SOKNA_QA_FPM="$SOKNA_QA_FPM" SOKNA_QA_LEGACY_WRAPPER="$RUNNER_TEMP/zip-input/fixture.php" SOKNA_QA_V3_PACKAGE="$RUNNER_TEMP/zip-input/setup-v3.zip" SOKNA_QA_V3_INVENTORY="$RUNNER_TEMP/zip-input/inventory-v3.json" SOKNA_QA_MEDIA_PACKAGE="$RUNNER_TEMP/zip-input/setup-media-v3.zip" SOKNA_QA_MEDIA_INVENTORY="$RUNNER_TEMP/zip-input/inventory-media-v3.json" GITHUB_SHA="$GITHUB_SHA" DB_PORT="$DB_PORT" DB_ENGINE="$DB_ENGINE" python3 shared-host/installer/test-zip-install.py "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/fixture/fixture-keys.zip" "$RUNNER_TEMP/zip-input/inventory.json" / "$RUNNER_TEMP/receipt.json"
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES SOKNA_QA_NATIVE_PHP=1 SOKNA_QA_EXTERNAL_DB=1 SOKNA_QA_FPM="$SOKNA_QA_FPM" SOKNA_QA_LEGACY_WRAPPER="$RUNNER_TEMP/zip-input/fixture.php" SOKNA_QA_V3_PACKAGE="$RUNNER_TEMP/zip-input/setup-v3.zip" SOKNA_QA_V3_INVENTORY="$RUNNER_TEMP/zip-input/inventory-v3.json" SOKNA_QA_MEDIA_PACKAGE="$RUNNER_TEMP/zip-input/setup-media-v3.zip" SOKNA_QA_MEDIA_INVENTORY="$RUNNER_TEMP/zip-input/inventory-media-v3.json" SOKNA_QA_CRM_PACKAGE="$RUNNER_TEMP/zip-input/setup-crm-v3.zip" SOKNA_QA_CRM_INVENTORY="$RUNNER_TEMP/zip-input/inventory-crm-v3.json" GITHUB_SHA="$GITHUB_SHA" DB_PORT="$DB_PORT" DB_ENGINE="$DB_ENGINE" python3 shared-host/installer/test-zip-install.py "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/fixture/fixture-keys.zip" "$RUNNER_TEMP/zip-input/inventory.json" / "$RUNNER_TEMP/receipt.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zip-receipt-${{ matrix.engine }}-${{ github.run_attempt }}
@@ -107,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/zip-evidence"
-          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_ZIP_BROWSER=1 -e SOKNA_QA_LEGACY_WRAPPER=/input/fixture.php -e SOKNA_QA_V3_PACKAGE=/input/setup-v3.zip -e SOKNA_QA_V3_INVENTORY=/input/inventory-v3.json -e SOKNA_QA_MEDIA_PACKAGE=/input/setup-media-v3.zip -e SOKNA_QA_MEDIA_INVENTORY=/input/inventory-media-v3.json -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/zip-input:/input:ro" -v "$RUNNER_TEMP/zip-evidence:/evidence" debian:trixie-slim bash -euxc '
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_ZIP_BROWSER=1 -e SOKNA_QA_LEGACY_WRAPPER=/input/fixture.php -e SOKNA_QA_V3_PACKAGE=/input/setup-v3.zip -e SOKNA_QA_V3_INVENTORY=/input/inventory-v3.json -e SOKNA_QA_MEDIA_PACKAGE=/input/setup-media-v3.zip -e SOKNA_QA_MEDIA_INVENTORY=/input/inventory-media-v3.json -e SOKNA_QA_CRM_PACKAGE=/input/setup-crm-v3.zip -e SOKNA_QA_CRM_INVENTORY=/input/inventory-crm-v3.json -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/zip-input:/input:ro" -v "$RUNNER_TEMP/zip-evidence:/evidence" debian:trixie-slim bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 python3-venv ca-certificates media-types chromium libatomic1
@@ -247,6 +250,11 @@ jobs:
            assert media['package_sha256']==media_zip_hash and media['schema_sha256']==media_inv['schema_sha256'] and media['source_commit']==os.environ['GITHUB_SHA'] and media['schema_profile']=='allocation-media-v6' and media['destinations']==['sz_media_zip_clean','sz_media_zip_sub','sz_media_zip_nested']
            assert all(media[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved','template_and_manual_preserved','link_lifecycle_and_rate_limit','registration_close_event_cancel')) and media['production_authorized'] is False
            assert all(re.fullmatch(r'[a-f0-9]{64}',media[n]) for n in ('backup_sha256','image_sha256'))
+          ci=json.loads((package/'inventory-crm-v3.json').read_text());ch=hashlib.sha256((package/'setup-crm-v3.zip').read_bytes()).hexdigest()
+          assert ci['schema_profile']=='allocation-crm-v7' and ci['source_commit']==os.environ['GITHUB_SHA'] and ci['package_sha256']==ch
+          for v in r.values():
+           c=v['standalone_v3']['crm_zip'];assert c['package_sha256']==ch and c['source_commit']==os.environ['GITHUB_SHA'] and c['schema_sha256']==ci['schema_sha256'] and c['destinations']==['sz_crm_clean'] and c['production_authorized'] is False
+           assert all(c[n] is True for n in ('independent_identity','explicit_links','acl','historical_unchanged','restored')) and re.fullmatch(r'[a-f0-9]{64}',c['backup_sha256'])
           lm=ls['result']['media_zip']
           assert lm['package_sha256']==media_zip_hash and lm['schema_sha256']==media_inv['schema_sha256'] and lm['source_commit']==os.environ['GITHUB_SHA'] and lm['schema_profile']=='allocation-media-v6' and lm['destinations']==['sz_ls_media_clean'] and lm['production_authorized'] is False
           assert all(lm[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved','template_and_manual_preserved','link_lifecycle_and_rate_limit','registration_close_event_cancel'))
