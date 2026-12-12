@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    x=p/n
    if not x.parent.exists():mk(x.parent)
    put(x,b)
- v3_modes=[];v3_hosts={};v3_browser=[];v3_restore=None;media_targets=[];crm_targets=[]
+ v3_modes=[];v3_hosts={};v3_browser=[];v3_restore=None;media_targets=[];crm_targets=[];point_targets=[]
  if v3_package:
   assert os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
   with zipfile.ZipFile(v3_package) as zv3:v3_entries={n:zv3.read(n) for n in zv3.namelist()};assert zv3.testzip() is None
@@ -115,6 +115,14 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
   for host,prefix,dest,db,mode in crm_targets:
    v3_hosts[host]=dest
    for n,b in crm_entries.items():
+    p=dest/n
+    if not p.parent.exists():mk(p.parent)
+    put(p,b)
+ if crm_targets:
+  point_targets=[('crm-pre-point.qa.invalid','',mk(home/'crm-pre-point'),'sz_crm_pre_point','direct'),('crm-post-point.qa.invalid','',mk(home/'crm-post-point'),'sz_crm_post_point','direct')]
+  for (host,prefix,dest,db,mode),source_entries in zip(point_targets,(media_entries,crm_entries)):
+   v3_hosts[host]=dest
+   for n,b in source_entries.items():
     p=dest/n
     if not p.parent.exists():mk(p.parent)
     put(p,b)
@@ -169,7 +177,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if subprocess.run(cli+['-e','SELECT 1'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
    time.sleep(.15)
   else:raise RuntimeError('DB startup')
-  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+[m[3] for m in media_targets+crm_targets]+(['sz_crm_migration_plan'] if crm_targets else [])+([v3_restore[3],'sz_migration_plan','sz_media_clean','sz_media_restore'] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
+  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+[m[3] for m in media_targets+crm_targets+point_targets]+(['sz_crm_migration_plan'] if crm_targets else [])+([v3_restore[3],'sz_migration_plan','sz_media_clean','sz_media_restore'] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
   httpsport=port();httpport=port();vhosts={'root.qa.invalid':independent,'events.qa.invalid':sub,'main.qa.invalid':main,'unsafe.qa.invalid':unavailable,'sodium.qa.invalid':nosodium,'limits.qa.invalid':lowlimits,'routing.qa.invalid':norewrite}|v3_hosts
   router=w/'router.php';router.write_text(r'''<?php
   $doc=realpath(getenv('QA_DOC'));$path=explode('?',$_SERVER['REQUEST_URI'],2)[0];$file=realpath('/'.ltrim($path,'/'));
@@ -362,7 +370,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
     from test_contact_profiles import exercise_crm_zip,exercise_crm_migration
     v3_receipt['crm_zip']=exercise_crm_zip(crm_package,crm_inventory,crm_targets[:2],request,fields,tablecount,root,check,httpsport,evidence=report.parent/'v3-visual' if v3_browser else None)
     def upgrade(src,event,res,projection,client,share,before):
-     return exercise_crm_migration(src,crm_targets[2],crm_targets[0],event,res,projection,client,share,before,crm_inventory,request,fields,tablecount,root,check,php,env,Path(__file__).resolve().parents[2])
+     return exercise_crm_migration(src,crm_targets[2],crm_targets[0],event,res,projection,client,share,before,crm_inventory,request,fields,tablecount,root,check,php,env,Path(__file__).resolve().parents[2],point_targets)
    if media_targets:
     from test_routine_migration import exercise_media_zip
     v3_receipt['media_zip']=exercise_media_zip(media_package,media_inventory,media_targets,request,fields,tablecount,root,check,httpsport,sql,crm_upgrade=upgrade)

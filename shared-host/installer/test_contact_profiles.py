@@ -111,7 +111,7 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup),'browser_visual':visual,'dense_report':dense_report}
 
 
-def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,before,inventory,request,fields,tablecount,root,check,php,env,repo):
+def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,before,inventory,request,fields,tablecount,root,check,php,env,repo,point_targets):
     """Actual signed v6 -> v7 routine update, with both recovery points and exact fresh catalog."""
     import re,shutil,subprocess,tempfile
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
@@ -179,6 +179,7 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
         post_hash=verified(post[0],target_hash)
         final=json.loads((private/'release-state.json').read_text());assert final['current']==target and final['schema']==target_hash
         check('CRM signed routine update verifies source and target recovery points; stale checkpoint rejected',True)
+    point_receipts=restore_exact_crm_points(private,[(pin,pre,state['schema'],31),(post[0],post_hash,target_hash,33)],point_targets,projection,client,share,before,body,request,fields,tablecount,root,check,php,env)
     cfg,api,auth,path=client(src)
     assert projection(src,api,auth,path)==before and api('ticket/link',body)==share
     phone='+989120000001';contact=str(uuid.uuid4());query={'event':event,'phone':phone,'after':None}
@@ -201,7 +202,50 @@ echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THR
     assert projection(dest,ra,rt,rp)==before and ra('ticket/link',body)==share and ra('registration/contact-detail',detail)==record
     assert sha((root(dest[2])/'core/schema.sql').read_bytes())==target_hash
     check('CRM migrated installation preserves historical ticket, finance, media, template and explicit CRM identity through independent encrypted restore',True)
-    return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}
+    return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'point_restores':point_receipts,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}
+
+
+
+def restore_exact_crm_points(private,points,targets,projection,client,share,before,body,request,fields,tablecount,root,check,php,env):
+    """Test-only transport of the two actual vault-encrypted recovery points.
+    No production export route is added or changed. Use the existing envelope and
+    rescue verification, then real independent signed installation restore.
+    """
+    import subprocess,tempfile,re
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    assert [t[3] for t in targets]==['sz_crm_pre_point','sz_crm_post_point']
+    bp='Synthetic CRM exact point portable 1405!'
+    code=r'''$root=$argv[1];$name=$argv[2];$sha=$argv[3];$schemaHash=$argv[4];$work=$argv[5];$pass=$argv[6];
+if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||!preg_match('~^/home/sokna-zip-qa-[^/]+/sokna-events-private-[a-f0-9]{24}$~D',$root)||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$name))throw new RuntimeException('fixture only');
+$cfg=json_decode(file_get_contents($root.'/config.json'),true,32,JSON_THROW_ON_ERROR);
+if(($cfg['db']['db_name']??null)!=='sz_media_zip_clean')throw new RuntimeException('fixture db');
+require $root.'/rescue/TicketKeyring.php';require $root.'/rescue/Maintenance.php';
+$v=json_decode(file_get_contents($root.'/backup-vault.json'),true,8,JSON_THROW_ON_ERROR);$p=$root.'/backups/'.$name;$r=json_decode(file_get_contents($p.'.json'),true,16,JSON_THROW_ON_ERROR);
+$s=json_decode(file_get_contents($root.'/backups/schema-'.$schemaHash.'.json'),true,16,JSON_THROW_ON_ERROR)['schema'];
+if($r['name']!==$name||$r['kind']!=='recovery'||$r['verified']!==true||$r['schema']!==$schemaHash||$r['sha256']!==$sha||hash_file('sha256',$p)!==$sha||$r['vault_id']!==$v['id']||hash('sha256',$v['password'])!==$v['id']||hash('sha256',$s)!==$schemaHash)throw new RuntimeException('point identity');
+try{
+ \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($p,$work.'/plain.zip',$v['password']);
+ \SoknaEvents\Recovery\BusinessSnapshot::inspectRescue($work.'/plain.zip',$s,$r['release']);
+ \SoknaEvents\Recovery\maintenance_secure_backup_encrypt_file($work.'/plain.zip',$work.'/portable.skb',$pass);
+ \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($work.'/portable.skb',$work.'/verify.zip',$pass);
+ if(hash_file('sha256',$work.'/plain.zip')!==hash_file('sha256',$work.'/verify.zip')||hash_file('sha256',$p)!==$sha)throw new RuntimeException('point transport');
+ echo hash_file('sha256',$work.'/portable.skb');
+}finally{foreach(['plain.zip','verify.zip'] as $f)if(is_file($work.'/'.$f))unlink($work.'/'.$f);}'''
+    out=[]
+    for (point,digest,schema,tables),dest in zip(points,targets):
+        assert re.fullmatch('[a-f0-9]{64}',digest) and re.fullmatch('[a-f0-9]{64}',schema)
+        with tempfile.TemporaryDirectory(prefix='crm-exact-point-') as name:
+            h=subprocess.check_output([*php,'-r',code,str(private),point['name'],digest,schema,name,bp],env=env,timeout=60).decode()
+            raw=(Path(name)/'portable.skb').read_bytes()
+            assert hashlib.sha256(raw).hexdigest()==h and raw.startswith(b'SOKNA-SKB1\n')
+            assert restore_exercise(dest,request,fields,tablecount,root,check,raw,bp,expected_tables=tables)
+        _,api,auth,path=client(dest)
+        assert projection(dest,api,auth,path)==before and api('ticket/link',body)==share
+        assert hashlib.sha256((root(dest[2])/'core/schema.sql').read_bytes()).hexdigest()==schema
+        if tables==33:assert api('registration/contact-profiles',{'event':body['event'],'phone':'+989120000001','after':None})['profiles']==[]
+        out.append({'point_sha256':digest,'portable_sha256':h,'schema_sha256':schema,'tables':tables,'historical_unchanged':True,'restored':True,'transport':'disposable_fixture_rewrap'})
+        check('CRM actual '+str(tables)+'-table recovery point independently restored: history and finance unchanged',True)
+    return out
 
 
 def exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,evidence):

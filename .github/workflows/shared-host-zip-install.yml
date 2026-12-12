@@ -255,6 +255,9 @@ jobs:
           for v in r.values():
            u=v['standalone_v3']['media_zip']['crm_upgrade'];assert u['target_schema']==ci['schema_sha256'] and u['source_schema']==media_inv['schema_sha256'] and u['schema_tables']==33 and u['historical_unchanged'] is True and u['restored'] is True and u['production_authorized'] is False
            assert all(re.fullmatch(r'[a-f0-9]{64}',u[k]) for k in ('archive_sha256','fingerprint','pre_recovery_sha256','post_recovery_sha256','restored_backup_sha256'))
+           points=u['point_restores'];assert len(points)==2
+           for p,t,ph,sh in zip(points,(31,33),(u['pre_recovery_sha256'],u['post_recovery_sha256']),(u['source_schema'],u['target_schema'])):
+            assert p['tables']==t and p['point_sha256']==ph and p['schema_sha256']==sh and p['historical_unchanged'] is True and p['restored'] is True and p['transport']=='disposable_fixture_rewrap' and re.fullmatch(r'[a-f0-9]{64}',p['portable_sha256'])
            c=v['standalone_v3']['crm_zip'];assert c['package_sha256']==ch and c['source_commit']==os.environ['GITHUB_SHA'] and c['schema_sha256']==ci['schema_sha256'] and c['destinations']==['sz_crm_clean'] and c['production_authorized'] is False
            assert all(c[n] is True for n in ('independent_identity','explicit_links','acl','historical_unchanged','restored')) and re.fullmatch(r'[a-f0-9]{64}',c['backup_sha256'])
           cv=r['php84']['standalone_v3']['crm_zip']['browser_visual']
