@@ -253,6 +253,8 @@ jobs:
           ci=json.loads((package/'inventory-crm-v3.json').read_text());ch=hashlib.sha256((package/'setup-crm-v3.zip').read_bytes()).hexdigest()
           assert ci['schema_profile']=='allocation-crm-v7' and ci['source_commit']==os.environ['GITHUB_SHA'] and ci['package_sha256']==ch
           for v in r.values():
+           u=v['standalone_v3']['media_zip']['crm_upgrade'];assert u['target_schema']==ci['schema_sha256'] and u['source_schema']==media_inv['schema_sha256'] and u['schema_tables']==33 and u['historical_unchanged'] is True and u['restored'] is True and u['production_authorized'] is False
+           assert all(re.fullmatch(r'[a-f0-9]{64}',u[k]) for k in ('archive_sha256','fingerprint','pre_recovery_sha256','post_recovery_sha256','restored_backup_sha256'))
            c=v['standalone_v3']['crm_zip'];assert c['package_sha256']==ch and c['source_commit']==os.environ['GITHUB_SHA'] and c['schema_sha256']==ci['schema_sha256'] and c['destinations']==['sz_crm_clean'] and c['production_authorized'] is False
            assert all(c[n] is True for n in ('independent_identity','explicit_links','acl','historical_unchanged','restored')) and re.fullmatch(r'[a-f0-9]{64}',c['backup_sha256'])
           lm=ls['result']['media_zip']
@@ -274,7 +276,7 @@ jobs:
           assert r['mariadb-10.6']['php_backend']=='native-fpm' and r['mysql-8.0']['php_backend']=='loopback-cli-server'
           assert r['php84']['php_version'].startswith('8.4.') and len(r['php84']['visual']['outputs'])>=41
           for x in r['php84']['visual']['outputs']:assert hashlib.sha256((files['php84'].parent/'visual'/x['name']).read_bytes()).hexdigest()==x['sha256']
-          (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'standalone_v3_zip_sha256':vh,'media_v3_zip_sha256':media_zip_hash,'media_schema_sha256':media_inv['schema_sha256'],'media_schema_profile':'allocation-media-v6','source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'package_artifact':package.name,'receipt_artifacts':{k:p.parent.name for k,p in all_receipts.items()},'checks':{k:v['passed'] for k,v in r.items()},'native_litespeed':ls['identity'],'production_authorized':False},indent=2))
+          (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'standalone_v3_zip_sha256':vh,'media_v3_zip_sha256':media_zip_hash,'media_schema_sha256':media_inv['schema_sha256'],'media_schema_profile':'allocation-media-v6','crm_v3_zip_sha256':ch,'crm_schema_sha256':ci['schema_sha256'],'crm_schema_profile':ci['schema_profile'],'crm_schema_tables':33,'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'package_artifact':package.name,'receipt_artifacts':{k:p.parent.name for k,p in all_receipts.items()},'checks':{k:v['passed'] for k,v in r.items()},'native_litespeed':ls['identity'],'production_authorized':False},indent=2))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

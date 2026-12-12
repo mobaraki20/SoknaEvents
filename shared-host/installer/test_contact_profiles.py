@@ -83,3 +83,93 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     assert sha((root(dest[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']
     check('CRM independent encrypted restore preserves identity, explicit relationships, ticket and ledger',True)
     return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup)}
+
+
+def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,before,inventory,request,fields,tablecount,root,check,php,env,repo):
+    """Actual signed v6 -> v7 routine update, with both recovery points and exact fresh catalog."""
+    import re,shutil,subprocess,tempfile
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    assert (src[3],dest[3],clean[3])==('sz_media_zip_clean','sz_crm_upgrade_restore','sz_crm_clean')
+    sha=lambda b:hashlib.sha256(b).hexdigest()
+    commit=os.environ['GITHUB_SHA'];assert re.fullmatch('[a-f0-9]{40}',commit)
+    private=Path(root(src[2])).resolve();state=json.loads((private/'release-state.json').read_text())
+    assert state['phase']=='ready' and state['current']=='baseline' and tablecount(src[3])==31
+    schema=(private/'core/schema.sql').read_bytes();assert sha(schema)==state['schema']
+    raw_ddl=(repo/'shared-host/phase1/contact-profiles-migration.sql').read_bytes()
+    target_schema=schema+raw_ddl;target_hash=sha(target_schema)
+    inv=json.loads(Path(inventory).read_text());assert inv['source_commit']==commit and inv['schema_profile']=='allocation-crm-v7' and inv['schema_sha256']==target_hash
+    assert (root(clean[2])/'core/schema.sql').read_bytes()==target_schema and tablecount(clean[3])==33
+    ddl=[x.strip() for x in ';'.join(line for line in raw_ddl.decode().splitlines() if not line.startswith('--')).split(';') if x.strip()]
+    assert len(ddl)==2 and ddl[0].startswith('CREATE TABLE contact_profiles (') and ddl[1].startswith('CREATE TABLE contact_reservations (')
+    cfg,api,auth,path=client(src);assert projection(src,api,auth,path)==before
+    body={'event':event,'reservation':res};assert api('ticket/link',body)==share
+    assert cfg['db_host']=='127.0.0.1' and cfg['db_user']=='sz_qa'
+    php_plan=r'''require $argv[1].'/core/TransactionCore.php';require $argv[1].'/core/Installer.php';require $argv[1].'/control/MigrationJournal.php';
+$d=json_decode(stream_get_contents(STDIN),true,16,JSON_THROW_ON_ERROR);$s=file_get_contents($argv[1].'/core/schema.sql');$cfg=$d['cfg'];
+if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||$cfg['db_name']!=='sz_media_zip_clean'||$cfg['db_host']!=='127.0.0.1'||$cfg['db_user']!=='sz_qa')throw new RuntimeException('fixture only');
+$p=\SoknaEvents\Install\Installer::connectSchema($cfg,$s,hash('sha256',$s));
+$cfg['db_name']='sz_crm_migration_plan';$q=\SoknaEvents\Install\Installer::connectSchema($cfg,$s,hash('sha256',$s));
+if((int)$q->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchColumn()!==0)throw new RuntimeException('fixture scratch not empty');
+$engine=stripos($q->query('SELECT VERSION()')->fetchColumn(),'MariaDB')!==false?'mariadb':'mysql';
+$method=new ReflectionMethod(\SoknaEvents\Install\Installer::class,'statements');
+foreach($method->invoke(null,$s,$engine) as $sql)$q->exec($sql);
+$fp=\SoknaEvents\Update\MigrationJournal::fingerprint($p);if($fp!==\SoknaEvents\Update\MigrationJournal::fingerprint($q))throw new RuntimeException('scratch fingerprint mismatch');
+$steps=[];foreach($d['ddl'] as $sql){$q->exec($sql);$next=\SoknaEvents\Update\MigrationJournal::fingerprint($q);$steps[]=['sql'=>$sql,'before'=>$fp,'after'=>$next];$fp=$next;}
+$cfg['db_name']='sz_crm_clean';$target=file_get_contents($argv[2]);$fresh=\SoknaEvents\Install\Installer::connectSchema($cfg,$target,hash('sha256',$target));
+if($fp!==\SoknaEvents\Update\MigrationJournal::fingerprint($fresh))throw new RuntimeException('fresh destination fingerprint mismatch');
+echo json_encode(['engine'=>$engine,'steps'=>$steps,'fingerprint'=>$fp],JSON_THROW_ON_ERROR);'''
+    payload={'cfg':{k:str(cfg[k]) for k in ('db_host','db_port','db_name','db_user','db_password')},'ddl':ddl}
+    fresh_schema=root(clean[2])/'core/schema.sql'
+    plan_data=json.loads(subprocess.check_output([*php,'-r',php_plan,str(private),str(fresh_schema)],input=json.dumps(payload).encode(),env=env,timeout=60))
+    check('CRM real scratch DDL fingerprint equals independently installed exact v7',True)
+    plan={'format':'sokna-events-contact-profiles-migration-v7','product':'sokna-events','from':state['schema'],'to':target_hash,'steps':plan_data['steps']}
+    target='qa-crm-v7-migrated';seq=state['high_water']+1
+    with tempfile.TemporaryDirectory(prefix='crm-v7-migration-') as name:
+        d=Path(name);d.chmod(0o700)
+        for k in ('core','ui','engine'):shutil.copytree(private/k,d/k)
+        (d/'core/schema.sql').write_bytes(target_schema);(d/'plan.json').write_text(json.dumps(plan,separators=(',',':')))
+        key=d/'key';key.write_bytes(subprocess.check_output([*php,'-r',"$k=sodium_crypto_sign_seed_keypair(hash('sha256','sokna-zip-disposable-fixture-v1:'.$argv[1],true));echo sodium_crypto_sign_secretkey($k);",commit],env=env));key.chmod(0o600)
+        archive=d/'update.zip';subprocess.run([*php,str(repo/'shared-host/update/build-code.php'),str(d/'core'),state['current'],target,str(seq),str(key),str(archive),str(d/'plan.json')],env=env|{'SOKNA_COMPONENT_ROOT':str(d)},check=True,capture_output=True,timeout=40)
+        raw=archive.read_bytes();archive_hash=sha(raw)
+        host,prefix=src[:2];route=prefix+'/routine-update.php'
+        def call(action=None,body=None,upload=False,expected=200):
+            st,b,_=request(host,route if action else route+'?status=1',{'action':action,**(body or {})} if action else None,extra=auth,files={'archive':('migration.zip',raw)} if upload else None);assert st==expected,(action,st,b[:400]);return json.loads(b).get('routine')
+        p=call('inspect',upload=True)['preview'];assert p['mode']=='migration' and p['migration']['steps']==2 and p['archive_sha256']==archive_hash
+        s=call('start',{'confirmed':'yes','archive_sha256':archive_hash,'release':p['release']},True);job=s['job']['id'];assert s['state']=='staged' and s['application_available'] and tablecount(src[3])==31
+        s=call('next',{'job':job,'phase':s['phase']});assert s['phase']=='migration-0' and not s['application_available'] and not s['can_cancel'] and tablecount(src[3])==31
+        j=json.loads((private/'migration-journal.json').read_text());pin=j['recovery']
+        def verified(point,schema_hash):
+            p=private/'backups'/point['name'];side=json.loads(Path(str(p)+'.json').read_text())
+            assert side['schema']==schema_hash and side['verified'] is True and sha(p.read_bytes())==point['sha256']==side['sha256']
+            return point['sha256']
+        pre=verified(pin,state['schema'])
+        s=call('next',{'job':job,'phase':s['phase']});assert s['phase']=='migration-1' and s['migration_done']==1 and tablecount(src[3])==32
+        call('next',{'job':job,'phase':'migration-0'},expected=409)
+        s=call('next',{'job':job,'phase':s['phase']});assert s['phase']=='migration-publish' and not s['application_available'] and s['migration_done']==2 and tablecount(src[3])==33
+        s=call('next',{'job':job,'phase':s['phase']});assert s['state']=='complete' and s['application_available']
+        assert verified(pin,state['schema'])==pre
+        post=[json.loads(p.read_text()) for p in (private/'backups').glob('sokna-recovery-*.skb.json')]
+        post=[x for x in post if x['schema']==target_hash];assert len(post)==1
+        post_hash=verified(post[0],target_hash)
+        final=json.loads((private/'release-state.json').read_text());assert final['current']==target and final['schema']==target_hash
+        check('CRM signed routine update verifies source and target recovery points; stale checkpoint rejected',True)
+    cfg,api,auth,path=client(src)
+    assert projection(src,api,auth,path)==before and api('ticket/link',body)==share
+    phone='+989120000001';contact=str(uuid.uuid4());query={'event':event,'phone':phone,'after':None}
+    assert api('registration/contact-profiles',query)['profiles']==[]
+    new={'event':event,'contact':contact,'version':0,'first':'مخاطب','last':'پس از ارتقا','phone':phone,'key':uuid.uuid4().hex}
+    assert api('registration/contact-save',new)==api('registration/contact-save',new)=={'id':contact,'version':1}
+    link={'event':event,'reservation':res,'contact':contact,'previous':None,'confirmed':True,'key':uuid.uuid4().hex}
+    assert api('registration/contact-link',link)=={'reservation':res,'contact':contact}
+    detail={'event':event,'contact':contact,'after':None};record=api('registration/contact-detail',detail)
+    assert {x['id'] for x in record['rows']}=={res}
+    assert projection(src,api,auth,path)==before and api('ticket/link',body)==share
+    bp='Synthetic CRM migrated restore 1405!'
+    st,backup,h=request(src[0],path('maintenance/backup'),{'csrf':auth['X-CSRF-Token'],'username':cfg['admin_user'],'password':cfg['admin_password'],'backup_password':bp,'mode':'fresh'},extra={'Cookie':auth['Cookie']})
+    assert st==200 and backup.startswith(b'SOKNA-SKB1\n') and sha(backup)==h['X-Backup-SHA256']
+    assert restore_exercise(dest,request,fields,tablecount,root,check,backup,bp,expected_tables=33)
+    _,ra,rt,rp=client(dest)
+    assert projection(dest,ra,rt,rp)==before and ra('ticket/link',body)==share and ra('registration/contact-detail',detail)==record
+    assert sha((root(dest[2])/'core/schema.sql').read_bytes())==target_hash
+    check('CRM migrated installation preserves historical ticket, finance, media, template and explicit CRM identity through independent encrypted restore',True)
+    return {'source_schema':state['schema'],'target_schema':target_hash,'engine':plan_data['engine'],'fingerprint':plan_data['fingerprint'],'archive_sha256':archive_hash,'pre_recovery_sha256':pre,'post_recovery_sha256':post_hash,'restored_backup_sha256':sha(backup),'schema_tables':33,'historical_unchanged':True,'restored':True,'production_authorized':False}

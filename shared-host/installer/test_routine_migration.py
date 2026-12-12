@@ -13,7 +13,7 @@ def media_fixture_png():
     pixels=b''.join(b'\x00'+bytes(v for x in range(w) for v in (30+x,70+y,150)) for y in range(h))
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
 
-def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,check,port,sql):
+def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,check,port,sql,crm_upgrade=None):
     """Use the exact new-profile signed standalone ZIP, not the migration scratch installation."""
     from test_standalone_v3 import exercise,restore_exercise
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
@@ -137,6 +137,8 @@ def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,
     check('actual secure link invalidated by reissue, cancel/refund, complete admission and event end; rate limit enforced; old manual status not transferred',True)
     check('actual new-profile ZIP clean install and independent encrypted ZIP restore retain metadata, JPEG, ticket and finance',True)
     receipt.update({'schema_profile':inv['schema_profile'],'schema_sha256':inv['schema_sha256'],'restored':True,'backup_sha256':sha(backup),'image_sha256':before['image_sha256'],'metadata_preserved':True,'ticket_preserved':True,'finance_preserved':True,'template_and_manual_preserved':True,'link_lifecycle_and_rate_limit':True,'registration_close_event_cancel':True})
+    if crm_upgrade is not None:
+        receipt['crm_upgrade']=crm_upgrade(source,event,res,projection,client,saved_share,before)
     return receipt
 
 def verify_media_install_restore(root,cfg,schema_hash,event,reservation,php,env,check):
