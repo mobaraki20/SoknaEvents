@@ -182,7 +182,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ls-venv"
           "$RUNNER_TEMP/ls-venv/bin/pip" install --disable-pip-version-check playwright
           "$RUNNER_TEMP/ls-venv/bin/python" -m playwright install --with-deps chromium
-          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" SOKNA_LS_PORT="$SOKNA_LS_PORT" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/ls-venv/bin/python" shared-host/installer/test-litespeed-install.py "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/inventory-v3.json" "$RUNNER_TEMP/ls-vhost" "$RUNNER_TEMP/ls-evidence/receipt.json"
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" SOKNA_LS_PORT="$SOKNA_LS_PORT" SOKNA_QA_MEDIA_PACKAGE="$RUNNER_TEMP/zip-input/setup-media-v3.zip" SOKNA_QA_MEDIA_INVENTORY="$RUNNER_TEMP/zip-input/inventory-media-v3.json" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/ls-venv/bin/python" shared-host/installer/test-litespeed-install.py "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/inventory-v3.json" "$RUNNER_TEMP/ls-vhost" "$RUNNER_TEMP/ls-evidence/receipt.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -244,9 +244,16 @@ jobs:
           assert media_inv['schema_profile']=='allocation-media-v6' and media_inv['package_sha256']==media_zip_hash and media_inv['schema_sha256'] in schemas and media_inv['source_commit']==os.environ['GITHUB_SHA']
           for v in r.values():
            media=v['standalone_v3']['media_zip']
-           assert media['package_sha256']==media_zip_hash and media['schema_sha256']==media_inv['schema_sha256'] and media['source_commit']==os.environ['GITHUB_SHA'] and media['schema_profile']=='allocation-media-v6' and media['destinations']==['sz_media_zip_clean']
-           assert all(media[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved','template_and_manual_preserved','link_lifecycle_and_rate_limit')) and media['production_authorized'] is False
+           assert media['package_sha256']==media_zip_hash and media['schema_sha256']==media_inv['schema_sha256'] and media['source_commit']==os.environ['GITHUB_SHA'] and media['schema_profile']=='allocation-media-v6' and media['destinations']==['sz_media_zip_clean','sz_media_zip_sub','sz_media_zip_nested']
+           assert all(media[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved','template_and_manual_preserved','link_lifecycle_and_rate_limit','registration_close_event_cancel')) and media['production_authorized'] is False
            assert all(re.fullmatch(r'[a-f0-9]{64}',media[n]) for n in ('backup_sha256','image_sha256'))
+          lm=ls['result']['media_zip']
+          assert lm['package_sha256']==media_zip_hash and lm['schema_sha256']==media_inv['schema_sha256'] and lm['source_commit']==os.environ['GITHUB_SHA'] and lm['schema_profile']=='allocation-media-v6' and lm['destinations']==['sz_ls_media_clean'] and lm['production_authorized'] is False
+          assert all(lm[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved','template_and_manual_preserved','link_lifecycle_and_rate_limit','registration_close_event_cancel'))
+          pdfs=r['php84']['standalone_v3']['print_visual']
+          expected_pdfs={f'{db}-report-print-{role}-{kind}.pdf' for db in ('sz_v3_browser_direct','sz_v3_browser_rewrite') for role in ('financial','reader') for kind in ('full','selected')}
+          assert len(pdfs)==8 and {x['name'] for x in pdfs}==expected_pdfs
+          assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in pdfs)
           for k in ('mysql-8.0','mariadb-10.6'):
            m=r[k]['standalone_v3']['routine_migration']; rec=m['media_recovery']
            assert rec['fresh_tables']==31 and rec['schema']==m['target_schema'] and rec['backup_bytes']>0

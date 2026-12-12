@@ -99,9 +99,11 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
     put(p,b)
  if media_package:
   with zipfile.ZipFile(media_package) as zm:media_entries={n:zm.read(n) for n in zm.namelist()};assert zm.testzip() is None
-  media_targets=[('media-clean.qa.invalid','',mk(home/'media-clean'),'sz_media_zip_clean','direct'),('media-restore.qa.invalid','',mk(home/'media-restore'),'sz_media_zip_restore','direct')]
+  media_parent=mk(home/'media-parent');media_nested=mk(mk(media_parent/'nested')/'level2')
+  media_targets=[('media-clean.qa.invalid','',mk(home/'media-clean'),'sz_media_zip_clean','direct'),('media-restore.qa.invalid','',mk(home/'media-restore'),'sz_media_zip_restore','direct'),('media-sub.qa.invalid','',mk(home/'media-sub'),'sz_media_zip_sub','direct'),('media-parent.qa.invalid','/nested/level2',media_nested,'sz_media_zip_nested','direct')]
+  put(media_parent/'index.php',b'<?php echo "UNCHANGED MEDIA PARENT";')
   for host,prefix,dest,db,mode in media_targets:
-   v3_hosts[host]=dest
+   v3_hosts[host]=media_parent if prefix else dest
    for n,b in media_entries.items():
     p=dest/n
     if not p.parent.exists():mk(p.parent)
@@ -348,9 +350,11 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if media_targets:
     from test_routine_migration import exercise_media_zip
     v3_receipt['media_zip']=exercise_media_zip(media_package,media_inventory,media_targets,request,fields,tablecount,root,check,httpsport,sql)
+    check('v6 subfolder preserves unrelated parent bytes', (media_parent/'index.php').read_bytes()==b'<?php echo "UNCHANGED MEDIA PARENT";')
    if v3_browser:
     visual_dir=report.parent/'v3-visual';browser_exercise(httpsport,fields,v3_browser,check,evidence=visual_dir,routine_package=v3_package);v3_receipt['browser_destinations']=[m[2] for m in v3_browser]
     v3_receipt['routine_visual']=[{'name':p.name,'sha256':digest(p.read_bytes())} for p in sorted(visual_dir.glob('*-routine-*.png'))];check('actual routine browser evidence for both destinations',len(v3_receipt['routine_visual'])==42)
+    v3_receipt['print_visual']=[{'name':p.name,'sha256':digest(p.read_bytes())} for p in sorted(visual_dir.glob('*-report-print-*.pdf'))];check('eight exact authorized report PDF files',len(v3_receipt['print_visual'])==8)
    # Additive migration is a new requirement. Exercise only the actual MySQL engine
    # and one installed Chromium destination; keep existing receipts and gates.
    from test_routine_migration import run_migration

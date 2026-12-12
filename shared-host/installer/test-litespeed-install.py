@@ -23,15 +23,20 @@ def check(n,v):
 def tablecount(db):return int(sql(f"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='{db}'"))
 def root(web):return mount/('sokna-events-private-'+hashlib.sha256(('/var/www/vhosts/localhost/'+web.relative_to(mount).as_posix()).encode()).hexdigest()[:24])
 def fields(db):return {'mode':'install','db_host':'sokna-ls-db','db_port':'3306','db_name':db,'db_user':'sz_qa','db_password':'disposable-ci-only','admin_user':'qa-manager','admin_password':'Synthetic manager password 1405!','brand':'رویدادهای آزمایشی سکنا'}
-def extract(dest):
+def extract(dest,archive=package):
  dest.mkdir(parents=True,exist_ok=True)
- with zipfile.ZipFile(package) as z:z.extractall(dest)
+ with zipfile.ZipFile(archive) as z:z.extractall(dest)
  for p in (dest,*dest.rglob('*')):os.chown(p,1000,1000);p.chmod(0o755 if p.is_dir() else 0o644)
 ctx=ssl._create_unverified_context() # disposable vendor self-signed certificate only
 origin=f'https://localhost:{port}'
-def request(host,path,fields=None,extra=None,jsonbody=None):
+def request(host,path,fields=None,extra=None,jsonbody=None,files=None):
  headers={'Host':f'{host}:{port}','Origin':origin};headers.update(extra or {});body=None
- if jsonbody is not None:body=json.dumps(jsonbody).encode();headers['Content-Type']='application/json'
+ if files is not None:
+  bd='sokna-ls-media-fixture-boundary';parts=[]
+  for k,v in (fields or {}).items():parts+=[f'--{bd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()]
+  for k,(n,b) in files.items():parts+=[f'--{bd}\r\nContent-Disposition: form-data; name="{k}"; filename="{n}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode()+b+b'\r\n']
+  body=b''.join(parts)+f'--{bd}--\r\n'.encode();headers['Content-Type']='multipart/form-data; boundary='+bd
+ elif jsonbody is not None:body=json.dumps(jsonbody).encode();headers['Content-Type']='application/json'
  elif fields is not None:body=urllib.parse.urlencode(fields).encode();headers['Content-Type']='application/x-www-form-urlencoded'
  c=http.client.HTTPSConnection('127.0.0.1',port,context=ctx,timeout=45)
  try:c.request('POST' if body is not None else 'GET',path,body=body,headers=headers);r=c.getresponse();return r.status,r.read(),r.headers
@@ -60,6 +65,14 @@ try:
  browser_exercise(port,fields,[('localhost','/browser','sz_ls_browser','direct',390)],check,evidence=report.parent/'native-visual',admission_fixture=browser_admission_fixture,routine_package=package)
  result['routine_visual']=[{'name':p.name,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted((report.parent/'native-visual').glob('*-routine-*.png'))];check('native actual routine browser evidence',len(result['routine_visual'])==21)
  check('Native browser installation has 31 tables and preserves parent',tablecount('sz_ls_browser')==31 and tablecount('sz_ls_native')==31 and request('localhost','/api.php?route=session')[0]==200)
+ from test_routine_migration import exercise_media_zip
+ media_package=Path(os.environ['SOKNA_QA_MEDIA_PACKAGE']);media_inventory=Path(os.environ['SOKNA_QA_MEDIA_INVENTORY'])
+ for db in ('sz_ls_media_clean','sz_ls_media_restore'):
+  sql(f"CREATE DATABASE {db} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;GRANT ALL ON {db}.* TO 'sz_qa'@'%';")
+ targets=[('localhost','/media-clean',doc/'media-clean','sz_ls_media_clean','direct'),('localhost','/media-restore',doc/'media-restore','sz_ls_media_restore','direct')]
+ for _,_,dest,_,_ in targets:extract(dest,media_package)
+ result['media_zip']=exercise_media_zip(media_package,media_inventory,targets,request,fields,tablecount,root,check,port,sql)
+ check('Native LiteSpeed exact v6 nested install and independent restore preserve both previously installed sites',tablecount('sz_ls_native')==31 and tablecount('sz_ls_browser')==31 and request('localhost','/api.php?route=session')[0]==200 and request('localhost','/browser/api.php?route=session')[0]==200)
 except Exception as exc:
  error=type(exc).__name__+': '+str(exc);raise
 finally:

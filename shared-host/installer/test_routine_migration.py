@@ -20,8 +20,8 @@ def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,
     sha=lambda b:hashlib.sha256(b).hexdigest()
     inv=json.loads(Path(inventory).read_text());assert inv['schema_profile']=='allocation-media-v6' and inv['source_commit']==os.environ['GITHUB_SHA']
     assert sha(Path(package).read_bytes())==inv['package_sha256']
-    source,dest=targets
-    receipt=exercise(package,inventory,[source],request,fields,tablecount,root,check,port=port)
+    source,dest,*additional=targets
+    receipt=exercise(package,inventory,[source,*additional],request,fields,tablecount,root,check,port=port)
     def client(target):
         host,prefix,web,db,mode=target;cfg=fields(db)
         path=lambda op:prefix+'/api.php?route='+urllib.parse.quote(op,safe='')
@@ -103,14 +103,14 @@ def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,
     assert linked(cancelled_link,404)=={'error':'not_found'}
     admitted=sold();admitted_link=ra('ticket/link',admitted);admitted_material=ra('ticket/retrieve',admitted)
     # Only the disposable test clock is set via SQL; acceptance remains through real QR API.
-    assert dest[3]=='sz_media_zip_restore' and re.fullmatch('[a-f0-9-]{36}',event)
-    sql("UPDATE sz_media_zip_restore.events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE,admission_to=UTC_TIMESTAMP(6)+INTERVAL 10 MINUTE WHERE id='"+event+"'")
+    assert dest[3] in ('sz_media_zip_restore','sz_ls_media_restore') and re.fullmatch('[a-f0-9-]{36}',event)
+    sql("UPDATE "+dest[3]+".events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE,admission_to=UTC_TIMESTAMP(6)+INTERVAL 10 MINUTE WHERE id='"+event+"'")
     assert ra('qr/preview',{'event':event,'token':admitted_material['token']})['status']=='valid'
     used=ra('qr/admit',{'event':event,'token':admitted_material['token'],'quantity':1,'key':uuid.uuid4().hex,'expected_admitted':0});assert used['remaining']==0
     assert linked(admitted_link,404)=={'error':'not_found'}
     # End boundary fixture on the same isolated event, after verifying the still-active replacement.
     assert linked(newer,200)['reservation']==res
-    sql("UPDATE sz_media_zip_restore.events SET starts_at=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,ends_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,registration_from=NULL,registration_to=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,admission_from=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,admission_to=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR WHERE id='"+event+"'")
+    sql("UPDATE "+dest[3]+".events SET starts_at=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,ends_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,registration_from=NULL,registration_to=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,admission_from=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,admission_to=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR WHERE id='"+event+"'")
     assert linked(newer,404)=={'error':'not_found'}
     # Registration closure stops new sales, not already issued tickets. Entire
     # event cancellation revokes them; use a separate event without admissions.
