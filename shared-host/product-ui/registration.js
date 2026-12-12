@@ -84,9 +84,10 @@ async function writeContact(st,scope,body){
  contactPending={...begin.pending,outcome:{state:'committed',receipt:r}};contactReviewView();
  if(!profileCurrent(st))return r;
  // Only a verified response can be acknowledged automatically.
- const out=await api('api/registration/contact-resolve',{key:body.key,fence:false},true);
+ try{const out=await api('api/registration/contact-resolve',{key:body.key,fence:false},true);
  if(out.state!=='committed'||!contactReceiptMatches(scope,body,out.receipt))throw Error('contact receipt');
- contactPending=null;contactPendingReady=true;contactReviewView();return r;
+ contactPending=null;contactPendingReady=true;contactReviewView();}catch{await refreshContactPending();}
+ return r;
 }
 $('contact-review-check').onclick=()=>run(async()=>{await refreshContactPending();});
 async function finishContactReview(fence){
@@ -157,7 +158,7 @@ async function readContactProfile(state,id,more=false){
 function openContactEditor(create){
  const st=contactState;if(busy||!contactWriteAllowed()||!profileCurrent(st)||create&&!st.canCreate||!create&&!st.profile?.editable)return;
  const p=create?{id:crypto.randomUUID(),version:0,first:$('first').value.trim(),last:$('last').value.trim(),phone:st.phone}:st.profile;
- st.profileDraft={id:p.id,version:p.version,body:null};$('contact-profile-first').value=p.first;$('contact-profile-last').value=p.last;$('contact-profile-phone').value=p.phone;show('contact-profile-editor',true);$('contact-profile-first').focus();
+ st.profileDraft={id:p.id,version:p.version,body:null};$('contact-profile-status').textContent=create?'اطلاعات پرونده جدید را وارد کنید.':'اطلاعات جدید همین پرونده را وارد کنید.';$('contact-profile-first').value=p.first;$('contact-profile-last').value=p.last;$('contact-profile-phone').value=p.phone;show('contact-profile-editor',true);$('contact-profile-first').focus();
 }
 async function saveContactProfile(){
  const st=contactState,d=st?.profileDraft;if(!contactWriteAllowed()||!profileCurrent(st)||!d)return;
@@ -167,7 +168,7 @@ async function saveContactProfile(){
  if(d.body&&(body.first!==first||body.last!==last||body.phone!==phone)){$('contact-profile-status').textContent='ابتدا نتیجه ذخیره قبلی را با همان اطلاعات تعیین تکلیف کنید؛ اطلاعات قبلی را بازگردانید یا پرونده را بازخوانی کنید.';return;}
  if(!confirm(d.body?'همان درخواست ذخیره قبلی با شناسه ثابت بررسی شود؟':'این اطلاعات در پرونده مستقل مخاطب ذخیره شود؟'))return;
  d.body=body;
- try{const r=await writeContact(st,'contact-save',body);if(!profileCurrent(st)||st.profileDraft!==d)return;if(r.id!==d.id||r.version!==d.version+1)throw Error('receipt');st.profileDraft=null;await loadProfiles(st);await readContactProfile(st,d.id);if(profileCurrent(st)){$('contact-profile-status').textContent='پرونده ذخیره شد؛ اطلاعات تاریخی رزروها تغییر نکرد.';}}
+ try{const r=await writeContact(st,'contact-save',body);if(!profileCurrent(st)||st.profileDraft!==d)return;if(r.id!==d.id||r.version!==d.version+1)throw Error('receipt');st.profileDraft=null;show('contact-profile-editor',false);for(const id of ['contact-profile-first','contact-profile-last','contact-profile-phone'])$(id).value='';$('contact-profile-status').textContent='پرونده ذخیره شد؛ در حال بازخوانی اطلاعات…';await loadProfiles(st);await readContactProfile(st,d.id);if(profileCurrent(st)){$('contact-profile-status').textContent=st.profile?.id===r.id&&st.profile?.version>=r.version?'پرونده ذخیره شد؛ اطلاعات تاریخی رزروها تغییر نکرد.':'ثبت پرونده قطعی است؛ بازخوانی اطلاعات کامل نشد. فقط جست‌وجو را دوباره انجام دهید.';}}
  catch(e){if(auth)await refreshContactPending();if(profileCurrent(st))$('contact-profile-status').textContent='نتیجه ذخیره را از بخش پیگیری درخواست مخاطب بررسی کنید. تا تعیین تکلیف، پرونده جدید نسازید.';}
 }
 async function changeContactLink(x,remove){
@@ -180,7 +181,7 @@ async function changeContactLink(x,remove){
  if(previous===desired){$('contact-profile-status').textContent='همین پیوند قبلاً ثبت شده است.';return;}
  const action=remove?'قطع پیوند':previous?'جایگزینی پیوند قبلی به '+prior.contact.first+' '+prior.contact.last:'ایجاد پیوند';
  if(!confirm(action+' برای رزرو '+contactLabel(x)+' در '+x.title+' و پرونده '+c.first+' '+c.last+'؟ اطلاعات رزرو و بلیت تغییر نمی‌کند.'))return;
- const result=await writeContact(st,'contact-link',{event:x.event,reservation:x.id,contact:desired,previous,confirmed:true,key:profileKey()});
+ $('contact-profile-status').textContent='در حال ثبت تغییر پیوند…';const result=await writeContact(st,'contact-link',{event:x.event,reservation:x.id,contact:desired,previous,confirmed:true,key:profileKey()});
  if(!profileCurrent(st)||st.profile!==c)return;if(result.reservation!==x.id||result.contact!==desired)throw Error('link receipt');
  await readContactProfile(st,c.id);if(profileCurrent(st))$('contact-profile-status').textContent='تغییر پیوند ثبت شد؛ هیچ رزرو یا تراکنش جدیدی ایجاد نشد.';
  }catch{if(auth)await refreshContactPending();if(profileCurrent(st))$('contact-profile-status').textContent='نتیجه تغییر پیوند را در بخش پیگیری درخواست مخاطب بررسی کنید.';}

@@ -119,7 +119,7 @@ trait ReadBoundary {
   if($m['scope']==='contact-save'){self::id($m['contact']);if(!is_int($m['version'])||$m['version']<0||$m['version']>=2147483647||$m['reservation']!==null)throw new RuntimeException('pending contact');}
   elseif($m['scope']==='contact-link'){self::id($m['reservation']);if($m['version']!==null)throw new RuntimeException('pending contact');}
   else throw new RuntimeException('pending contact');
-  return $m;
+  return ['scope'=>$m['scope'],'event'=>$m['event'],'key'=>$m['key'],'contact'=>$m['contact'],'version'=>$m['version'],'reservation'=>$m['reservation'],'digest'=>$m['digest']];
  }
  private function contactIntentAuthority(string $actor,string $epoch,array $m):void{
   $ev=$this->lockScope($actor,$epoch,$m['event'],'events.manage');$this->requirePermission($actor,$m['event'],'reservations.write');
@@ -136,10 +136,11 @@ trait ReadBoundary {
   $r=$this->row('SELECT status,response_safe_json FROM idempotency_records WHERE scope=? AND actor_key=? AND idem_key=? FOR UPDATE',[$m['scope'],$actor,$m['key']]);
   if(!$r)return ['state'=>'unknown'];
   $v=json_decode($r['response_safe_json'],true,16,JSON_THROW_ON_ERROR);
-  if($r['status']==='review'&&$v===['fenced'=>true,'digest'=>$m['digest']])return ['state'=>'fenced'];
-  $expected=$m['scope']==='contact-save'?['id'=>$m['contact'],'version'=>$m['version']+1]:['reservation'=>$m['reservation'],'contact'=>$m['contact']];
+  if(!is_array($v))throw new RuntimeException('pending contact');
+  ksort($v);$fence=['digest'=>$m['digest'],'fenced'=>true];if($r['status']==='review'&&$v===$fence)return ['state'=>'fenced'];
+  $expected=$m['scope']==='contact-save'?['id'=>$m['contact'],'version'=>$m['version']+1]:['contact'=>$m['contact'],'reservation'=>$m['reservation']];
   if($r['status']!=='completed'||$v!==$expected)throw new RuntimeException('pending contact');
-  return ['state'=>'committed','receipt'=>$v];
+  return ['state'=>'committed','receipt'=>$expected];
  }
  private function contactPendingView(string $actor,string $epoch):array{
   $this->globalActor($actor,$epoch,'reservations.write');

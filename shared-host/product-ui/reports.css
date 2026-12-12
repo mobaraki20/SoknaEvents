@@ -58,3 +58,18 @@ html[data-theme="dark"] .report-brand-snapshot:not(:empty){background:#fff;color
 #finance-receipt.receipt-read-complete{gap:8px;padding:12px 14px}#finance-receipt.receipt-read-complete h2{font-size:var(--sc-text-md)}#finance-receipt-dismiss{justify-self:start}
 
 .report-export-options{max-width:100%}.report-export-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:8px;min-width:0;border:1px solid var(--sc-border);border-radius:8px;padding:8px}.report-export-fields label{display:flex;align-items:center;gap:8px;min-height:44px;font-weight:400}.report-export-fields label[hidden]{display:none}.report-custom-note{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Only dense authorized print groups switch to repeatable table headings. */
+@media print{
+ #report-print-snapshot .report-dense-table{width:100%;border-collapse:collapse;table-layout:fixed;margin:5pt 0;font-size:10pt;line-height:1.55;direction:rtl;break-inside:auto}
+ #report-print-snapshot .report-dense-table thead{display:table-header-group;break-after:avoid}
+ #report-print-snapshot .report-dense-table tr{break-inside:avoid;page-break-inside:avoid}
+ #report-print-snapshot .report-dense-table th,#report-print-snapshot .report-dense-table td{border:1px solid #cbd6d1;padding:4pt 5pt;text-align:start;vertical-align:top;overflow-wrap:anywhere;white-space:normal;color:#17312e;background:#fff}
+ #report-print-snapshot .report-dense-table thead th{background:#edf4f1;font-weight:700;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ #report-print-snapshot .report-dense-table thead tr:first-child th{font-size:11pt}
+ #report-print-snapshot .report-dense-table tbody th{font-weight:500}
+ #report-print-snapshot .report-dense-table tr>:first-child{width:35%}
+ #report-print-snapshot .report-dense-table tr>:nth-child(2){width:50%}
+ #report-print-snapshot .report-dense-table tr>:nth-child(3){width:15%}
+ #report-print-snapshot .report-dense-table:not(:has(tr>:nth-child(3))) tr>:nth-child(2){width:65%}
+}

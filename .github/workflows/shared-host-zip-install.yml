@@ -113,7 +113,7 @@ jobs:
           docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_ZIP_BROWSER=1 -e SOKNA_QA_LEGACY_WRAPPER=/input/fixture.php -e SOKNA_QA_V3_PACKAGE=/input/setup-v3.zip -e SOKNA_QA_V3_INVENTORY=/input/inventory-v3.json -e SOKNA_QA_MEDIA_PACKAGE=/input/setup-media-v3.zip -e SOKNA_QA_MEDIA_INVENTORY=/input/inventory-media-v3.json -e SOKNA_QA_CRM_PACKAGE=/input/setup-crm-v3.zip -e SOKNA_QA_CRM_INVENTORY=/input/inventory-crm-v3.json -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/zip-input:/input:ro" -v "$RUNNER_TEMP/zip-evidence:/evidence" debian:trixie-slim bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
-            apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 python3-venv ca-certificates media-types chromium libatomic1
+            apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 python3-venv ca-certificates media-types chromium libatomic1 poppler-utils
             python3 -m venv /tmp/venv
             /tmp/venv/bin/pip install --disable-pip-version-check playwright
             export SOKNA_CHROMIUM=/usr/bin/chromium
@@ -261,6 +261,9 @@ jobs:
           expected_crm={f'crm-{n}-{w}.png' for w in (320,390,1440) for n in ('shared-phone','profile-history','editor','saved','dense-first')}|{f'crm-uncertain-{w}.png' for w in (320,390)}
           assert len(cv)==len(expected_crm) and {x['name'] for x in cv}==expected_crm
           assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in cv)
+          dense=r['php84']['standalone_v3']['crm_zip']['dense_report']
+          assert len(dense)==2 and {x['name'] for x in dense}=={'dense-report-financial.pdf','dense-report-reader.pdf'}
+          assert all(x['pages']>=3 and x['row_pages']>=2 and x['rows']==75 and x['all_rows_once'] is True and x['fresh_authorized_read'] is True and x['financial']==(x['name']=='dense-report-financial.pdf') and hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in dense)
           lm=ls['result']['media_zip']
           assert lm['package_sha256']==media_zip_hash and lm['schema_sha256']==media_inv['schema_sha256'] and lm['source_commit']==os.environ['GITHUB_SHA'] and lm['schema_profile']=='allocation-media-v6' and lm['destinations']==['sz_ls_media_clean'] and lm['production_authorized'] is False
           assert all(lm[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved','template_and_manual_preserved','link_lifecycle_and_rate_limit','registration_close_event_cancel'))

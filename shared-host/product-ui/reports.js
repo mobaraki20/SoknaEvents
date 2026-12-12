@@ -70,6 +70,22 @@ function exportCurrent(scope,r){return auth&&!document.hidden&&!$('report').hidd
 $('report-csv').onclick=()=>{if(!auth||busy||document.hidden||$('report').hidden||window.SoknaPaymentWorklist?.mayLeave?.()===false)return;const options=readExportOptions();if(!options)return;return run(async()=>{const scope=exportScope(options),r=await loadReport();if(exportCurrent(scope,r))downloadSummary(r,scope.options);});};
 // Print only the freshly authorized, visible summary. Keep its rendering out of
 // the application shell/grid; never clone hidden panels or interactive records.
+function densePrintGroups(copy,r,options){
+ const container=copy.querySelector('#seat-report-groups');if(!container)return;
+ const groups=seatGroups(r),nodes=[...container.children];
+ if(nodes.length!==groups.length)throw Error('گروه‌های چاپ نامعتبر است.');
+ for(const [index,group] of groups.entries()){
+  if(group.rows.length<=12)continue;
+  const financial=r.finance!==null&&includeExport(options,'finance'),table=document.createElement('table');
+  table.className='report-dense-table';
+  const head=document.createElement('thead'),title=document.createElement('tr'),heading=document.createElement('th');
+  heading.colSpan=financial?3:2;heading.scope='colgroup';heading.textContent=group.title+' · '+fa(group.rows.length)+' گروه';title.append(heading);head.append(title);
+  const columns=document.createElement('tr');
+  for(const label of ['عنوان گروه','ظرفیت و وضعیت',...(financial?['فروش قطعی (تومان)']:[])]){const th=document.createElement('th');th.scope='col';th.textContent=label;columns.append(th);}head.append(columns);table.append(head);
+  const body=document.createElement('tbody');
+  for(const row of group.rows){const tr=document.createElement('tr'),label=document.createElement('th'),counts=document.createElement('td');label.scope='row';label.textContent=row.label;counts.textContent=row.counts.map(([k,v])=>k+' '+fa(v)).join(' · ');tr.append(label,counts);if(financial){const td=document.createElement('td');td.className='report-seat-sales';td.textContent=row.sales===null?'—':money(row.sales);tr.append(td);}body.append(tr);}table.append(body);nodes[index].replaceWith(table);
+ }
+}
 async function printSummary(r,scope){
  clearPrintSnapshot();
  if(!exportCurrent(scope,r))return;
@@ -77,6 +93,7 @@ async function printSummary(r,scope){
  for(const panel of $('report').querySelectorAll(':scope > .panel:not([hidden]):not(#sms-history), :scope > .report-print-foot')){
   if(panel.id==='finance-panel'&&(r.finance===null||!includeExport(scope.options,'finance'))||panel.id==='attendance-panel'&&!includeExport(scope.options,'attendance')||panel.id==='seat-report'&&!includeExport(scope.options,'seating'))continue;
   const copy=panel.cloneNode(true);for(const d of copy.querySelectorAll('details'))d.open=true;
+  if(panel.id==='seat-report')densePrintGroups(copy,r,scope.options);
   if(!includeExport(scope.options,'capacity'))for(const node of copy.querySelectorAll('#capacity,#capacity-heading'))node.remove();
   if(!includeExport(scope.options,'bookings'))copy.querySelector('#booking-breakdown')?.remove();
   if(!includeExport(scope.options,'finance'))for(const node of copy.querySelectorAll('.report-seat-sales'))node.remove();

@@ -97,6 +97,7 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     raw('registration/contact-save',unknown,409);assert raw('registration/contact-pending',{})['pending'] is None
     check('CRM durable actor-scoped intent: no unregistered mutation, no changed body, unknown not released, exact fence rejects late write',True)
     visual=exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,evidence) if evidence is not None else []
+    dense_report=exercise_dense_report(src,port,cfg,api,roles,client,check,evidence) if evidence is not None else []
     assert history(api)==before
     projection=[api('registration/contact-detail',detail(a,ids[0])),api('registration/contact-detail',detail(c,ids[1]))]
     bp='Synthetic CRM ZIP restore 1405!'
@@ -107,7 +108,7 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     assert projection==[restored('registration/contact-detail',detail(a,ids[0])),restored('registration/contact-detail',detail(c,ids[1]))] and history(restored)==before
     assert sha((root(dest[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']
     check('CRM independent encrypted restore preserves identity, explicit relationships, ticket and ledger',True)
-    return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup),'browser_visual':visual}
+    return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup),'browser_visual':visual,'dense_report':dense_report}
 
 
 def exercise_crm_migration(src,dest,clean,event,res,projection,client,share,before,inventory,request,fields,tablecount,root,check,php,env,repo):
@@ -260,7 +261,7 @@ def exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,ev
                     accept(loc('contact-profile-save'));expect(loc('contact-profile-status')).to_contain_text('پرونده ذخیره شد');expect(loc('contact-profile-name')).to_contain_text('پرونده مرورگر')
                     q=query|{'phone':number};profiles=api('registration/contact-profiles',q)['profiles'];assert len(profiles)==1;cid=profiles[0]['id']
                     loc('contact-profile-edit').click();loc('contact-profile-first').fill('ویرایش مرورگر')
-                    accept(loc('contact-profile-save'));expect(loc('contact-profile-status')).to_contain_text('پرونده ذخیره شد')
+                    accept(loc('contact-profile-save'));expect(loc('contact-profile-status')).to_have_text('پرونده ذخیره شد؛ اطلاعات تاریخی رزروها تغییر نکرد.');expect(loc('contact-profile-editor')).to_be_hidden();expect(loc('contact-profile-edit')).to_be_enabled()
                     after=api('registration/contact-profiles',q)['profiles'];assert len(after)==1 and after[0]['id']==cid and after[0]['version']==2 and after[0]['first']=='ویرایش مرورگر'
                     expect(loc('first')).to_have_value('پیش‌نویس');expect(loc('last')).to_have_value('ثبت‌نام آزمایشی');expect(loc('quantity')).to_have_value('۲')
                     assert not any('route=hold' in u or '/api/hold' in u or 'route=confirm' in u or '/api/confirm' in u for u in writes)
@@ -336,3 +337,84 @@ def exercise_uncertain_crm(page,ctx,url,cfg,event,other,api,width,check,shot):
         check(f'CRM actual response loss {width}: {"committed receipt" if committed else "unknown fenced before delayed request"}, survives phone/event/logout/reload, no duplicate or browser PII',True)
     finally:
         page.unroute(matcher,lose);relay.close()
+
+
+def exercise_dense_report(src,port,cfg,api,roles,client,check,evidence):
+    """Actual allocated event, real authorized report and Chromium PDF, not mocked report rows."""
+    import re,subprocess
+    from playwright.sync_api import sync_playwright,expect
+    host,prefix=src[:2];url=f'https://{host}:{port}{prefix}/asset.php?name=reports.html'
+    eid=str(uuid.uuid4());venue=str(uuid.uuid4());start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=4)
+    api('manage/save',{'id':eid,'version':0,'title':'گزارش متراکم آزمایشی','venue':'سالن آزمایشی','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':150,'slug':'dense-report-fixture','summary':'داده مصنوعی','price_irr':'650000'})
+    sections=[];seat_ids=[];codes=[]
+    for s in range(3):
+        rows=[]
+        for n in range(25):
+            code=f'RPT{s*25+n+1:03d}';codes.append(code);seats=[]
+            for t in range(2):
+                sid=str(uuid.uuid4());seat_ids.append(sid);seats.append({'id':sid,'number':str(t+1),'offset':t,'state':'available'})
+            rows.append({'id':str(uuid.uuid4()),'label':'ردیف '+code,'x':s*10,'y':n,'seats':seats})
+        sections.append({'id':str(uuid.uuid4()),'name':'جایگاه آزمایشی '+str(s+1),'level':'همکف','kind':'seated','capacity':0,'x':s*10,'y':0,'rows':rows})
+    layout={'sections':sections,'markers':[]}
+    v=api('venues/save',{'id':venue,'revision':0,'name':'سالن متراکم آزمایشی','location':'محیط ایزوله','layout':layout,'key':uuid.uuid4().hex});assert v['capacity']==150
+    state=api('venues/event',{'event':eid});typ=state['tariffs'][0]['id']
+    a=api('venues/attach',{'event':eid,'version':state['version'],'venue':venue,'revision':v['revision'],'base':typ,'rules':[],'key':uuid.uuid4().hex});assert a['sales_enabled'] is True
+    version=a['version']
+    for action in ('schedule','open','publish'):
+        result=api('manage/action',{'id':eid,'version':version,'action':action});version=result['version']
+    for seat in (seat_ids[0],seat_ids[70],seat_ids[-1]):
+        h=api('hold',{'event':eid,'first':'خریدار مصنوعی خصوصی','last':'نباید چاپ شود','phone':None,'source':'in_person','quantity':1,'places':[{'place':'seat:'+seat,'quantity':1}],'key':uuid.uuid4().hex})
+        api('confirm',{'event':eid,'reservation':h['reservation_id'],'amount_irr':'650000','method':'cash','reference':None,'key':uuid.uuid4().hex})
+    manager=api('report/summary',{'event':eid});assert manager['confirmed_people']==3 and manager['finance']['sales_irr']=='1950000' and len(manager['seating']['groups']['row'])==75
+    username='dense-report-reader';password='Synthetic report reader 1405!'
+    api('iam/create',{'manager_username':cfg['admin_user'],'manager_password':cfg['admin_password'],'username':username,'password':password,'role':roles['stage-report-reader'],'events':[eid]})
+    _,reader,_,_=client(src,username,password);restricted=reader('report/summary',{'event':eid})
+    assert restricted['finance'] is None and 'online_payments' not in restricted and len(restricted['seating']['groups']['row'])==75 and all('sales_irr' not in row for group in restricted['seating']['groups'].values() for row in group)
+    output=[]
+    with sync_playwright() as p:
+        opts={'args':['--no-sandbox','--no-proxy-server','--host-resolver-rules=MAP *.qa.invalid 127.0.0.1, EXCLUDE localhost'],'headless':True}
+        if os.getenv('SOKNA_CHROMIUM'):opts['executable_path']=os.environ['SOKNA_CHROMIUM']
+        browser=p.chromium.launch(**opts)
+        try:
+            for financial,user,pw in [(True,cfg['admin_user'],cfg['admin_password']),(False,username,password)]:
+                ctx=browser.new_context(ignore_https_errors=True,viewport={'width':1440,'height':900})
+                page=ctx.new_page();page.set_default_timeout(25000)
+                try:
+                    page.goto(url+'#event='+eid);expect(page.locator('#login')).to_be_visible()
+                    page.locator('#username').fill(user);page.locator('#password').fill(pw);page.locator('#login').get_by_role('button',name='ورود').click()
+                    expect(page.locator('#event')).to_have_value(eid);expect(page.locator('#seat-report')).to_be_visible();expect(page.locator('#report-print')).to_be_enabled()
+                    if financial:expect(page.locator('#finance .report-net')).to_be_visible()
+                    else:expect(page.locator('#finance')).to_be_hidden()
+                    reads=[]
+                    def trace(req):
+                        u=urllib.parse.unquote(req.url)
+                        if req.method=='POST' and ('route=report/summary' in u or u.endswith('/api/report/summary')):reads.append(req.post_data_json['event'])
+                    page.on('request',trace)
+                    page.evaluate("()=>{window.__densePrint=false;window.__denseOriginal=window.print;window.print=()=>{window.__densePrint=true;};}")
+                    page.locator('#report-print').click();page.wait_for_function('window.__densePrint===true')
+                    assert reads==[eid]
+                    page.emulate_media(media='print');snap=page.locator('#report-print-snapshot');expect(snap).to_be_visible()
+                    table=snap.locator('table.report-dense-table');expect(table).to_have_count(1);expect(table.locator('tbody tr')).to_have_count(75)
+                    assert table.locator('thead').evaluate("e=>getComputedStyle(e).display==='table-header-group'")
+                    assert table.locator('tbody tr').first.evaluate("e=>getComputedStyle(e).breakInside==='avoid' && getComputedStyle(e).direction==='rtl'")
+                    assert table.locator('tbody tr td').first.evaluate("e=>parseFloat(getComputedStyle(e).fontSize)>=13")
+                    assert snap.locator('.report-seat-sales').count()==(79 if financial else 0)
+                    assert 'خریدار مصنوعی خصوصی' not in snap.inner_text() and 'نباید چاپ شود' not in snap.inner_text()
+                    f=evidence/('dense-report-'+('financial' if financial else 'reader')+'.pdf');raw=page.pdf(path=str(f),prefer_css_page_size=True,print_background=True,display_header_footer=False)
+                    assert raw.startswith(b'%PDF-') and b'%%EOF' in raw[-128:]
+                    page_count=len(re.findall(rb'/Type\s*/Page\b',raw));assert page_count>=3
+                    extracted=subprocess.check_output(['pdftotext','-layout',str(f),'-']).decode('utf-8')
+                    pages=[x for x in extracted.split('\f') if x.strip()];assert len(pages)==page_count
+                    found=re.findall(r'RPT[0-9]{3}',extracted);assert sorted(found)==sorted(codes),(len(found),len(codes),set(codes)-set(found))
+                    # Each page with any dense rows must retain the repeated header.
+                    # pdftotext may apply bidi ordering, so use the numeric group count
+                    # and the Persian heading in either logical or visual order.
+                    row_pages=[x for x in pages if re.search(r'RPT[0-9]{3}',x)]
+                    assert len(row_pages)>=2 and all(('۷۵' in x or '75' in x) for x in row_pages)
+                    assert len(found)==75 and (table.locator('thead tr').last.locator('th').count()==(3 if financial else 2))
+                    output.append({'name':f.name,'sha256':hashlib.sha256(raw).hexdigest(),'pages':page_count,'row_pages':len(row_pages),'rows':75,'financial':financial,'all_rows_once':True,'fresh_authorized_read':True})
+                    page.emulate_media(media='screen');page.evaluate("()=>{window.print=window.__denseOriginal;window.dispatchEvent(new Event('afterprint'));}");expect(snap).to_have_count(0)
+                    check('dense actual allocated report '+('financial' if financial else 'restricted reader')+': 75 rows, multipage, repeated heading, no buyer data',True)
+                finally:ctx.close()
+        finally:browser.close()
+    return output
