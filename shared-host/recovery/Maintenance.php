@@ -28,11 +28,13 @@ final class Maintenance {
   }finally{if(is_file($tmp))unlink($tmp);}
  }
  /** Caller holds exclusive runtime lock and has reauthenticated the installation manager. */
- public static function capture(PDO $p,string $root,array $cfg,string $password,string $kind='manual',?string $vaultId=null):array{
-  if(!in_array($kind,['manual','automatic','recovery'],true)||($kind!=='manual'?!is_string($vaultId):$vaultId!==null))throw new RuntimeException('invalid backup kind');
+ public static function capture(PDO $p,string $root,array $cfg,string $password,string $kind='manual',?string $vaultId=null,?callable $workspaceReady=null):array{
+  if(!in_array($kind,['manual','automatic','recovery'],true)||($kind!=='manual'?!is_string($vaultId):$vaultId!==null)||($workspaceReady!==null&&$kind!=='automatic'))throw new RuntimeException('invalid backup kind');
   maintenance_secure_backup_validate_passphrase($password);
   $store=$root.'/backups';self::privateDir($store);$work=self::workspace($store);
   try{
+   // Record automatic capture ownership before writing any sensitive scratch bytes.
+   if($workspaceReady!==null)$workspaceReady($work);
    $schema=file_get_contents(__DIR__.'/schema.sql');
    if(!is_string($schema)||!hash_equals($cfg['schema'],hash('sha256',$schema)))throw new RuntimeException('schema mismatch');
    // Keep the exact historical schema separately; emergency export never loads a broken core.

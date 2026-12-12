@@ -69,6 +69,38 @@ final class BackupWorker {
  private static function heartbeat(string $root,string $status):void{
   Maintenance::writePrivate($root.'/backup-worker.json',['format'=>1,'last_run_at'=>time(),'status'=>$status],true);
  }
+ /** Track exactly one automatic capture workspace, never discover or remove
+  * unowned work directories. Caller holds the worker AND runtime locks. */
+ private static function rememberScratch(string $root,string $work):void{
+  $store=$root.'/backups';Maintenance::privateDir($store);Maintenance::privateDir($work);
+  $name=basename($work);$st=lstat($work);$parent=lstat($store);
+  if(dirname($work)!==$store||!preg_match('/^work-[a-f0-9]{32}$/D',$name)||!$st||!$parent||$st['uid']!==$parent['uid']||$st['dev']!==$parent['dev']||count(scandir($work))!==2)throw new RuntimeException('worker scratch identity');
+  Maintenance::writePrivate($root.'/backup-worker-scratch.json',['format'=>1,'name'=>$name,'device'=>(string)$st['dev'],'inode'=>(string)$st['ino'],'owner'=>(string)$st['uid']]);
+ }
+ /** Only the explicitly recorded private inode can be cleaned. Validate the
+  * entire directory before removing anything; preserve unknown evidence. */
+ private static function recoverScratch(string $root):void{
+  $marker=$root.'/backup-worker-scratch.json';clearstatcache(true,$marker);
+  if(!file_exists($marker)&&!is_link($marker))return;
+  $store=$root.'/backups';Maintenance::privateDir($store);$parent=lstat($store);$ms=lstat($marker);$m=self::read($marker);
+  if(!$parent||!$ms||($ms['mode']&0170000)!==0100000||($ms['mode']&0077)!==0||$ms['uid']!==$parent['uid']||$ms['nlink']!==1||!$m||count($m)!==5||($m['format']??null)!==1||!is_string($m['name']??null)||!preg_match('/^work-[a-f0-9]{32}$/D',$m['name'])||($m['device']??null)!==(string)$parent['dev']||($m['owner']??null)!==(string)$parent['uid']||!is_string($m['inode']??null)||!preg_match('/^[0-9]+$/D',$m['inode']))throw new RuntimeException('worker scratch identity');
+  $work=$store.'/'.$m['name'];clearstatcache(true,$work);
+  if(file_exists($work)||is_link($work)){
+   Maintenance::privateDir($work);$st=lstat($work);
+   if(!$st||($st['mode']&0170000)!==0040000||(string)$st['dev']!==$m['device']||(string)$st['ino']!==$m['inode']||(string)$st['uid']!==$m['owner'])throw new RuntimeException('worker scratch identity');
+   $tables=[...BusinessSnapshot::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating','seat_allocations','contact_profiles','contact_reservations'];
+   $allowed=['payload.zip','backup.skb','verify.zip','keys.json',...array_map(fn($t)=>$t.'.rows',$tables)];
+   $entries=scandir($work);if($entries===false||count($entries)>64)throw new RuntimeException('worker scratch entries');
+   foreach($entries as $n){if($n==='.'||$n==='..')continue;$p=$work.'/'.$n;clearstatcache(true,$p);$f=lstat($p);
+    // libzip may leave its own same-directory temporary archive at close.
+    $recognized=in_array($n,$allowed,true)||preg_match('/^payload\.zip\.[A-Za-z0-9]{6}$/D',$n)===1;
+    if(!$recognized||!$f||($f['mode']&0170000)!==0100000||($f['mode']&0077)!==0||$f['nlink']!==1||$f['uid']!==$st['uid']||$f['dev']!==$st['dev']||realpath($p)!==$p)throw new RuntimeException('worker scratch entries');
+   }
+   Maintenance::clean($work);clearstatcache(true,$work);
+   if(file_exists($work)||is_link($work))throw new RuntimeException('worker scratch cleanup');
+  }
+  if(!unlink($marker))throw new RuntimeException('worker scratch marker');
+ }
  /** Prune only recognized receipts after successfully producing a new valid automatic backup.
   * Retain the newest actual good point of each kind; do not touch orphan files. */
  private static function prune(string $root,array $vault):void{
@@ -92,12 +124,14 @@ final class BackupWorker {
   $lock=null;
   try{
    try{$lock=$ownedRuntimeLock??Maintenance::lock($root,true);}catch(RuntimeException){self::heartbeat($root,'busy');return 'busy';}
+   self::recoverScratch($root);
    $i=new Installer($root);if(!$i->installed())throw new RuntimeException('not installed');$cfg=$i->readPrivate('config.json');
    if($cfg['release']!==Installer::RELEASE)throw new RuntimeException('release mismatch');
    $vault=self::vault($root,true);$latest=self::lastAutomatic($root,$vault,self::inventory($root),$cfg['schema']);
    if($latest&&time()-$latest['created_at']<BackupPolicy::INTERVAL){self::heartbeat($root,'not_due');return 'not_due';}
    self::heartbeat($root,'running');
-   [$p]=Installer::installedConnection($cfg,__DIR__.'/schema.sql');Maintenance::capture($p,$root,$cfg,$vault['password'],'automatic',$vault['id']);
+   [$p]=Installer::installedConnection($cfg,__DIR__.'/schema.sql');Maintenance::capture($p,$root,$cfg,$vault['password'],'automatic',$vault['id'],fn(string $work)=>self::rememberScratch($root,$work));
+   self::recoverScratch($root);
    self::prune($root,$vault);self::heartbeat($root,'completed');return 'completed';
   }catch(Throwable $e){self::heartbeat($root,'failed');throw $e;}
   finally{if($ownedRuntimeLock===null&&is_resource($lock)){flock($lock,LOCK_UN);fclose($lock);}flock($worker,LOCK_UN);fclose($worker);}

@@ -36,20 +36,26 @@ try:
  assert {p.name:sha(p) for p in store.iterdir() if p.is_file()}==before and sha(root/'backup-vault.json')==v
  assert json.loads((root/'backup-worker.json').read_text())['status']=='running'
  assert abandoned.is_dir() and abandoned.stat().st_mode&0o077==0
+ marker=root/'backup-worker-scratch.json';m=json.loads(marker.read_text());st=abandoned.stat()
+ assert marker.stat().st_mode&0o077==0 and m=={'format':1,'name':abandoned.name,'device':str(st.st_dev),'inode':str(st.st_ino),'owner':str(st.st_uid)}
  print('PASS actual database capture interrupted at reservations read; previous archive and receipts unchanged; no false success',flush=True)
 finally:
  if worker is not None and worker.poll() is None:worker.kill();worker.wait(timeout=10)
  if blocker.poll() is None:blocker.stdin.write('\n');blocker.stdin.flush()
  blocker.wait(timeout=10)
 assert blocker.returncode==0
-# Exact abandoned synthetic workspace stays private and unadvertised. Remove it
-# only in this test after proving it was created by the killed fixture process.
+# Product must recover only the exact tracked scratch under both locks.
+# An unrelated private workspace must not be deleted or advertised as a backup.
 assert abandoned is not None and abandoned.parent==store and len(abandoned.name)==37
-for p in abandoned.iterdir():assert p.is_file() and not p.is_symlink();p.unlink()
-abandoned.rmdir()
+unknown=store/('work-'+'e'*32);unknown.mkdir(mode=0o700);os.chown(unknown,u.pw_uid,u.pw_gid)
+sentinel=unknown/'reservations.rows';sentinel.write_text('untracked synthetic sentinel');sentinel.chmod(0o600);os.chown(sentinel,u.pw_uid,u.pw_gid)
 r=sp.run([*php,str(root/'core/backup-worker.php')],capture_output=True,text=True,timeout=60,**as_worker);assert r.returncode==0 and r.stdout.strip()=='completed',(r.returncode,r.stdout,r.stderr)
 s=status();assert s['worker_active'] and s['worker_status']=='completed' and s['automatic_export_available']
 new=[p for p in store.glob('sokna-backup-*.skb.json') if p.name not in before];assert len(new)==1
 side=json.loads(new[0].read_text());assert side['verified'] and side['kind']=='automatic' and sha(store/side['name'])==side['sha256']
-assert sha(root/'backup-vault.json')==v and not list(store.glob('work-*'))
+assert sha(root/'backup-vault.json')==v and not abandoned.exists() and not marker.exists()
+assert list(store.glob('work-*'))==[unknown] and sentinel.read_text()=='untracked synthetic sentinel'
+print('PASS controlled retry removes exact tracked interrupted scratch and preserves unrelated workspace',flush=True)
+sentinel.unlink();unknown.rmdir()
+assert not list(store.glob('work-*'))
 print('PASS independent later scheduled execution produces exact new verified receipt and returns to healthy status',flush=True)
