@@ -146,7 +146,7 @@ if os.environ.get('GITHUB_ACTIONS')=='true':assert transport_commit==os.environ.
 manifest={'product_version':product_version,'build_id':build_id,'installer_version':INSTALLER_VERSION,'transport_source_commit':transport_commit,'format':format_name,'minimum_php_id':80300,'product':'sokna-events','source_commit':m['source_commit'],'inner_archive_sha256':sha(inner),'inner_wrapper_sha256':None if standalone else sha(raw.encode()),'web_files':{n[4:]:v for n,v in m['files'].items() if n.startswith('web/')},'files':{n:{'bytes':len(v),'sha256':sha(v)} for n,v in sorted(files.items())}}
 if standalone:
  manifest['setup_revision']=revision
- manifest['schema_profile']=m['schema_profile'];manifest['schema_tables']=schema_tables;manifest['schema_sha256']=sha(schema)
+ manifest['schema_profile']=m['schema_profile'];manifest['schema_tables']=schema_tables;manifest['schema_sha256']=schema_sha
 mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached($v['format']."\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
 sig=subprocess.run(['php','-r',sign],input=json.dumps({'sk':b64(secret),'manifest':b64(mraw),'format':format_name}).encode(),capture_output=True,check=True).stdout;del secret,inner
 if standalone:files.update({'setup-package/manifest.php':guard+mraw,'setup-package/manifest-sig.php':guard+sig})
