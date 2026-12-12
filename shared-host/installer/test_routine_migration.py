@@ -13,6 +13,54 @@ def media_fixture_png():
     pixels=b''.join(b'\x00'+bytes(v for x in range(w) for v in (30+x,70+y,150)) for y in range(h))
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
 
+def exercise_media_zip(package,inventory,targets,request,fields,tablecount,root,check,port):
+    """Use the exact new-profile signed standalone ZIP, not the migration scratch installation."""
+    from test_standalone_v3 import exercise,restore_exercise
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    sha=lambda b:hashlib.sha256(b).hexdigest()
+    inv=json.loads(Path(inventory).read_text());assert inv['schema_profile']=='allocation-media-v6' and inv['source_commit']==os.environ['GITHUB_SHA']
+    assert sha(Path(package).read_bytes())==inv['package_sha256']
+    source,dest=targets
+    receipt=exercise(package,inventory,[source],request,fields,tablecount,root,check,port=port)
+    def client(target):
+        host,prefix,web,db,mode=target;cfg=fields(db)
+        path=lambda op:prefix+'/api.php?route='+urllib.parse.quote(op,safe='')
+        st,raw,h=request(host,path('session'));assert st==200;auth={'Cookie':h['Set-Cookie'].split(';')[0],'X-CSRF-Token':json.loads(raw)['csrf']}
+        st,raw,h=request(host,path('login'),extra=auth,jsonbody={'username':cfg['admin_user'],'password':cfg['admin_password']});assert st==200 and json.loads(raw)['authenticated']
+        auth={'Cookie':h.get('Set-Cookie',auth['Cookie']).split(';')[0],'X-CSRF-Token':json.loads(raw)['csrf']}
+        def api(op,body=None):
+            st,raw,_=request(host,path(op),extra=auth,jsonbody=body);assert st==200,(op,st,raw[:200]);return json.loads(raw)
+        return cfg,api,auth,path
+    cfg,api,auth,path=client(source);host=source[0]
+    schema=(root(source[2])/'core/schema.sql').read_bytes()
+    assert sha(schema)==inv['schema_sha256']
+    event=str(uuid.uuid4());start=datetime.now(ZoneInfo('Asia/Tehran'))+timedelta(days=2)
+    api('manage/save',{'id':event,'version':0,'title':'نصب تازه رسانه','venue':'نمونه','starts_at':start.strftime('%Y-%m-%dT%H:%M'),'ends_at':(start+timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M'),'capacity':5,'slug':'media-clean-zip','summary':'داده مصنوعی','price_irr':'650000'})
+    for v,act in enumerate(('schedule','open','publish'),1):api('manage/action',{'id':event,'version':v,'action':act})
+    initial=api('media/list',{'event':event});assert initial['details_editable'] is True and not initial['images']
+    api('media/upload',{'event':event,'version':initial['version'],'role':'cover','image':base64.b64encode(media_fixture_png()).decode()})
+    current=api('media/list',{'event':event});mid=current['images'][0]['id'];details={'alt':'پوستر نصب تازه','caption':'شرح آزمایشی','fit':'cover','x':25,'y':75}
+    payload={'event':event,'version':current['version'],'asset':mid,'details':details,'receipt_key':uuid.uuid4().hex}
+    marker={'key':payload['receipt_key'],'scope':'manage-media','id':event,'version':payload['version'],'digest':sha(('/api/media/details\\n'+json.dumps(payload)).encode())}
+    assert api('manage/begin',marker)['pending']==marker
+    result=api('media/details',payload);assert result['id']==event and result['version']==current['version']+1
+    api('manage/ack',marker);assert api('manage/pending',{})['pending'] is None
+    typ=api('registration/catalog',{'event':event})['types'][0]['id'];res=api('hold',{'event':event,'type':typ,'first':'نمونه','last':'نصب تازه','phone':None,'source':'in_person','quantity':1,'key':uuid.uuid4().hex})['reservation_id'];api('confirm',{'event':event,'reservation':res,'amount_irr':'650000','method':'cash','reference':None,'key':uuid.uuid4().hex})
+    def projection(target,api,auth,path):
+        media=api('media/list',{'event':event});public=next(x for x in api('public/media')['images'] if x['id']==mid);assert media['details_editable'] is True and media['images'][0]['details']==details and public['details']==details
+        st,raw,_=request(target[0],path('media/image')+'&id='+mid,extra=auth);assert st==200 and raw.startswith(bytes.fromhex('ffd8'))
+        return {'media':media,'public':public,'image_sha256':sha(raw),'ticket':api('ticket/retrieve',{'event':event,'reservation':res}),'finance':api('report/summary',{'event':event})['finance']}
+    before=projection(source,api,auth,path)
+    bp='Synthetic media ZIP restore 1405!'
+    st,backup,h=request(host,path('maintenance/backup'),{'csrf':auth['X-CSRF-Token'],'username':cfg['admin_user'],'password':cfg['admin_password'],'backup_password':bp,'mode':'fresh'},extra={'Cookie':auth['Cookie']})
+    assert st==200 and backup.startswith(b'SOKNA-SKB1\\n') and sha(backup)==h['X-Backup-SHA256']
+    assert restore_exercise(dest,request,fields,tablecount,root,check,backup,bp) is True
+    _,ra,rt,rp=client(dest);after=projection(dest,ra,rt,rp)
+    assert before==after and sha((root(dest[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']
+    check('actual new-profile ZIP clean install and independent encrypted ZIP restore retain metadata, JPEG, ticket and finance',True)
+    receipt.update({'schema_profile':inv['schema_profile'],'schema_sha256':inv['schema_sha256'],'restored':True,'backup_sha256':sha(backup),'image_sha256':before['image_sha256'],'metadata_preserved':True,'ticket_preserved':True,'finance_preserved':True})
+    return receipt
+
 def verify_media_install_restore(root,cfg,schema_hash,event,reservation,php,env,check):
     """Actual Installer and encrypted recovery core on separate empty CI databases.
     No release profile is qualified by this check alone; source schema is the verified signed slot.

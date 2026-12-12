@@ -6,6 +6,7 @@ import io,base64,struct,hashlib,http.client,json,os,pwd,re,shutil,socket,ssl,sub
 from pathlib import Path
 package,owner,inventory,deps,report=map(lambda x:Path(x).resolve(),sys.argv[1:]);meta=json.loads(inventory.read_text());digest=lambda b:hashlib.sha256(b).hexdigest();original=digest(package.read_bytes());assert original==meta['package_sha256'];checks=[];visual=[];v3_receipt=None
 v3_package=os.getenv('SOKNA_QA_V3_PACKAGE');v3_inventory=os.getenv('SOKNA_QA_V3_INVENTORY');assert bool(v3_package)==bool(v3_inventory)
+media_package=os.getenv('SOKNA_QA_MEDIA_PACKAGE');media_inventory=os.getenv('SOKNA_QA_MEDIA_INVENTORY');assert bool(media_package)==bool(media_inventory) and (not media_package or v3_package)
 def check(n,v):
  if not v:raise AssertionError(n)
  checks.append(n);print('PASS '+n,flush=True)
@@ -80,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    x=p/n
    if not x.parent.exists():mk(x.parent)
    put(x,b)
- v3_modes=[];v3_hosts={};v3_browser=[];v3_restore=None
+ v3_modes=[];v3_hosts={};v3_browser=[];v3_restore=None;media_targets=[]
  if v3_package:
   assert os.getenv('GITHUB_ACTIONS')=='true' and os.getenv('SOKNA_DISPOSABLE_DB')=='YES'
   with zipfile.ZipFile(v3_package) as zv3:v3_entries={n:zv3.read(n) for n in zv3.namelist()};assert zv3.testzip() is None
@@ -93,6 +94,15 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    vd=mk(home/'v3-browser-direct');vr=mk(home/'v3-browser-rewrite');v3_hosts.update({'v3-browser-direct.qa.invalid':vd,'v3-browser-rewrite.qa.invalid':vr});targets.extend([vd,vr]);v3_browser=[('v3-browser-direct.qa.invalid','','sz_v3_browser_direct','direct',390),('v3-browser-rewrite.qa.invalid','','sz_v3_browser_rewrite','direct',1440)]
   for dest in targets:
    for n,b in v3_entries.items():
+    p=dest/n
+    if not p.parent.exists():mk(p.parent)
+    put(p,b)
+ if media_package:
+  with zipfile.ZipFile(media_package) as zm:media_entries={n:zm.read(n) for n in zm.namelist()};assert zm.testzip() is None
+  media_targets=[('media-clean.qa.invalid','',mk(home/'media-clean'),'sz_media_zip_clean','direct'),('media-restore.qa.invalid','',mk(home/'media-restore'),'sz_media_zip_restore','direct')]
+  for host,prefix,dest,db,mode in media_targets:
+   v3_hosts[host]=dest
+   for n,b in media_entries.items():
     p=dest/n
     if not p.parent.exists():mk(p.parent)
     put(p,b)
@@ -147,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    if subprocess.run(cli+['-e','SELECT 1'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
    time.sleep(.15)
   else:raise RuntimeError('DB startup')
-  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+([v3_restore[3],'sz_migration_plan','sz_media_clean','sz_media_restore'] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
+  dbnames=['sz_root','sz_sub','sz_nested','sz_retry','sz_ambiguous','sz_limited','sz_restore','sz_acl','sz_browser_mobile','sz_browser_desktop','sz_occupied']+[m[3] for m in v3_modes]+[m[2] for m in v3_browser]+[m[3] for m in media_targets]+([v3_restore[3],'sz_migration_plan','sz_media_clean','sz_media_restore'] if v3_restore else []);sql(f"CREATE USER 'sz_qa'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';CREATE USER 'sz_read'@'{dbuserhost}' IDENTIFIED BY 'disposable-ci-only';"+''.join(f"CREATE DATABASE `{n}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON `{n}`.* TO 'sz_qa'@'{dbuserhost}';" for n in dbnames)+f"GRANT SELECT ON sz_limited.* TO 'sz_read'@'{dbuserhost}';CREATE TABLE sz_occupied.keep_data (id INT PRIMARY KEY);INSERT INTO sz_occupied.keep_data VALUES(123);")
   httpsport=port();httpport=port();vhosts={'root.qa.invalid':independent,'events.qa.invalid':sub,'main.qa.invalid':main,'unsafe.qa.invalid':unavailable,'sodium.qa.invalid':nosodium,'limits.qa.invalid':lowlimits,'routing.qa.invalid':norewrite}|v3_hosts
   router=w/'router.php';router.write_text(r'''<?php
   $doc=realpath(getenv('QA_DOC'));$path=explode('?',$_SERVER['REQUEST_URI'],2)[0];$file=realpath('/'.ltrim($path,'/'));
@@ -166,7 +176,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
     release_port(backend);proc=subprocess.Popen(['runuser','-u','www-data','--',*cmd,'-S',f'127.0.0.1:{backend}','-t',str(doc),str(router)],env=e,stdout=log,stderr=log,start_new_session=True)
    procs.append(proc)
    await_listener(proc,[backend],host,w/(host+'.fpm-error.log') if fpm else w/(host+'.log'),'ready to handle connections' if fpm else 'Development Server (http://127.0.0.1:'+str(backend)+') started')
-   common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride {"None" if host in ("routing.qa.invalid","v3-root.qa.invalid","v3-sub.qa.invalid","v3-main.qa.invalid","v3-browser-direct.qa.invalid","v3-restore.qa.invalid") else "All"}\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
+   common=f'ServerName {host}\nDocumentRoot "{doc}"\n<Directory "{doc}">\nAllowOverride {"None" if host in ("routing.qa.invalid","v3-root.qa.invalid","v3-sub.qa.invalid","v3-main.qa.invalid","v3-browser-direct.qa.invalid","v3-restore.qa.invalid","media-clean.qa.invalid","media-restore.qa.invalid") else "All"}\nRequire all granted\n</Directory>\nProxyPreserveHost On\n<FilesMatch "\\.php$">\nSetHandler "proxy:http://127.0.0.1:{backend}/"\n</FilesMatch>\nRequestHeader set X-Sokna-QA-Original "expr=%{{THE_REQUEST}}"\n'
    if fpm:common=common.replace(f'proxy:http://127.0.0.1:{backend}/',f'proxy:fcgi://127.0.0.1:{backend}')
    configs.append(f'<VirtualHost 127.0.0.1:{httpsport}>\n'+common+f'SSLEngine on\nSSLCertificateFile "{cert}"\nSSLCertificateKeyFile "{key}"\nRequestHeader set X-Sokna-QA-TLS "on"\n</VirtualHost>\n<VirtualHost 127.0.0.1:{httpport}>\n'+common+'RequestHeader set X-Sokna-QA-TLS "off"\n</VirtualHost>\n')
   conf=w/'apache.conf';modules='/usr/lib/apache2/modules/'
@@ -335,6 +345,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    from test_standalone_v3 import exercise,browser_exercise,restore_exercise
    v3_receipt=exercise(v3_package,v3_inventory,v3_modes,request,fields,tablecount,root,check,port=httpsport)
    v3_receipt['restored']=restore_exercise(v3_restore,request,fields,tablecount,root,check,archive,bp)
+   if media_targets:
+    from test_routine_migration import exercise_media_zip
+    v3_receipt['media_zip']=exercise_media_zip(media_package,media_inventory,media_targets,request,fields,tablecount,root,check,httpsport)
    if v3_browser:
     visual_dir=report.parent/'v3-visual';browser_exercise(httpsport,fields,v3_browser,check,evidence=visual_dir,routine_package=v3_package);v3_receipt['browser_destinations']=[m[2] for m in v3_browser]
     v3_receipt['routine_visual']=[{'name':p.name,'sha256':digest(p.read_bytes())} for p in sorted(visual_dir.glob('*-routine-*.png'))];check('actual routine browser evidence for both destinations',len(v3_receipt['routine_visual'])==42)
@@ -349,6 +362,8 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
     host,prefix,db,_,_=next(m for m in v3_browser if m[2]=='sz_v3_browser_direct')
     v3_receipt['routine_migration']=run_migration(root(v3_hosts[host]),fields(db)|{'admin_password':'abcdefgh'},'sz_migration_plan',php,env,source,check,browser=(httpsport,host,prefix,report.parent/'migration-visual'))
     v3_receipt['routine_migration']['visual']=[{'name':p.name,'sha256':digest(p.read_bytes())} for p in sorted((report.parent/'migration-visual').glob('*.png'))];check('actual browser migration visual evidence',set(x['name'] for x in v3_receipt['routine_migration']['visual'])=={f'{n}-{w}.png' for n in ('migration-preview','migration-checkpoint','migration-reauth','migration-complete','media-details-preview') for w in (390,1440)})
+   if media_targets:
+    check('fresh signed media ZIP schema equals signed migration destination',v3_receipt['media_zip']['schema_sha256']==v3_receipt['routine_migration']['target_schema'])
   check('exact ZIP digest unchanged throughout',digest(package.read_bytes())==original)
  except Exception:
   if (w/'apache.log').exists():print((w/'apache.log').read_text()[-1800:])

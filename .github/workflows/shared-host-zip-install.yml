@@ -29,7 +29,10 @@ jobs:
           SOKNA_INSTALLER_FORMAT=standalone-v3 python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture-v3" build
           cp "$RUNNER_TEMP/fixture-v3/setup.zip" "$RUNNER_TEMP/zip-input/setup-v3.zip"
           cp "$RUNNER_TEMP/fixture-v3/inventory.json" "$RUNNER_TEMP/zip-input/inventory-v3.json"
-          sha256sum "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/zip-input/setup-v3.zip"
+          SOKNA_FACTORY_SCHEMA=allocation-media-v6 SOKNA_INSTALLER_FORMAT=standalone-v3 python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture-media" build
+          cp "$RUNNER_TEMP/fixture-media/setup.zip" "$RUNNER_TEMP/zip-input/setup-media-v3.zip"
+          cp "$RUNNER_TEMP/fixture-media/inventory.json" "$RUNNER_TEMP/zip-input/inventory-media-v3.json"
+          sha256sum "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/setup-media-v3.zip"
       - name: Record producing artifact identity
         id: package_ref
         run: echo "name=exact-setup-zip-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
@@ -82,7 +85,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-fpm php8.3-mysql php8.3-zip php8.3-gd php8.3-mbstring php8.3-curl apache2 openssl default-mysql-client media-types
           python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture"
-          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES SOKNA_QA_NATIVE_PHP=1 SOKNA_QA_EXTERNAL_DB=1 SOKNA_QA_FPM="$SOKNA_QA_FPM" SOKNA_QA_LEGACY_WRAPPER="$RUNNER_TEMP/zip-input/fixture.php" SOKNA_QA_V3_PACKAGE="$RUNNER_TEMP/zip-input/setup-v3.zip" SOKNA_QA_V3_INVENTORY="$RUNNER_TEMP/zip-input/inventory-v3.json" GITHUB_SHA="$GITHUB_SHA" DB_PORT="$DB_PORT" DB_ENGINE="$DB_ENGINE" python3 shared-host/installer/test-zip-install.py "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/fixture/fixture-keys.zip" "$RUNNER_TEMP/zip-input/inventory.json" / "$RUNNER_TEMP/receipt.json"
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES SOKNA_QA_NATIVE_PHP=1 SOKNA_QA_EXTERNAL_DB=1 SOKNA_QA_FPM="$SOKNA_QA_FPM" SOKNA_QA_LEGACY_WRAPPER="$RUNNER_TEMP/zip-input/fixture.php" SOKNA_QA_V3_PACKAGE="$RUNNER_TEMP/zip-input/setup-v3.zip" SOKNA_QA_V3_INVENTORY="$RUNNER_TEMP/zip-input/inventory-v3.json" SOKNA_QA_MEDIA_PACKAGE="$RUNNER_TEMP/zip-input/setup-media-v3.zip" SOKNA_QA_MEDIA_INVENTORY="$RUNNER_TEMP/zip-input/inventory-media-v3.json" GITHUB_SHA="$GITHUB_SHA" DB_PORT="$DB_PORT" DB_ENGINE="$DB_ENGINE" python3 shared-host/installer/test-zip-install.py "$RUNNER_TEMP/zip-input/setup.zip" "$RUNNER_TEMP/fixture/fixture-keys.zip" "$RUNNER_TEMP/zip-input/inventory.json" / "$RUNNER_TEMP/receipt.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zip-receipt-${{ matrix.engine }}-${{ github.run_attempt }}
@@ -104,7 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/zip-evidence"
-          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_ZIP_BROWSER=1 -e SOKNA_QA_LEGACY_WRAPPER=/input/fixture.php -e SOKNA_QA_V3_PACKAGE=/input/setup-v3.zip -e SOKNA_QA_V3_INVENTORY=/input/inventory-v3.json -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/zip-input:/input:ro" -v "$RUNNER_TEMP/zip-evidence:/evidence" debian:trixie-slim bash -euxc '
+          docker run --rm -e GITHUB_ACTIONS=true -e SOKNA_DISPOSABLE_DB=YES -e SOKNA_QA_NATIVE_PHP=1 -e SOKNA_QA_ZIP_BROWSER=1 -e SOKNA_QA_LEGACY_WRAPPER=/input/fixture.php -e SOKNA_QA_V3_PACKAGE=/input/setup-v3.zip -e SOKNA_QA_V3_INVENTORY=/input/inventory-v3.json -e SOKNA_QA_MEDIA_PACKAGE=/input/setup-media-v3.zip -e SOKNA_QA_MEDIA_INVENTORY=/input/inventory-media-v3.json -e GITHUB_SHA="$GITHUB_SHA" -v "$PWD:/source:ro" -v "$RUNNER_TEMP/zip-input:/input:ro" -v "$RUNNER_TEMP/zip-evidence:/evidence" debian:trixie-slim bash -euxc '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y --no-install-recommends php8.4-cli php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server apache2 openssl python3 python3-venv ca-certificates media-types chromium libatomic1
@@ -236,6 +239,14 @@ jobs:
            assert all(re.fullmatch(r'[a-f0-9]{64}',m[n]) for n in ('archive_sha256','target_schema','plan_sha256'))
           schemas={v['standalone_v3']['routine_migration']['target_schema'] for v in r.values()}
           assert len(schemas)==1
+          media_zip_hash=hashlib.sha256((package/'setup-media-v3.zip').read_bytes()).hexdigest()
+          media_inv=json.loads((package/'inventory-media-v3.json').read_text())
+          assert media_inv['schema_profile']=='allocation-media-v6' and media_inv['package_sha256']==media_zip_hash and media_inv['schema_sha256'] in schemas and media_inv['source_commit']==os.environ['GITHUB_SHA']
+          for v in r.values():
+           media=v['standalone_v3']['media_zip']
+           assert media['package_sha256']==media_zip_hash and media['schema_sha256']==media_inv['schema_sha256'] and media['source_commit']==os.environ['GITHUB_SHA'] and media['schema_profile']=='allocation-media-v6' and media['destinations']==['sz_media_zip_clean']
+           assert all(media[n] is True for n in ('restored','metadata_preserved','ticket_preserved','finance_preserved')) and media['production_authorized'] is False
+           assert all(re.fullmatch(r'[a-f0-9]{64}',media[n]) for n in ('backup_sha256','image_sha256'))
           for k in ('mysql-8.0','mariadb-10.6'):
            m=r[k]['standalone_v3']['routine_migration']; rec=m['media_recovery']
            assert rec['fresh_tables']==31 and rec['schema']==m['target_schema'] and rec['backup_bytes']>0
@@ -248,7 +259,7 @@ jobs:
           assert r['mariadb-10.6']['php_backend']=='native-fpm' and r['mysql-8.0']['php_backend']=='loopback-cli-server'
           assert r['php84']['php_version'].startswith('8.4.') and len(r['php84']['visual']['outputs'])>=41
           for x in r['php84']['visual']['outputs']:assert hashlib.sha256((files['php84'].parent/'visual'/x['name']).read_bytes()).hexdigest()==x['sha256']
-          (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'standalone_v3_zip_sha256':vh,'source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'package_artifact':package.name,'receipt_artifacts':{k:p.parent.name for k,p in all_receipts.items()},'checks':{k:v['passed'] for k,v in r.items()},'native_litespeed':ls['identity'],'production_authorized':False},indent=2))
+          (Path(os.environ['RUNNER_TEMP'])/'zip-decision.json').write_text(json.dumps({'classification':'ZIP_INSTALLER_EXACT_QA_ACCEPTED_NOT_PRODUCTION','zip_sha256':h,'standalone_v3_zip_sha256':vh,'media_v3_zip_sha256':media_zip_hash,'media_schema_sha256':media_inv['schema_sha256'],'media_schema_profile':'allocation-media-v6','source_commit':os.environ['GITHUB_SHA'],'run_id':os.environ['GITHUB_RUN_ID'],'run_attempt':a,'package_artifact':package.name,'receipt_artifacts':{k:p.parent.name for k,p in all_receipts.items()},'checks':{k:v['passed'] for k,v in r.items()},'native_litespeed':ls['identity'],'production_authorized':False},indent=2))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
