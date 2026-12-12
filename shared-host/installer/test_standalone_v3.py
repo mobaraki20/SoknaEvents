@@ -1638,6 +1638,24 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             return rows[0]
         page.goto(asset('registration.html')+'#event='+rid)
         expect(page.locator('#event')).to_have_value(rid);expect(page.locator('#hold')).to_be_visible()
+        # REG-01: an unsent ordinary draft stays in this authenticated page, not browser storage.
+        page.locator('#first').fill('نام مصنوعی پیش نویس ۱۴۱');page.locator('#last').fill('آزمون بازگشت')
+        page.locator('#quantity').fill('2');page.locator('#source').select_option('in_person')
+        draft_type=page.locator('#type').input_value();draft_quote=page.locator('#quote').text_content()
+        page.locator('#event').select_option(eid)
+        expect(page.locator('#note')).to_contain_text('پیش‌نویس رویداد قبلی در همین صفحه محفوظ است')
+        expect(page.locator('#first')).to_have_value('');expect(page.locator('#source')).to_have_value('whatsapp')
+        page.locator('#event').select_option(rid)
+        expect(page.locator('#note')).to_contain_text('پیش‌نویس همین رویداد بازگردانده شد')
+        expect(page.locator('#first')).to_have_value('نام مصنوعی پیش نویس ۱۴۱')
+        expect(page.locator('#last')).to_have_value('آزمون بازگشت')
+        expect(page.locator('#quantity')).to_have_value('2');expect(page.locator('#source')).to_have_value('in_person')
+        assert page.locator('#type').input_value()==draft_type and page.locator('#quote').text_content()==draft_quote
+        assert 'نام مصنوعی پیش نویس ۱۴۱' not in page.evaluate("JSON.stringify([localStorage,sessionStorage])")
+        after_draft=api('report/summary',{'event':rid})
+        assert after_draft['held_people']==0 and after_draft['confirmed_people']==0 and after_draft['finance']==base_report['finance']
+        check(db+' REG-01 ordinary event draft restored with exact current tariff and no reservation/payment write',True)
+        shot('reg01-unsent-draft-returned')
         page.locator('#first').fill('ظرفیت آزمایشی');page.locator('#last').fill('تلاش دوباره')
         page.locator('#source').select_option('in_person');page.locator('#quantity').fill('6')
         with page.expect_response(lambda r:reg_response(r,'hold')) as rejected:
