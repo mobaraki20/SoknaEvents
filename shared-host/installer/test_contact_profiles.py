@@ -321,7 +321,8 @@ def exercise_uncertain_crm(page,ctx,url,cfg,event,other,api,width,check,shot):
         shot('uncertain')
         page.once('dialog',lambda d:d.accept());loc('event').select_option(other);expect(loc('event')).to_have_value(other);expect(loc('contact-review')).to_be_visible()
         # Real logout, then fresh login and reload; the actor's marker is durable.
-        page.evaluate("document.getElementById('logout').click()")
+        logout=page.get_by_role('button',name='خروج',exact=True)
+        expect(logout).to_be_enabled();logout.click()
         expect(loc('login')).to_be_visible();loc('username').fill(cfg['admin_user']);loc('password').fill(cfg['admin_password']);loc('login').get_by_role('button',name='ورود').click()
         expect(loc('contact-review')).to_be_visible();page.reload();expect(loc('contact-review')).to_be_visible()
         expect(loc('contact-review-finish' if committed else 'contact-review-fence')).to_be_enabled()
