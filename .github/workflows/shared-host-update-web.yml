@@ -1,8 +1,8 @@
 name: Shared hosting exact-ZIP release factory QA
 on:
   push:
-    branches: [dev/shared-host-mysql-mariadb-20261203, fix/g02-delivery-fixture-bootstrap-20261213]
-    paths: ['shared-host/update/**','shared-host/public-identity/**','shared-host/payment/**','shared-host/installer/**','shared-host/recovery/**','shared-host/factory/**','shared-host/phase1/**','.github/workflows/shared-host-update-web.yml']
+    branches: [dev/shared-host-mysql-mariadb-20261203, fix/g02-delivery-fixture-bootstrap-20261213, fix/brd02-browser-acceptance-20261213]
+    paths: ['shared-host/update/**','shared-host/public-identity/**','shared-host/payment/**','shared-host/installer/**','shared-host/product-ui/**','shared-host/recovery/**','shared-host/factory/**','shared-host/phase1/**','.github/workflows/shared-host-update-web.yml']
 permissions:
   contents: read
 jobs:
@@ -411,6 +411,18 @@ jobs:
       - name: Actual installed product visual and export evidence
         if: matrix.receipt == 'mysql-8.0'
         run: python shared-host/installer/test-product-visual.py
+
+      - name: BRD02 installed sidebar focus and notice contrast acceptance
+        if: matrix.receipt == 'mysql-8.0'
+        continue-on-error: true
+        run: python shared-host/installer/test-brd02-contrast.py
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.receipt == 'mysql-8.0'
+        with:
+          name: events-brd02-contrast-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/brd02-contrast/
+          if-no-files-found: warn
 
       - uses: actions/upload-artifact@v4
         if: always() && matrix.receipt == 'mysql-8.0'
