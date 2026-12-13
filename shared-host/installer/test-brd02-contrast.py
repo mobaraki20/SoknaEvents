@@ -164,7 +164,7 @@ try:
                       document.documentElement.dataset.brandPalette=v.palette;
                       getComputedStyle(document.documentElement).getPropertyValue('--sc-highlight');
                     }""",{"theme":theme,"palette":palette})
-                    page.wait_for_function("""v=>document.documentElement.dataset.theme===v.theme&&document.documentElement.dataset.brandPalette===v.palette""",{"theme":theme,"palette":palette})
+                    page.wait_for_function("() => document.documentElement.dataset.theme === "+json.dumps(theme)+" && document.documentElement.dataset.brandPalette === "+json.dumps(palette))
 
                     notice_data=page.evaluate("""()=>[...document.querySelectorAll('#brd02-notice-probe [data-notice-kind]')].map(el=>{
                       const s=getComputedStyle(el);return {kind:el.dataset.noticeKind,color:s.color,background:s.backgroundColor,font_size:s.fontSize};
