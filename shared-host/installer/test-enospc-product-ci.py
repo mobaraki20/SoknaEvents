@@ -121,18 +121,16 @@ def php_as_worker(code,*args):
 def stage_code():
     return r'''<?php
 require $argv[1].'/control/Slots.php';
-use SoknaEvents\Update\Slots;
-$lock=Slots::runtimeLock($argv[1],true);$rc=0;
-try{$s=(new Slots($argv[1]))->stage($argv[2]);echo json_encode($s,JSON_THROW_ON_ERROR);}
+$lock=\SoknaEvents\Update\Slots::runtimeLock($argv[1],true);$rc=0;
+try{$s=(new \SoknaEvents\Update\Slots($argv[1]))->stage($argv[2]);echo json_encode($s,JSON_THROW_ON_ERROR);}
 catch(Throwable $e){fwrite(STDERR,"STAGE_ERROR:".$e->getMessage()."\n");$rc=42;}
 finally{flock($lock,LOCK_UN);fclose($lock);}
 exit($rc);'''
 def rollback_code():
     return r'''<?php
 require $argv[1].'/control/Slots.php';
-use SoknaEvents\Update\Slots;
-$lock=Slots::runtimeLock($argv[1],true);
-try{$s=(new Slots($argv[1]))->rollback();echo json_encode($s,JSON_THROW_ON_ERROR);}
+$lock=\SoknaEvents\Update\Slots::runtimeLock($argv[1],true);
+try{$s=(new \SoknaEvents\Update\Slots($argv[1]))->rollback();echo json_encode($s,JSON_THROW_ON_ERROR);}
 finally{flock($lock,LOCK_UN);fclose($lock);}'''
 def worker_code():
     return r'''<?php
@@ -170,7 +168,7 @@ try:
     must(signer.is_file(),"disposable_signing_key_available")
     unsigned=temp/"enospc-update-unsigned.zip";signed=temp/"enospc-update-signed.zip"
     envbuild=os.environ.copy();envbuild["SOKNA_COMPONENT_ROOT"]=str(root)
-    b=run(["php8.3","shared-host/update/build-code.php",root/"core","baseline","qa-enospc-update","1",signer,unsigned],env=envbuild)
+    b=run(["php8.3","shared-host/update/build-code.php",root/"core","baseline","qa-core-two","1",signer,unsigned],env=envbuild)
     if b.returncode:raise RuntimeError("signed update fixture build failed: "+b.stderr[-1000:])
     fr=run(["python","shared-host/factory/receipt.py","freeze-update",unsigned,signed])
     if fr.returncode:raise RuntimeError("signed update freeze failed: "+fr.stderr[-1000:])
@@ -206,14 +204,14 @@ try:
     must(stage_proc.returncode==42 and "STAGE_ERROR:write" in err,"update_product_write_fails_closed_on_ENOSPC",err[-500:])
     must(hash_file(root/"release-state.json")==state_before,"update_does_not_publish_false_success")
     must(hash_file(root/"core/PortableWeb.php")==baseline_before,"update_preserves_previous_core")
-    must(not (release/"qa-enospc-update").exists() and not list(release.glob(".stage-*")),
+    must(not (release/"qa-core-two").exists() and not list(release.glob(".stage-*")),
          "update_removes_incomplete_candidate")
     filler=release/".qa-enospc-filler";filler.unlink(missing_ok=True);reserve.unlink(missing_ok=True)
     must(shutil.disk_usage(release).free>=expected+1024*1024,"update_space_restored_before_retry")
     retry=php_as_worker(stage_code(),root,pkg)
     must(retry.returncode==0,"update_retries_after_space_returns",retry.stderr[-500:])
     st=json.loads((root/"release-state.json").read_text())
-    must(st["phase"]=="staged" and st["candidate"]=="qa-enospc-update" and st["high_water"]==1,
+    must(st["phase"]=="staged" and st["candidate"]=="qa-core-two" and st["high_water"]==1,
          "update_retry_stages_exact_signed_candidate",st)
     rb=php_as_worker(rollback_code(),root)
     must(rb.returncode==0,"update_staged_retry_can_be_safely_cancelled",rb.stderr[-500:])
