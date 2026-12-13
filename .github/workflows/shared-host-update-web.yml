@@ -1,7 +1,7 @@
 name: Shared hosting exact-ZIP release factory QA
 on:
   push:
-    branches: [dev/shared-host-mysql-mariadb-20261203, fix/g02-delivery-fixture-bootstrap-20261213, fix/brd02-browser-acceptance-20261213]
+    branches: [dev/shared-host-mysql-mariadb-20261203, fix/g02-delivery-fixture-bootstrap-20261213, fix/brd02-browser-acceptance-20261213, fix/recovery-profile-enospc-gate-20261214]
     paths: ['shared-host/update/**','shared-host/public-identity/**','shared-host/payment/**','shared-host/installer/**','shared-host/product-ui/**','shared-host/recovery/**','shared-host/factory/**','shared-host/phase1/**','.github/workflows/shared-host-update-web.yml']
 permissions:
   contents: read
@@ -216,6 +216,26 @@ jobs:
           name: events-enospc-product-${{ matrix.receipt }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/enospc-product-receipt.json
           if-no-files-found: error
+      - name: Require actual ENOSPC acceptance receipt
+        env:
+          FACTORY_ENGINE: ${{ matrix.receipt }}
+        run: |
+          python - <<'PY'
+          import json,os,errno
+          from pathlib import Path
+          r=json.loads((Path(os.environ["RUNNER_TEMP"])/"enospc-product-receipt.json").read_text())
+          assert r["status"]=="PASS_REAL_ENOSPC_UPD01_SYS02",r.get("status")
+          for field,env in (("source_commit","GITHUB_SHA"),("run_id","GITHUB_RUN_ID"),("run_attempt","GITHUB_RUN_ATTEMPT"),("engine","FACTORY_ENGINE")):
+              assert r[field]==os.environ[env],field
+          assert r["production_authorized"] is False and r["synthetic_only"] is True
+          assert not r.get("cleanup_errors")
+          for scope in ("update","worker"):
+              assert r[scope]["filler_errno"]==errno.ENOSPC and r[scope]["boundary_reached"] is True
+          checks=r["checks"]
+          required={"sokna-enospc-releases_independent_ext4","sokna-enospc-backups_independent_ext4","sokna-enospc-releases_host_margin_ge_2GiB","sokna-enospc-backups_host_margin_ge_2GiB","update_kernel_returns_real_ENOSPC","update_product_write_or_publish_fails_closed_on_ENOSPC","update_does_not_publish_false_success","update_preserves_previous_core","update_removes_incomplete_candidate","update_retries_after_space_returns","update_retry_returns_to_healthy_baseline","worker_kernel_returns_real_ENOSPC","worker_reports_real_capture_failure","worker_preserves_last_good_automatic_backup","worker_failure_is_durably_identifiable","worker_does_not_publish_partial_backup_or_mutate_existing_receipts","worker_cleans_incomplete_plaintext_workspace","worker_retries_safely_after_space_returns","worker_retry_creates_new_verified_automatic_receipt","worker_retry_archive_bytes_and_permissions_verified","worker_retry_preserves_previous_good_backup","worker_retry_heartbeat_completed"}
+          assert required <= set(checks) and all(v=="PASS" for v in checks.values()),sorted(required-set(checks))
+          print("PASS exact current-engine ENOSPC receipt and fail-closed acceptance")
+          PY
       - name: Secure portable export of automatic backup
         env:
           INSTALL_QA_CONFIG: ${{ runner.temp }}/install-browser.json
@@ -356,7 +376,7 @@ jobs:
         with:
           name: events-emergency-recovery-visual-${{ matrix.receipt }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/emergency-recovery-visual/
-          if-no-files-found: warn
+          if-no-files-found: error
       - name: Exact signed payment migration and independent 27-table recovery
         env:
           SOKNA_DISPOSABLE_DB: 'YES'
@@ -434,6 +454,13 @@ jobs:
           python shared-host/factory/receipt.py freeze-update "$RUNNER_TEMP/unfrozen-delivery-migration.zip" "$RUNNER_TEMP/signed-delivery-migration.zip"
           sha256sum "$RUNNER_TEMP/signed-delivery-migration.zip" >> "$RUNNER_TEMP/factory-sha256s"
           python shared-host/update/test-delivery-migration-web.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: events-delivery-recovery-visual-${{ matrix.receipt }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/delivery-recovery-visual/
+          if-no-files-found: error
 
       - name: Actual installed product visual and export evidence
         if: matrix.receipt == 'mysql-8.0'
