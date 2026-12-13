@@ -1,7 +1,7 @@
 name: UPD08 MySQL browser checkpoint witness
 on:
   push:
-    branches: [dev/shared-host-mysql-mariadb-20261203]
+    branches: [dev/shared-host-mysql-mariadb-20261203, fix/upd08-isolated-checkpoint-20261214]
     paths: ['shared-host/installer/test_mysql_checkpoint_137.py','.github/workflows/shared-host-mysql-checkpoint-qa.yml']
 permissions:
   contents: read
@@ -48,9 +48,26 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
           mkdir -p "$RUNNER_TEMP/receipt"
           sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" DB_PORT="$DB_PORT" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/venv/bin/python" shared-host/installer/test_mysql_checkpoint_137.py "$RUNNER_TEMP/accepted-zip" "$PWD/accepted-source" "$RUNNER_TEMP/receipt"
+      - name: Require exact current-run MySQL browser checkpoint receipt
+        run: |
+          python - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"receipt";r=json.loads((p/"receipt.json").read_text())
+          assert r["classification"]=="UPD08_MYSQL_BROWSER_CHECKPOINT_QA_NOT_PRODUCTION" and r["production_authorized"] is False
+          for field,env in (("harness_commit","GITHUB_SHA"),("run_id","GITHUB_RUN_ID"),("run_attempt","GITHUB_RUN_ATTEMPT")):
+              assert r[field]==os.environ[env],field
+          assert r["engine"].startswith("8.0.") and "MariaDB" not in r["engine"]
+          assert r["package_source_commit"]=="2e26bfd49b729b68f4dc188b2cb069c61ba9a25a" and r["producer_run"]==48973391492 and r["package_artifact"]==16616437071
+          assert r["v6_sha256"]=="8f92f5d107be3816e5d2b76543fdcac94a68a70465e62eb284a2f9807ab40744" and r["v7_sha256"]=="d265550973ac8279acc01fc03be131f090d8e6ef1f683293dcf105fefd2b8c34"
+          assert len(r["checks"])==4 and {x["name"] for x in r["visual"]}=={"mysql-checkpoint-390.png","mysql-reauth-1440.png","mysql-complete-1440.png"}
+          assert all(hashlib.sha256((p/x["name"]).read_bytes()).hexdigest()==x["sha256"] for x in r["visual"])
+          assert json.loads((p/"progress.json").read_text())["phase"]=="completed_all_checkpoint_checks"
+          print("PASS exact current-run checkpoint acceptance")
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: mysql-checkpoint-qa-${{ github.run_attempt }}
           path: ${{ runner.temp }}/receipt/
-          if-no-files-found: warn
+          if-no-files-found: error
