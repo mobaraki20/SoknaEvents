@@ -187,10 +187,10 @@ try:
          {"free":free_before,"required":expected+1024*1024})
     state_before=hash_file(root/"release-state.json")
     baseline_before=hash_file(root/"core/PortableWeb.php")
-    stage_proc=subprocess.Popen(["sudo","-u","www-data","php8.3",str((temp/"enospc-product-worker.php").resolve()),str(root),str(pkg)],
+    stage_driver=temp/"enospc-stage-driver.php"
+    stage_driver.write_text(stage_code());stage_driver.chmod(0o644)
+    stage_proc=subprocess.Popen(["sudo","-u","www-data","php8.3",str(stage_driver),str(root),str(pkg)],
                                 text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-    # Write the PHP stage driver after creating the process path.
-    (temp/"enospc-product-worker.php").write_text(stage_code());(temp/"enospc-product-worker.php").chmod(0o644)
     def stage_boundary():
         for d in release.glob(".stage-*"):
             core=d/"core"
@@ -241,9 +241,10 @@ try:
          {"free":free_before,"target":leave})
     before_files={p.name:hash_file(p) for p in store.iterdir() if p.is_file() and p.name!=".qa-worker-reserve"}
     old_marker=(root/"backup-worker-scratch.json").exists()
-    worker_proc=subprocess.Popen(["sudo","-u","www-data","php8.3",str((temp/"enospc-product-worker.php").resolve()),str(root)],
+    worker_driver=temp/"enospc-worker-driver.php"
+    worker_driver.write_text(worker_code());worker_driver.chmod(0o644)
+    worker_proc=subprocess.Popen(["sudo","-u","www-data","php8.3",str(worker_driver),str(root)],
                                  text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-    (temp/"enospc-product-worker.php").write_text(worker_code());(temp/"enospc-product-worker.php").chmod(0o644)
     def worker_boundary():
         for d in store.glob("work-*"):
             if d.is_dir() and any(p.is_file() and p.stat().st_size>0 for p in d.glob("*.rows")):
