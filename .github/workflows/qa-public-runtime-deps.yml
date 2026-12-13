@@ -1,0 +1,43 @@
+name: QA public offline runtime dependencies (temporary)
+on:
+  push:
+    branches: [qa/public-runtime-deps-20261214]
+    paths: ['.github/workflows/qa-public-runtime-deps.yml']
+permissions:
+  contents: read
+jobs:
+  public-debian-deps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Fetch only official public Debian runtime packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/public-runtime/debs"
+          docker pull debian:13
+          docker image inspect debian:13 --format '{{json .RepoDigests}}' > "$RUNNER_TEMP/public-runtime/base-image-digests.json"
+          docker run --rm --network bridge -v "$RUNNER_TEMP/public-runtime:/out" debian:13 sh -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            test "$(dpkg --print-architecture)" = amd64
+            cat /etc/os-release > /out/os-release
+            rm -f /etc/apt/apt.conf.d/docker-clean
+            apt-get update -qq
+            apt-get -y --download-only --no-install-recommends -o Dir::Cache::archives=/out/debs install php8.4-cli php8.4-common php8.4-opcache php8.4-mysql php8.4-zip php8.4-gd php8.4-mbstring php8.4-curl mariadb-server mariadb-client
+            rm -rf /out/debs/partial /out/debs/lock
+            cd /out/debs
+            test -n "$(find . -maxdepth 1 -name "*.deb" -print -quit)"
+            sha256sum *.deb > /out/SHA256SUMS
+            for f in *.deb; do dpkg-deb -f "$f" Package Version Architecture; done > /out/packages.txt
+            apt-cache policy php8.4-cli php8.4-mysql mariadb-server > /out/apt-policy.txt
+            chmod -R a+rX /out
+          '
+          test -s "$RUNNER_TEMP/public-runtime/SHA256SUMS"
+          (cd "$RUNNER_TEMP/public-runtime/debs" && sha256sum -c ../SHA256SUMS)
+      - name: Upload public dependency bytes only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-debian13-runtime-deps
+          path: ${{ runner.temp }}/public-runtime/
+          if-no-files-found: error
+          retention-days: 3
