@@ -63,6 +63,7 @@ def write_receipt():
         "measurements":measurements,
         "notices":notices,
         "outputs":outputs,
+        "api_mutations":api_mutations,
         "errors":errors,
     }
     (out/"brd02-receipt.json").write_text(json.dumps(receipt,ensure_ascii=False,indent=2))
@@ -124,7 +125,9 @@ try:
         page=ctx.new_page()
         page.set_default_timeout(15000)
         page_errors=[]
+        api_mutations=[]
         page.on("pageerror",lambda e:page_errors.append(str(e)))
+        page.on("request",lambda req:api_mutations.append({"method":req.method,"path":req.url.split("?")[0]}) if req.url.startswith(root+"/api/") and req.method not in ("GET","HEAD","OPTIONS") else None)
         page.goto(root+"/events.html?manage=1",wait_until="domcontentloaded")
         expect(page.locator("body")).to_have_class(re.compile(r"\bproduct-auth\b"))
         page.wait_for_function("""()=>window.SoknaBrand&&['teal','navy','plum','charcoal'].includes(document.documentElement.dataset.brandPalette)""")
@@ -156,6 +159,8 @@ try:
                 page.keyboard.press("Enter")
                 page.wait_for_function("""()=>document.body.classList.contains('product-menu-open')&&document.querySelector('.product-sidebar')?.getAttribute('role')==='dialog'""")
                 expect(page.locator(".product-sidebar")).to_be_visible()
+                expect(page.locator(".product-sidebar")).to_have_attribute("aria-modal","true")
+                expect(page.locator(".shell-toggle")).to_have_attribute("aria-expanded","true")
 
             for theme in themes:
                 for palette in palettes:
@@ -187,6 +192,16 @@ try:
                     page.screenshot(path=str(out/filename))
                     outputs.append(filename)
 
+        if viewport=="mobile":
+            page.keyboard.press("Escape")
+            page.wait_for_function("""()=>!document.body.classList.contains('product-menu-open')""")
+            toggle=page.locator(".shell-toggle")
+            side=page.locator(".product-sidebar")
+            expect(toggle).to_have_attribute("aria-expanded","false")
+            expect(toggle).to_be_focused()
+            check("mobile Escape returns focus to the menu trigger",toggle.evaluate("(el)=>document.activeElement===el"))
+            check("mobile close removes modal semantics",side.get_attribute("role") is None and side.get_attribute("aria-modal") is None)
+        check("no application API mutations during visual acceptance",not api_mutations)
         check("no browser page errors",not page_errors)
         errors.extend(page_errors)
         check("all eight palette/theme combinations covered",len({(m["palette"],m["theme"]) for m in measurements})==8)
