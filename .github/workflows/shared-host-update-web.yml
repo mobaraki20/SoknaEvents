@@ -204,6 +204,18 @@ jobs:
           name: events-enospc-runner-probe-${{ github.run_attempt }}
           path: ${{ runner.temp }}/enospc-runner-probe.json
           if-no-files-found: error
+      - name: Real isolated ext4 ENOSPC update and automatic backup acceptance
+        env:
+          DB_CONTAINER: ${{ job.services.db.id }}
+          FACTORY_ENGINE: ${{ matrix.receipt }}
+          SOKNA_DISPOSABLE_DB: 'YES'
+        run: sudo -E python shared-host/installer/test-enospc-product-ci.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: events-enospc-product-${{ matrix.receipt }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/enospc-product-receipt.json
+          if-no-files-found: error
       - name: Secure portable export of automatic backup
         env:
           INSTALL_QA_CONFIG: ${{ runner.temp }}/install-browser.json

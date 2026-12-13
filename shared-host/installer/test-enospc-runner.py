@@ -13,7 +13,7 @@ data={"format":1,"purpose":"runner_capability_only_not_product_acceptance",
       "kernel":platform.release(),"status":"BLOCKED","checks":{}}
 def save():
     receipt.write_text(json.dumps(data,sort_keys=True,indent=2)+"\n")
-    receipt.chmod(0o600)
+    receipt.chmod(0o644)
 def cmd(args,check=True):
     return subprocess.run(args,text=True,capture_output=True,check=check)
 def blocked(reason):
