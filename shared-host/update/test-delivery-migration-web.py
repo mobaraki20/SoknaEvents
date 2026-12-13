@@ -91,10 +91,13 @@ with sync_playwright() as p:
  fixture=r"""
  if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||$argv[1]!=='/var/lib/sokna-first-payment-clean')throw new RuntimeException('CI only');
  $root=$argv[1];$core=$root.'/releases/qa-delivery-five/core';
- require $core.'/TransactionCore.php';require $core.'/Installer.php';require_once $core.'/CustomerRuntime.php';
+ require $core.'/TransactionCore.php';require $core.'/Installer.php';require_once $core.'/CustomerRuntime.php';require_once $core.'/ProviderSettings.php';
  $cfg=json_decode(file_get_contents($root.'/config.json'),true,512,JSON_THROW_ON_ERROR);
  if($cfg['db']['db_name']!==$argv[2])throw new RuntimeException('fixture database mismatch');
  [$pdo,$payment]=\SoknaEvents\Install\Installer::installedConnection($cfg,$core.'/schema.sql');
+ $decisionLoaded=class_exists(\SoknaEvents\Payment\PaymentDecision::class);
+ $providerQualification=['sms'=>\SoknaEvents\SmsLab\ProviderSettings::qualified('sms'),'payment'=>\SoknaEvents\SmsLab\ProviderSettings::qualified('payment')];
+ if(!$payment||!$decisionLoaded||$providerQualification['sms']||$providerQualification['payment'])throw new RuntimeException('fixture payment composition mismatch: '.json_encode(['payment_candidate'=>$payment,'payment_decision_loaded'=>$decisionLoaded,'provider_qualified'=>$providerQualification],JSON_THROW_ON_ERROR));
  $c=new \SoknaEvents\SharedHost\TransactionCore($pdo,$payment);
  $q=$pdo->prepare('SELECT id,auth_epoch FROM users WHERE username=? AND enabled=1');$q->execute([$argv[3]]);$u=$q->fetch(PDO::FETCH_ASSOC);if(!$u)throw new RuntimeException('fixture manager');
  $actor=$u['id'];$epoch=(string)$u['auth_epoch'];$ring=new \SoknaEvents\TicketKeyring($cfg['keys'],'initial');
