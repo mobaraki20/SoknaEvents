@@ -15,7 +15,7 @@ uid=pwd.getpwnam("www-data").pw_uid;gid=pwd.getpwnam("www-data").pw_gid
 root_password="disposable-root-only"
 db_name="sokna_enospc_qa"
 data={"format":1,"source_commit":os.environ["GITHUB_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],
-      "engine":os.environ.get("FACTORY_ENGINE","matrix-engine"),"synthetic_only":True,
+      "engine":os.environ.get("FACTORY_ENGINE","matrix-engine"),"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"synthetic_only":True,
       "production_authorized":False,"status":"BLOCKED","checks":{}}
 mounts=[]
 def save():
@@ -29,7 +29,7 @@ def must(ok,label,detail=None):
 def block(reason):
     data["status"]="BLOCKED";data["reason"]=reason;save()
     print("BLOCKED:",reason,flush=True)
-    raise SystemExit(0)
+    raise SystemExit(2)
 def chown_tree(path):
     for p in [path,*path.rglob("*")]:
         os.chown(p,uid,gid,follow_symlinks=False)

@@ -1,4 +1,4 @@
-import json,os,subprocess,secrets,uuid
+import hashlib,json,os,subprocess,secrets,uuid
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -165,6 +165,21 @@ with sync_playwright() as p:
  expect(page.locator("#recovery-inventory details")).to_have_count(30);expect(page.locator("#recovery-prev")).to_be_hidden();expect(page.locator("#recovery-next")).to_be_visible()
  second=inventory_click("#recovery-next");assert second["kind"]=="sms" and len(second["rows"])==1 and second["next"] is None
  expect(page.locator("#recovery-inventory details")).to_have_count(1);expect(page.locator("#recovery-next")).to_be_hidden();expect(page.locator("#recovery-prev")).to_be_visible()
+ # Capture the actual compatible recovery panel with a populated SMS page before any credential entry.
+ check("delivery recovery panel open and read control available",page.locator("#recovery-panel").evaluate("(e)=>e.open") and page.locator("#recovery-list").is_enabled())
+ visual_dir=temp/"delivery-recovery-visual";visual_dir.mkdir(exist_ok=True)
+ viewports=[]
+ for width,height in ((390,844),(1440,1000)):
+  page.set_viewport_size({"width":width,"height":height})
+  page.evaluate("()=>document.fonts.ready")
+  expect(page.locator("#recovery-inventory details")).to_have_count(1)
+  expect(page.locator("#recovery-panel")).to_be_visible()
+  geo=page.evaluate("({viewport:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,dir:document.documentElement.dir})")
+  check("delivery restored reconciliation RTL and no horizontal overflow "+str(width),geo["dir"]=="rtl" and geo["scroll"]<=geo["viewport"]+1)
+  name=f"delivery-recovery-{width}.png";page.screenshot(path=str(visual_dir/name),full_page=True,animations="disabled")
+  viewports.append({"width":width,"height":height,"geometry":geo,"file":name,"sha256":hashlib.sha256((visual_dir/name).read_bytes()).hexdigest()})
+ (visual_dir/"recovery-visual-receipt.json").write_text(json.dumps({"format":1,"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"commit":os.environ["GITHUB_SHA"],"destination":target,"schema_profile":"delivery-v3","actual_restored_installation":True,"provider_settings_available":True,"archive_sha256":hashlib.sha256(archive.read_bytes()).hexdigest(),"inventory_kind":"sms","inventory_total":31,"inventory_page_rows":1,"synthetic_data":True,"viewports":viewports,"production_authorized":False},ensure_ascii=False,indent=2)+"\n")
+ check("delivery restored reconciliation visual screenshots and receipt saved",len(viewports)==2)
  ids=[row["id"] for row in first["rows"]+second["rows"]];assert len(set(ids))==31 and ids==sorted(ids)
  page.route("**/api/providers/recovery-review",lambda route:route.abort() if route.request.post_data_json.get("review",{}).get("action")=="inventory" else route.continue_())
  page.locator("#recovery-prev").click();expect(page.locator("#recovery-inventory-note")).to_contain_text("همچنان نمایش داده می‌شود");expect(page.locator("#recovery-inventory details")).to_have_count(1)
