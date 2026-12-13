@@ -38,6 +38,23 @@ with sync_playwright() as p:
  check("actual pinned pre-DDL snapshot restored into separate compatible installation",True)
  s=api(prefix,"session");check("recovered installation requires fresh session",not s["authenticated"])
  csrf=api(prefix,"login",{"username":b["admin_user"],"password":b["admin_password"]},s["csrf"])["csrf"]
+ # Capture the actual installed recovery interface after a real independent restore.
+ page.goto(origin+prefix+"/maintenance.html",wait_until="domcontentloaded")
+ expect(page.locator("#recovery-panel")).to_be_visible(timeout=30000)
+ expect(page.locator("#recovery-summary")).not_to_be_empty(timeout=30000)
+ check("restored installation exposes recovery reconciliation panel",
+       page.locator("#recovery-panel").evaluate("(e)=>e.open") and page.locator("#recovery-list").is_enabled())
+ page.locator("#recovery-list").click();expect(page.locator("#recovery-inventory")).to_be_visible(timeout=30000)
+ visual_dir=temp/"emergency-recovery-visual";visual_dir.mkdir(exist_ok=True)
+ viewports=[]
+ for width,height in ((390,844),(1440,1000)):
+  page.set_viewport_size({"width":width,"height":height});page.wait_for_timeout(150)
+  geo=page.evaluate("({viewport:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,dir:document.documentElement.dir})")
+  check("restored recovery UI RTL and no horizontal overflow "+str(width),geo["dir"]=="rtl" and geo["scroll"]<=geo["viewport"]+1)
+  name=f"emergency-recovery-{width}.png";page.screenshot(path=str(visual_dir/name),full_page=True)
+  viewports.append({"width":width,"height":height,"geometry":geo,"file":name})
+ (visual_dir/"recovery-visual-receipt.json").write_text(json.dumps({"format":1,"run_id":os.environ["GITHUB_RUN_ID"],"commit":os.environ["GITHUB_SHA"],"destination":prefix,"actual_restored_installation":True,"synthetic_data":True,"viewports":viewports,"production_authorized":False},ensure_ascii=False,indent=2)+"\n")
+ check("restored recovery visual screenshots and receipt saved",len(viewports)==2)
  check("pre-DDL recovery preserves historical QR and image",api(prefix,"ticket/retrieve",{"event":event,"reservation":res},csrf)==ticket)
  rr=api(prefix,"report/summary",{"event":event},csrf)
  check("pre-DDL recovery preserves financial report and participant count",rr["finance"]==report["finance"] and rr["confirmed_people"]==report["confirmed_people"])

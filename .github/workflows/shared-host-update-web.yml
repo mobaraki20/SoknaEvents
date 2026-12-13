@@ -351,6 +351,12 @@ jobs:
           assert not list((source/"backups").glob("work-*"))
           print("PASS emergency restore uses old compatible schema, fresh destination secrets, and preserves pinned source bytes")
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: events-emergency-recovery-visual-${{ matrix.receipt }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/emergency-recovery-visual/
+          if-no-files-found: warn
       - name: Exact signed payment migration and independent 27-table recovery
         env:
           SOKNA_DISPOSABLE_DB: 'YES'
