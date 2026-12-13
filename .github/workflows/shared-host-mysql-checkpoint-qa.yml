@@ -47,7 +47,7 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check playwright
           "$RUNNER_TEMP/venv/bin/python" -m playwright install --with-deps chromium
           mkdir -p "$RUNNER_TEMP/receipt"
-          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" DB_PORT="$DB_PORT" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/venv/bin/python" shared-host/installer/test_mysql_checkpoint_137.py "$RUNNER_TEMP/accepted-zip" "$PWD/accepted-source" "$RUNNER_TEMP/receipt"
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" DB_PORT="$DB_PORT" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/venv/bin/python" shared-host/installer/test_mysql_checkpoint_137.py "$RUNNER_TEMP/accepted-zip" "$PWD/accepted-source" "$RUNNER_TEMP/receipt"
       - name: Require exact current-run MySQL browser checkpoint receipt
         run: |
           python - <<'PY'
