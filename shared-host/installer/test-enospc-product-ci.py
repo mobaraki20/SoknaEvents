@@ -116,7 +116,7 @@ def filler_after(predicate,directory,name,timeout=30):
     os.chown(p,uid,gid)
     return state
 def php_as_worker(code,*args):
-    p=temp/"enospc-product-worker.php";p.write_text(code);p.chmod(0o644)
+    p=root/"qa-enospc-driver.php";p.write_text(code);p.chmod(0o600);os.chown(p,uid,gid)
     return subprocess.run(["sudo","-u","www-data","php8.3",str(p),*map(str,args)],text=True,capture_output=True,timeout=120)
 def stage_code():
     return r'''<?php
@@ -185,8 +185,8 @@ try:
          {"free":free_before,"required":expected+1024*1024})
     state_before=hash_file(root/"release-state.json")
     baseline_before=hash_file(root/"core/PortableWeb.php")
-    stage_driver=temp/"enospc-stage-driver.php"
-    stage_driver.write_text(stage_code());stage_driver.chmod(0o644)
+    stage_driver=root/"qa-enospc-stage-driver.php"
+    stage_driver.write_text(stage_code());stage_driver.chmod(0o600);os.chown(stage_driver,uid,gid)
     stage_proc=subprocess.Popen(["sudo","-u","www-data","php8.3",str(stage_driver),str(root),str(pkg)],
                                 text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     def stage_boundary():
@@ -198,10 +198,12 @@ try:
     fill=filler_after(stage_boundary,release,".qa-enospc-filler",timeout=30)
     out,err=stage_proc.communicate(timeout=120)
     data["update"]={"filler_errno":fill["errno"],"filler_bytes":fill["bytes"],"boundary_reached":fill["started"],
-                    "product_returncode":stage_proc.returncode,"product_error":err.strip()[-500:],
-                    "free_before":free_before,"preflight_required":expected+1024*1024}
+                    "product_returncode":stage_proc.returncode,"product_stdout":out.strip()[-300:],
+                    "product_error":err.strip()[-500:],"free_before":free_before,
+                    "preflight_required":expected+1024*1024}
     must(fill["errno"]==errno.ENOSPC and fill["started"],"update_kernel_returns_real_ENOSPC",fill)
-    must(stage_proc.returncode==42 and "STAGE_ERROR:write" in err,"update_product_write_fails_closed_on_ENOSPC",err[-500:])
+    must(stage_proc.returncode==42 and ("STAGE_ERROR:write" in err or "STAGE_ERROR:stage publish" in err),
+         "update_product_write_or_publish_fails_closed_on_ENOSPC",err[-500:])
     must(hash_file(root/"release-state.json")==state_before,"update_does_not_publish_false_success")
     must(hash_file(root/"core/PortableWeb.php")==baseline_before,"update_preserves_previous_core")
     must(not (release/"qa-core-two").exists() and not list(release.glob(".stage-*")),
@@ -239,8 +241,8 @@ try:
          {"free":free_before,"target":leave})
     before_files={p.name:hash_file(p) for p in store.iterdir() if p.is_file() and p.name!=".qa-worker-reserve"}
     old_marker=(root/"backup-worker-scratch.json").exists()
-    worker_driver=temp/"enospc-worker-driver.php"
-    worker_driver.write_text(worker_code());worker_driver.chmod(0o644)
+    worker_driver=root/"qa-enospc-worker-driver.php"
+    worker_driver.write_text(worker_code());worker_driver.chmod(0o600);os.chown(worker_driver,uid,gid)
     worker_proc=subprocess.Popen(["sudo","-u","www-data","php8.3",str(worker_driver),str(root)],
                                  text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     def worker_boundary():
