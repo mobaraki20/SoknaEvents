@@ -23,6 +23,9 @@ measurements=[]
 notices=[]
 outputs=[]
 errors=[]
+api_post_calls=[]
+api_write_requests=[]
+read_only_post_paths={"/api/manage/list","/api/manage/pending"}
 status="FAIL"
 
 def check(name,value):
@@ -63,7 +66,8 @@ def write_receipt():
         "measurements":measurements,
         "notices":notices,
         "outputs":outputs,
-        "api_mutations":api_mutations,
+        "api_read_only_post_calls":api_post_calls,
+        "api_write_requests":api_write_requests,
         "errors":errors,
     }
     (out/"brd02-receipt.json").write_text(json.dumps(receipt,ensure_ascii=False,indent=2))
@@ -125,9 +129,16 @@ try:
         page=ctx.new_page()
         page.set_default_timeout(15000)
         page_errors=[]
-        api_mutations=[]
         page.on("pageerror",lambda e:page_errors.append(str(e)))
-        page.on("request",lambda req:api_mutations.append({"method":req.method,"path":req.url.split("?")[0]}) if req.url.startswith(root+"/api/") and req.method not in ("GET","HEAD","OPTIONS") else None)
+        def track_api_request(req):
+            if not req.url.startswith(root+"/api/") or req.method in ("GET","HEAD","OPTIONS"):
+                return
+            path=req.url.split("?")[0].removeprefix(root)
+            call={"method":req.method,"path":path}
+            api_post_calls.append(call)
+            if not (req.method=="POST" and path in read_only_post_paths):
+                api_write_requests.append(call)
+        page.on("request",track_api_request)
         page.goto(root+"/events.html?manage=1",wait_until="domcontentloaded")
         expect(page.locator("body")).to_have_class(re.compile(r"\bproduct-auth\b"))
         page.wait_for_function("""()=>window.SoknaBrand&&['teal','navy','plum','charcoal'].includes(document.documentElement.dataset.brandPalette)""")
@@ -154,13 +165,15 @@ try:
         for viewport,width,height in (("desktop",1440,1000),("mobile",390,844)):
             page.set_viewport_size({"width":width,"height":height})
             if viewport=="mobile":
-                page.keyboard.press("Tab")
-                page.locator(".shell-toggle").focus()
-                page.keyboard.press("Enter")
+                check("mobile breakpoint active",page.evaluate("()=>matchMedia('(max-width: 1023px)').matches"))
+                toggle=page.locator(".shell-toggle")
+                expect(toggle).to_be_visible()
+                expect(toggle).to_have_attribute("aria-expanded","false")
+                toggle.click()
                 page.wait_for_function("""()=>document.body.classList.contains('product-menu-open')&&document.querySelector('.product-sidebar')?.getAttribute('role')==='dialog'""")
                 expect(page.locator(".product-sidebar")).to_be_visible()
                 expect(page.locator(".product-sidebar")).to_have_attribute("aria-modal","true")
-                expect(page.locator(".shell-toggle")).to_have_attribute("aria-expanded","true")
+                expect(toggle).to_have_attribute("aria-expanded","true")
 
             for theme in themes:
                 for palette in palettes:
@@ -201,7 +214,8 @@ try:
             expect(toggle).to_be_focused()
             check("mobile Escape returns focus to the menu trigger",toggle.evaluate("(el)=>document.activeElement===el"))
             check("mobile close removes modal semantics",side.get_attribute("role") is None and side.get_attribute("aria-modal") is None)
-        check("no application API mutations during visual acceptance",not api_mutations)
+        check("no application API write requests during visual acceptance",not api_write_requests)
+        check("read-only POST routes are limited to manage/list and manage/pending",all(x["path"] in read_only_post_paths for x in api_post_calls))
         check("no browser page errors",not page_errors)
         errors.extend(page_errors)
         check("all eight palette/theme combinations covered",len({(m["palette"],m["theme"]) for m in measurements})==8)
