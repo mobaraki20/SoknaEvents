@@ -293,6 +293,7 @@ jobs:
            worker=c['worker_v7'];assert worker['schema']==ci['schema_sha256'] and worker['tables']==33 and worker['production_authorized'] is False
            assert all(worker[k] is True for k in ('interrupted','previous_preserved','tracked_scratch_removed')) and all(re.fullmatch(r'[a-f0-9]{64}',worker[k]) for k in ('automatic_receipt_sha256','portable_sha256'))
            wp=worker['projection'];assert wp['schema']==ci['schema_sha256'] and wp['tables']==33 and wp['profiles']>=2 and wp['links']>=3 and wp['reservations']>=3
+           ar=worker['automatic_restore'];assert ar=={'archive_sha256':worker['portable_sha256'],'schema':ci['schema_sha256'],'tables':33,'destination':'sz_crm_auto_restore','restored':True,'crm_equal':True,'ticket_ledger_equal':True,'source_unchanged':True}
           for v in r.values():
            cr=v['standalone_v3']['crm_routes'];assert cr['package_sha256']==ch and cr['source_commit']==os.environ['GITHUB_SHA'] and cr['production_authorized'] is False and cr['destinations']==['sz_crm_sub','sz_crm_nested','sz_crm_scope']
            assert all(x['schema_sha256']==ci['schema_sha256'] and x['schema_tables']==33 and x['transport']=='direct' for x in cr['routes'])

@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
     put(p,b)
  if crm_package:
   with zipfile.ZipFile(crm_package) as z:crm_entries={n:z.read(n) for n in z.namelist()};assert z.testzip() is None
-  crm_targets=[('crm-clean.qa.invalid','',mk(home/'crm-clean'),'sz_crm_clean','direct'),('crm-restore.qa.invalid','',mk(home/'crm-restore'),'sz_crm_restore','direct'),('crm-upgrade-restore.qa.invalid','',mk(home/'crm-upgrade-restore'),'sz_crm_upgrade_restore','direct')]
+  crm_targets=[('crm-clean.qa.invalid','',mk(home/'crm-clean'),'sz_crm_clean','direct'),('crm-restore.qa.invalid','',mk(home/'crm-restore'),'sz_crm_restore','direct'),('crm-upgrade-restore.qa.invalid','',mk(home/'crm-upgrade-restore'),'sz_crm_upgrade_restore','direct'),('crm-auto-restore.qa.invalid','',mk(home/'crm-auto-restore'),'sz_crm_auto_restore','direct')]
   for host,prefix,dest,db,mode in crm_targets:
    v3_hosts[host]=dest
    for n,b in crm_entries.items():
@@ -376,7 +376,7 @@ with tempfile.TemporaryDirectory(prefix='sokna-zip-') as name,tempfile.Temporary
    upgrade=None
    if crm_targets:
     from test_contact_profiles import exercise_crm_zip,exercise_crm_migration,exercise_crm_routing
-    v3_receipt['crm_zip']=exercise_crm_zip(crm_package,crm_inventory,crm_targets[:2],request,fields,tablecount,root,check,httpsport,evidence=report.parent/'v3-visual' if v3_browser else None,php=php,env=env)
+    v3_receipt['crm_zip']=exercise_crm_zip(crm_package,crm_inventory,crm_targets[:2]+crm_targets[3:],request,fields,tablecount,root,check,httpsport,evidence=report.parent/'v3-visual' if v3_browser else None,php=php,env=env)
     v3_receipt['crm_routes']=exercise_crm_routing(crm_package,crm_inventory,crm_route_targets,request,fields,tablecount,root,check,sql,port=httpsport,evidence=report.parent/'v3-visual' if v3_browser else None,php=php,env=env)
     check('v7 nested destination leaves unrelated parent intact', (crm_parent/'index.php').read_bytes()==b'<?php echo "UNCHANGED CRM PARENT";')
     def upgrade(src,event,res,projection,client,share,before):

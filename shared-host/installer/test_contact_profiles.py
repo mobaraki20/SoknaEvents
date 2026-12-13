@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from test_standalone_v3 import exercise,restore_exercise
 
-def exercise_worker_v7(private,php,env,api,events,request,host,path,auth,cfg,check):
+def exercise_worker_v7(private,php,env,api,events,request,host,path,auth,cfg,check,restore_automatic):
     """Actual fixed CLI worker on a populated, exact, disposable v7 install.
     The separate DB lock is on a table not used by v7's pre-capture validation.
     Preserve the existing manual independent restore; verify the new automatic
@@ -86,13 +86,19 @@ def exercise_worker_v7(private,php,env,api,events,request,host,path,auth,cfg,che
         assert projection['tables']==33 and projection['schema']==schema and projection['profiles']>=2 and projection['links']>=3 and projection['reservations']>=3
     assert sha(store/receipt['name'])==receipt['sha256'] and sha(new[0])==receipt_hash
     check('SYS02 exact v7 retry creates verified automatic snapshot and authenticated export with all 33 tables and populated CRM',True)
-    return {'schema':schema,'tables':33,'interrupted':True,'previous_preserved':True,'tracked_scratch_removed':True,'automatic_receipt_sha256':receipt['sha256'],'portable_sha256':hashlib.sha256(raw).hexdigest(),'projection':projection,'production_authorized':False}
+    # Restore the exact same authenticated automatic export, not a fresh/manual substitute.
+    automatic_restore=restore_automatic(raw,password)
+    assert automatic_restore['archive_sha256']==hashlib.sha256(raw).hexdigest()
+    assert sha(store/receipt['name'])==receipt['sha256'] and sha(new[0])==receipt_hash
+    return {'schema':schema,'tables':33,'interrupted':True,'previous_preserved':True,'tracked_scratch_removed':True,'automatic_receipt_sha256':receipt['sha256'],'portable_sha256':hashlib.sha256(raw).hexdigest(),'projection':projection,'automatic_restore':automatic_restore,'production_authorized':False}
 
 def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,check,port,evidence=None,php=None,env=None):
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
     sha=lambda b:hashlib.sha256(b).hexdigest()
     inv=json.loads(Path(inventory).read_text());assert inv['schema_profile']=='allocation-crm-v7' and inv['source_commit']==os.environ['GITHUB_SHA']
-    src,dest=targets
+    src,dest,automatic_dest=targets
+    assert (src[3],dest[3],automatic_dest[3])==('sz_crm_clean','sz_crm_restore','sz_crm_auto_restore')
+    assert len({root(t[2]).resolve() for t in targets})==3
     receipt=exercise(package,inventory,[src],request,fields,tablecount,root,check,port=port)
     def client(target,user=None,password=None):
         host,prefix,web,db,mode=target;cfg=fields(db)
@@ -190,7 +196,20 @@ def exercise_crm_zip(package,inventory,targets,request,fields,tablecount,root,ch
     check('CRM independent encrypted restore preserves identity, explicit relationships, ticket and ledger',True)
     worker=None
     if php is not None and env is not None:
-        worker=exercise_worker_v7(root(src[2]),php,env,api,events,request,src[0],path,auth,cfg,check)
+        def restore_automatic(archive,password):
+            assert tablecount(automatic_dest[3])==0 and not root(automatic_dest[2]).exists()
+            expected_sha=sha(archive)
+            assert restore_exercise(automatic_dest,request,fields,tablecount,root,check,archive,password,expected_tables=33)
+            _,automatic_readback,_,_=client(automatic_dest)
+            assert tablecount(automatic_dest[3])==33
+            assert sha((root(automatic_dest[2])/'core/schema.sql').read_bytes())==inv['schema_sha256']
+            assert projection==[automatic_readback('registration/contact-detail',detail(a,ids[0])),automatic_readback('registration/contact-detail',detail(c,ids[1]))]
+            assert history(automatic_readback)==before and history(api)==before
+            assert projection==[api('registration/contact-detail',detail(a,ids[0])),api('registration/contact-detail',detail(c,ids[1]))]
+            assert sha(archive)==expected_sha
+            check('SYS02 same automatic v7 export restored in independent empty database; exact CRM relationships, tickets and ledger readback',True)
+            return {'archive_sha256':expected_sha,'schema':inv['schema_sha256'],'tables':33,'destination':automatic_dest[3],'restored':True,'crm_equal':True,'ticket_ledger_equal':True,'source_unchanged':True}
+        worker=exercise_worker_v7(root(src[2]),php,env,api,events,request,src[0],path,auth,cfg,check,restore_automatic)
         assert history(api)==before and projection==[api('registration/contact-detail',detail(a,ids[0])),api('registration/contact-detail',detail(c,ids[1]))]
     return receipt|{'schema_sha256':inv['schema_sha256'],'independent_identity':True,'explicit_links':True,'acl':True,'historical_unchanged':True,'restored':True,'backup_sha256':sha(backup),'browser_visual':visual,'dense_report':dense_report,'worker_v7':worker}
 
