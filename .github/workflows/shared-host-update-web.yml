@@ -195,6 +195,15 @@ jobs:
           assert json.loads((root/"backup-worker.json").read_text())["status"]=="not_due"
           print("PASS private vault and actual automatic archive receipt")
           PY
+      - name: Disposable ext4 ENOSPC runner capability probe
+        if: matrix.receipt == 'mysql-8.0'
+        run: sudo -E python shared-host/installer/test-enospc-runner.py
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.receipt == 'mysql-8.0'
+        with:
+          name: events-enospc-runner-probe-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/enospc-runner-probe.json
+          if-no-files-found: error
       - name: Secure portable export of automatic backup
         env:
           INSTALL_QA_CONFIG: ${{ runner.temp }}/install-browser.json
