@@ -47,6 +47,12 @@ def ext4_mount(target,label,size=134217728):
     shutil.copytree(target,stage,symlinks=False)
     for p in stage.rglob("*"):
         if p.is_symlink(): block("symlink in disposable private directory")
+    # The original directory is disposable; preserve its bytes in staging,
+    # then empty it before mounting the independent ext4 volume over it.
+    for child in list(target.iterdir()):
+        if child.is_symlink(): block("symlink in disposable mountpoint")
+        if child.is_dir(): shutil.rmtree(child)
+        else: child.unlink()
     target.rmdir();target.mkdir(mode=0o700)
     image=temp/(label+".img");loop=None;mounted=False
     try:
