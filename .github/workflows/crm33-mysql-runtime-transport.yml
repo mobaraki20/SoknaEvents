@@ -1,0 +1,36 @@
+name: CRM33 private-lab public MySQL runtime transport
+on:
+  push:
+    branches: [qa/crm33-upgrade-engine-fingerprints-20261214]
+    paths: ['.github/workflows/crm33-mysql-runtime-transport.yml']
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - run: |
+          set -euo pipefail
+          docker pull mysql:8.0.46
+          mkdir -p "$RUNNER_TEMP/mysql-public"
+          docker image inspect mysql:8.0.46 --format '{{json .RepoDigests}}' > "$RUNNER_TEMP/mysql-public/image-digests.json"
+          docker run --rm --entrypoint bash mysql:8.0.46 -c '
+            set -euo pipefail
+            server=$(command -v mysqld)
+            client=$(command -v mysql)
+            printf "%s\n" "$server" "$client" >&2
+            {
+              printf "%s\n" "$server" "$client"
+              for d in /usr/share/mysql /usr/lib64/mysql/plugin /usr/lib/mysql/plugin /usr/local/mysql/share /usr/local/mysql/lib/plugin; do [ ! -d "$d" ] || printf "%s\n" "$d"; done
+              ldd "$server" "$client" | awk "\$2 == \"=>\" && \$3 ~ /^\// {print \$3}" | grep -vE "/(libc|libm|libpthread|libdl|librt|libresolv|ld-linux)[.-]" || true
+            } | sort -u > /tmp/paths
+            tar -C / -chzf - -T /tmp/paths
+          ' > "$RUNNER_TEMP/mysql-public/runtime.tar.gz"
+          # The transport contains public upstream executables only, no database, checkout, or secrets.
+          sha256sum "$RUNNER_TEMP/mysql-public/runtime.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mysql-8046-public-runtime
+          path: ${{ runner.temp }}/mysql-public
+          retention-days: 7
