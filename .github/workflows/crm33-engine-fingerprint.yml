@@ -1,0 +1,79 @@
+name: CRM33 source-specific engine fingerprint witness
+on:
+  push:
+    branches: [qa/crm33-upgrade-engine-fingerprints-20261214]
+    paths: ['.github/workflows/crm33-engine-fingerprint.yml']
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: mysql-8.0
+            image: mysql:8.0
+          - engine: mariadb-10.6
+            image: mariadb:10.6
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-root-only
+          MYSQL_ROOT_HOST: '%'
+        ports: [3306/tcp]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s --health-timeout 4s --health-retries 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 53ddef3f5b26bcc2e75f543c487da76f34a56e8c
+          persist-credentials: false
+      - env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          DB_PORT: ${{ job.services.db.ports[3306] }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 53ddef3f5b26bcc2e75f543c487da76f34a56e8c
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql
+          cat > "$RUNNER_TEMP/plan.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          require 'shared-host/installer/Installer.php';
+          require 'shared-host/update/MigrationJournal.php';
+          use SoknaEvents\Install\Installer;
+          use SoknaEvents\Update\MigrationJournal as J;
+          if (getenv('SOKNA_DISPOSABLE_DB')!=='YES' || getenv('GITHUB_ACTIONS')!=='true') throw new RuntimeException('fixture only');
+          $base=Installer::canonicalPaymentSchema(file_get_contents('shared-host/phase1/schema.sql'),file_get_contents('shared-host/payment/candidate.sql'));
+          foreach (['sms/candidate.sql','seating/candidate.sql','seating/allocation-candidate.sql'] as $name) $base.="\n".file_get_contents('shared-host/'.$name);
+          $ddl=['ALTER TABLE event_media ADD COLUMN display_text VARCHAR(999) NULL','ALTER TABLE event_media ADD COLUMN display_frame VARCHAR(40) NULL'];
+          $media=rtrim($base)."\n".implode(";\n",$ddl).";\n";
+          $crm=$media.file_get_contents('shared-host/phase1/contact-profiles-migration.sql');
+          $schemas=array_map(fn($s)=>hash('sha256',$s),[$base,$media,$crm]);
+          if ($schemas!==['ae4a1251b85e80bb1cde8412b67bee22c48acf7c5a0bcffa038771f995898a26','8ae8fbf1ff5adff9f4d01ba7de38ea06403e5b3e8706ab03d2a15c1af927870a','51d3298691c9a52240f370dc54b8117e5ea769d82fdff54115688c40ec31d3d3']) throw new RuntimeException('source hashes');
+          $root=new PDO('mysql:host=127.0.0.1;port='.getenv('DB_PORT').';charset=utf8mb4','root','disposable-root-only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+          $version=$root->query('SELECT VERSION()')->fetchColumn();
+          $engine=str_contains(strtolower($version),'mariadb')?'mariadb':'mysql';
+          $method=new ReflectionMethod(Installer::class,'statements');
+          $create=function($name,$schema)use($root,$method,$engine){$root->exec("CREATE DATABASE ".$name." CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");$root->exec("USE ".$name);foreach($method->invoke(null,$schema,$engine) as $sql)$root->exec($sql);return J::fingerprint($root);};
+          $start=$create('crm_probe_source',$base);$fp=$start;$plans=[];
+          foreach([['sokna-events-migration-plan-v1',$ddl,$schemas[0],$schemas[1]], [J::CRM_FORMAT,J::CRM_TABLES,$schemas[1],$schemas[2]]] as [$format,$steps,$from,$to]) {
+           $out=[]; foreach($steps as $sql){$root->exec($sql);$next=J::fingerprint($root);if($next===$fp)throw new RuntimeException('no schema change');$out[]=['sql'=>$sql,'before'=>$fp,'after'=>$next];$fp=$next;}
+           $plans[]=['format'=>$format,'product'=>'sokna-events','from'=>$from,'to'=>$to,'steps'=>$out];
+          }
+          if((int)$root->query('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()')->fetchColumn()!==33)throw new RuntimeException('target table count');
+          if($create('crm_probe_clean',$crm)!==$fp)throw new RuntimeException('target fingerprint differs from clean');
+          echo json_encode(['classification'=>'PUBLIC_SYNTHETIC_ENGINE_FINGERPRINTS_NOT_PRIVATE_PACKAGE_ACCEPTANCE','source_commit'=>'53ddef3f5b26bcc2e75f543c487da76f34a56e8c','runtime_source_commit'=>'96c26c356b9a40a6c88025ba89f053cb7a10a8b1','engine'=>$engine,'version'=>$version,'schemas'=>$schemas,'plans'=>$plans,'target_fingerprint'=>$fp,'target_tables'=>33,'production_authorized'=>false],JSON_PRETTY_PRINT|JSON_THROW_ON_ERROR);
+          PHP
+          mkdir -p "$RUNNER_TEMP/evidence"
+          php8.3 "$RUNNER_TEMP/plan.php" > "$RUNNER_TEMP/evidence/engine-plans.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: crm33-engine-${{ matrix.engine }}
+          path: ${{ runner.temp }}/evidence/engine-plans.json
+          if-no-files-found: error
+          retention-days: 7
