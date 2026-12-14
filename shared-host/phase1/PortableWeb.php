@@ -30,7 +30,7 @@ final class PortableWeb {
    if(\SoknaEvents\Update\ControlAnchor::FORMAT==='sokna-events-control-release-v3'){
     clearstatcache(true,$path);$st=@lstat($path);
     if($st===false)return ['available'=>false,'reason'=>'gateway_unavailable'];
-    $trusted=[4932=>'20399d64b30e35f26d8d663332c1111994bf28e2e763c7dcb62ad9e561751096',5106=>'3a76347815d0e3217ee0fd59375ba2390aea906473ddf3ba1855f2b950ba3ac6'];
+    $trusted=[4932=>'20399d64b30e35f26d8d663332c1111994bf28e2e763c7dcb62ad9e561751096',5106=>'3a76347815d0e3217ee0fd59375ba2390aea906473ddf3ba1855f2b950ba3ac6',7237=>'ca5fdeebdac2ae1e5b237379557ec5c7f261fe43f1e5159b180f9d26bf2f7609'];
     $expected=$trusted[$st['size']]??null;
     if(defined('SOKNA_V3_TRANSFER_SEQUENCE')){
      // A historical transfer has its own installation-bound signed catalog.
