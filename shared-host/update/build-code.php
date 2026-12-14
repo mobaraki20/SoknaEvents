@@ -1,7 +1,31 @@
 <?php
 declare(strict_types=1);
 // Offline factory only. No signing key goes into a deployed package.
-if(PHP_SAPI!=='cli'||!in_array($argc,[7,8],true))throw new RuntimeException('usage: source-core from release sequence secret-key-file output-zip');
+if(PHP_SAPI!=='cli')throw new RuntimeException('factory CLI only');
+if(($argv[1]??null)==='--bundle'){
+ // Reuse the accepted app archives byte-for-byte, with one signed transport catalog.
+ // This candidate mode does not sign or change immutable control packages.
+ if($argc<8||$argc>39)throw new RuntimeException('usage: --bundle target-release target-schema target-sequence secret-key-file output-zip child-zip...');
+ require __DIR__.'/Slots.php';
+ $target=['release'=>$argv[2],'schema'=>$argv[3],'sequence'=>ctype_digit($argv[4])?(int)$argv[4]:0];$keyPath=$argv[5];$output=$argv[6];
+ if(is_link($keyPath)||!is_file($keyPath)||(fileperms($keyPath)&0077)!==0||filesize($keyPath)!==64||file_exists($output)||is_link($output))throw new RuntimeException('factory inputs');
+ $sk=file_get_contents($keyPath);try{
+  $pk=sodium_crypto_sign_publickey_from_secretkey($sk);$entries=[];$paths=[];
+  // Code-only has no DDL plan to supply an engine fingerprint. The offline
+  // factory must explicitly provide witnessed fingerprints by exact child SHA.
+  $mapPath=getenv('SOKNA_BUNDLE_CODE_FINGERPRINTS');$map=[];if($mapPath!==false&&$mapPath!==''){$map=json_decode(file_get_contents($mapPath),true,16,JSON_THROW_ON_ERROR);if(!is_array($map)||array_is_list($map))throw new RuntimeException('code fingerprint inputs');}
+  foreach(array_slice($argv,7) as $p){$hash=hash_file('sha256',$p);$fps=$map[$hash]??[null];if(!is_array($fps)||!array_is_list($fps)||!$fps)throw new RuntimeException('code fingerprint inputs');foreach($fps as $fp){if(isset($map[$hash])&&(!is_string($fp)||!preg_match('/^[a-f0-9]{64}$/D',$fp)))throw new RuntimeException('code fingerprint inputs');$e=\SoknaEvents\Update\CumulativeBundle::describe($p,$pk,$fp);if(isset($map[$hash])&&$e['schema']!==$e['source_schema'])throw new RuntimeException('code fingerprint inputs');$entries[]=$e;$paths[$e['sha256']]=$p;}unset($map[$hash]);}if($map)throw new RuntimeException('unused code fingerprints');
+  $m=\SoknaEvents\Update\CumulativeBundle::manifest($target,$entries);$raw=json_encode($m,JSON_THROW_ON_ERROR);$sig=sodium_crypto_sign_detached(\SoknaEvents\Update\CumulativeBundle::signInput($raw),$sk);
+ }finally{sodium_memzero($sk);}
+ $tmp=$output.'.tmp-'.bin2hex(random_bytes(12));$old=umask(0077);try{
+  $z=new ZipArchive();if($z->open($tmp,ZipArchive::CREATE|ZipArchive::EXCL)!==true)throw new RuntimeException('archive');
+  foreach(['bundle.json'=>$raw,'bundle.sig'=>$sig] as $n=>$v)if(!$z->addFromString($n,$v)||!$z->setCompressionName($n,ZipArchive::CM_STORE)||!$z->setExternalAttributesName($n,ZipArchive::OPSYS_UNIX,0100600<<16))throw new RuntimeException('archive entry');
+  foreach($paths as $hash=>$path){$n=\SoknaEvents\Update\CumulativeBundle::memberName($hash);if(!$z->addFile($path,$n)||!$z->setCompressionName($n,ZipArchive::CM_DEFLATE)||!$z->setExternalAttributesName($n,ZipArchive::OPSYS_UNIX,0100600<<16))throw new RuntimeException('archive entry');}
+  if(!$z->close())throw new RuntimeException('archive close');$verified=\SoknaEvents\Update\CumulativeBundle::open($tmp,$pk);if($verified['manifest']!==$m||file_exists($output)||is_link($output)||!rename($tmp,$output))throw new RuntimeException('publish');
+  echo 'SHA256 '.$verified['archive_sha256'].PHP_EOL;
+ }finally{umask($old);if(is_file($tmp)&&!is_link($tmp))unlink($tmp);}exit;
+}
+if(!in_array($argc,[7,8],true))throw new RuntimeException('usage: source-core from release sequence secret-key-file output-zip');
 require __DIR__.'/Slots.php';
 use SoknaEvents\Update\Slots;
 [$script,$source,$from,$release,$sequence,$keyPath,$output]=$argv;

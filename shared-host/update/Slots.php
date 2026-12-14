@@ -176,14 +176,26 @@ final class Slots {
  private function migrationGuard():void{
   $p=$this->root.'/migration-journal.json';if(file_exists($p)||is_link($p))self::fail('database recovery required');
  }
+ /** The durable receipt is a fence across HTTP/CLI requests. Only the
+  * admitted routine coordinator may load the verified core while it holds the
+  * existing exclusive runtime lock (including historical signed engines). */
+ private static ?string $maintenanceRoot=null;
+ public static function withMaintenanceLock(string $root,$lock,callable $work):mixed{
+  if(self::$maintenanceRoot!==null||!is_resource($lock))self::fail('maintenance_busy');
+  $p=$root.'/runtime.lock';clearstatcache(true,$p);$a=fstat($lock);$b=@lstat($p);
+  if(!$a||!$b||is_link($p)||realpath($p)!==$p||$a['dev']!==$b['dev']||$a['ino']!==$b['ino']||($a['mode']&0170077)!==0100000||!flock($lock,LOCK_EX|LOCK_NB))self::fail('maintenance_busy');
+  self::$maintenanceRoot=$root;
+  try{return $work();}finally{self::$maintenanceRoot=null;}
+ }
  public function activeCore():string{
   $this->migrationGuard();
+  if(self::$maintenanceRoot!==$this->root&&CumulativeRun::pending($this->root))self::fail('maintenance pending');
   $s=$this->state();if(!in_array($s['phase'],['ready','staged'],true))self::fail('maintenance pending');
   $v=$this->verifySlot($s['current'],$s['schema']);if($v['sequence']!==$s['sequence'])self::fail('slot sequence');return $v['path'];
  }
  /** Open and validate the same signed archive contract for preview and staging.
   * No extraction, state change, or high-water consumption in this function. */
- private function archiveContract(ZipArchive $z,array $s):array{
+ private function archiveContract(ZipArchive $z,array $s,bool $resumeOrphan=false):array{
   if($z->numFiles<count(self::CORE_FILES)+2||$z->numFiles>self::MAX_FILES)self::fail('archive file set');
   $raw=$z->getFromName('manifest.json',65537);$sig=$z->getFromName('manifest.sig',65);
   if(!is_string($raw)||strlen($raw)>65536||!is_string($sig))self::fail('manifest');
@@ -191,7 +203,11 @@ final class Slots {
   if($m['from']!==$s['current']||$m['sequence']<=$s['high_water']||($m['mode']==='migration'?$m['source_schema']:$m['schema'])!==$s['schema']||$m['release']==='baseline')self::fail('incompatible source or schema');
   if(isset($m['components'])&&!is_file($this->root.'/baseline-components.json'))self::fail('component loader required');
   if(!isset($m['components'])&&$s['current']!=='baseline'&&isset($this->candidateManifest($s['current'])['components']))self::fail('complete component bundle required');
-  $dest=$this->base.'/'.$m['release'];if(file_exists($dest)||is_link($dest))self::fail('release exists');
+  $dest=$this->base.'/'.$m['release'];if(file_exists($dest)||is_link($dest)){
+   // Only an already confirmed cumulative job may reconcile a crash after the
+   // verified directory rename and before the high-water/state publication.
+   if(!$resumeOrphan||is_link($dest)||$this->candidateManifest($m['release'])!==$m||self::read($dest.'/manifest.json')!==$raw||self::read($dest.'/manifest.sig',64)!==$sig)self::fail('release exists');
+  }
   $expected=['manifest.json'=>strlen($raw),'manifest.sig'=>strlen($sig)];foreach($m['files'] as $n=>$r)$expected['core/'.$n]=$r['bytes'];
   foreach($m['components']??[] as $kind=>$catalog)foreach($catalog as $n=>$r)$expected[$kind.'/'.$n]=$r['bytes'];
   if($z->numFiles!==count($expected))self::fail('archive file set');
@@ -212,11 +228,11 @@ final class Slots {
   $z=new ZipArchive();if($z->open($zip,ZipArchive::RDONLY)!==true)self::fail('archive');return $z;
  }
  /** Caller holds the runtime lock. Inspection is deliberately read-only; stage rechecks everything. */
- public function inspect(string $zip,?callable $migrationCheck=null):array{
+ public function inspect(string $zip,?callable $migrationCheck=null,bool $resumeOrphan=false):array{
   $this->migrationGuard();$s=$this->state();if($s['phase']!=='ready')self::fail('pending update');
   $this->activeCore();$z=$this->archiveOpen($zip);
   try{
-   [$m,$raw]=$this->archiveContract($z,$s);$identity=null;$routine=false;$migrationAbi=false;$targetSchema=null;$migration=null;
+   [$m,$raw]=$this->archiveContract($z,$s,$resumeOrphan);$identity=null;$routine=false;$migrationAbi=false;$targetSchema=null;$migration=null;
    foreach($m['files'] as $n=>$r){$data=self::archiveMember($z,'core/'.$n,$r);if($n==='Installer.php')$identity=self::sourceIdentity($data);if($n==='schema.sql')$targetSchema=$data;}
    foreach($m['components']??[] as $kind=>$catalog)foreach($catalog as $n=>$r){$data=self::archiveMember($z,$kind.'/'.$n,$r);if($kind==='engine'&&$n==='Control.php'){$routine=preg_match('/^ public const ROUTINE_ABI=1;$/m',$data)===1;$migrationAbi=preg_match('/^ public const ROUTINE_MIGRATION_ABI=1;$/m',$data)===1;}}
    if(isset($m['product_version'])&&$identity!==['product_version'=>$m['product_version'],'build_id'=>$m['build_id']])self::fail('product identity');
@@ -225,12 +241,30 @@ final class Slots {
    return ['from'=>$m['from'],'release'=>$m['release'],'sequence'=>$m['sequence'],'mode'=>$m['mode'],'schema'=>$m['schema'],'identity'=>$identity,'archive_sha256'=>$digest,'components'=>isset($m['components']),'routine_abi'=>$routine,'migration_abi'=>$migrationAbi,'migration'=>$migration,'manifest_sha256'=>hash('sha256',$raw)];
   }finally{$z->close();}
  }
+ /** Preflight a future child against the projected state, not a fabricated DB.
+  * All bytes and the signed narrow DDL contract use the existing validator.
+  * Live DB equality is rechecked by routineInspect immediately before staging. */
+ public function inspectPlanned(string $zip,array $projected):array{
+  $z=$this->archiveOpen($zip);try{
+   [$m,$raw]=$this->archiveContract($z,$projected);$schema=null;
+   foreach($m['files'] as $n=>$r){$v=self::archiveMember($z,'core/'.$n,$r);if($n==='schema.sql')$schema=$v;if($n==='Installer.php'&&isset($m['product_version'])&&self::sourceIdentity($v)!==['product_version'=>$m['product_version'],'build_id'=>$m['build_id']])self::fail('product identity');}
+   if(!isset($m['components']))self::fail('routine incompatible');
+   foreach($m['components'] as $kind=>$catalog)foreach($catalog as $n=>$r){$v=self::archiveMember($z,$kind.'/'.$n,$r);if($kind==='engine'&&$n==='Control.php'&&(!preg_match('/^ public const ROUTINE_ABI=1;$/m',$v)||($m['mode']==='migration'&&!preg_match('/^ public const ROUTINE_MIGRATION_ABI=1;$/m',$v))))self::fail('routine incompatible');}
+   return ['manifest'=>$m,'schema'=>$schema,'manifest_sha256'=>hash('sha256',$raw)];
+  }finally{$z->close();}
+ }
  /** Caller holds the same exclusive runtime.lock used by every writer. */
- public function stage(string $zip):array{
+ public function stage(string $zip,bool $resumeOrphan=false):array{
   $this->migrationGuard();$s=$this->state();if($s['phase']!=='ready')self::fail('pending update');
   $z=$this->archiveOpen($zip);$work=null;
   try{
-   [$m,$raw,$sig,$dest]=$this->archiveContract($z,$s);
+   [$m,$raw,$sig,$dest]=$this->archiveContract($z,$s,$resumeOrphan);
+   if($resumeOrphan&&is_dir($dest)){
+    // Validate incoming bytes as well as the previously renamed verified directory.
+    foreach($m['files'] as $n=>$r)self::archiveMember($z,'core/'.$n,$r);
+    foreach($m['components']??[] as $kind=>$catalog)foreach($catalog as $n=>$r)self::archiveMember($z,$kind.'/'.$n,$r);
+    $s['candidate']=$m['release'];$s['phase']='staged';$s['high_water']=$m['sequence'];$this->writeState($s);return $s;
+   }
    $work=$this->base.'/.stage-'.bin2hex(random_bytes(16));if(!mkdir($work,0700)||!mkdir($work.'/core',0700))self::fail('stage directory');
    foreach($m['files'] as $n=>$r){$data=self::archiveMember($z,'core/'.$n,$r);self::put($work.'/core/'.$n,$data);}
    foreach($m['components']??[] as $kind=>$catalog){
@@ -240,7 +274,7 @@ final class Slots {
    if(isset($m['components']))$this->componentSet($work,$m['components']);
    self::put($work.'/manifest.json',$raw);self::put($work.'/manifest.sig',$sig);$this->verifyFiles($work.'/core',$m['files']);
    if(isset($m['product_version'])&&self::coreIdentity($work.'/core')!==['product_version'=>$m['product_version'],'build_id'=>$m['build_id']])self::fail('product identity');
-   if(!rename($work,$dest))self::fail('stage publish');$work=null;
+   if(!rename($work,$dest))self::fail('stage publish');$work=null;$d=@fopen($this->base,'r');if($d){@fsync($d);fclose($d);}
    $s['candidate']=$m['release'];$s['phase']='staged';$s['high_water']=$m['sequence'];$this->writeState($s);return $s;
   }finally{$z->close();if($work!==null&&is_dir($work)){foreach([...self::CORE_FILES,...self::CUSTOMER_FILES,...self::DELIVERY_FILES] as $n)if(is_file($work.'/core/'.$n))unlink($work.'/core/'.$n);foreach(['manifest.json','manifest.sig'] as $n)if(is_file($work.'/'.$n))unlink($work.'/'.$n);if(is_dir($work.'/core'))rmdir($work.'/core');foreach(['ui'=>self::UI_FILES,'engine'=>self::ENGINE_FILES] as $kind=>$names){if(is_dir($work.'/'.$kind)){foreach($names as $n)if(is_file($work.'/'.$kind.'/'.$n))unlink($work.'/'.$kind.'/'.$n);rmdir($work.'/'.$kind);}}rmdir($work);}}
  }
@@ -289,5 +323,241 @@ final class Slots {
   if($s['phase']==='ready'&&$s['current']===$m['release']&&$s['schema']===$m['schema']&&$s['sequence']===$m['sequence']&&$s['previous']===null&&$s['recovery']===$j['recovery'])return $s;
   if($s['phase']!=='staged'||$s['candidate']!==$m['release']||$s['current']!==$m['from']||$s['schema']!==$j['from']||$s['high_water']!==$m['sequence'])self::fail('migration publication contract');
   $s['current']=$m['release'];$s['previous']=null;$s['sequence']=$m['sequence'];$s['schema']=$m['schema'];$s['phase']='ready';$s['candidate']=null;$s['recovery']=$j['recovery'];$this->writeState($s);return $s;
+ }
+}
+
+/** Candidate cumulative transport. The authenticated catalog selects a sequence of
+ * existing signed migration archives; it never stages, migrates, or alters trust.
+ * The routine dispatcher must still call Slots::inspect/stage and the existing
+ * migration journal for every chosen member. No site identifier is in this format. */
+final class CumulativeBundle {
+ public const FORMAT='sokna-events-cumulative-migration-v1';
+ private const DOMAIN="sokna-events-cumulative-migration-v1\0";
+ private const MAX_ARCHIVE=33554432;
+ private const MAX_MEMBERS=32;
+ private const MAX_MANIFEST=65536;
+ private static function fail():never{throw new RuntimeException('cumulative bundle incompatible');}
+ private static function exact(array $v,array $keys):void{$a=array_keys($v);sort($a);sort($keys);if($a!==$keys)self::fail();}
+ private static function doc(string $raw):array{$v=json_decode($raw,true,32,JSON_THROW_ON_ERROR);if(!is_array($v)||array_is_list($v))self::fail();return $v;}
+ private static function hash(mixed $v):string{if(!is_string($v)||!preg_match('/^[a-f0-9]{64}$/D',$v))self::fail();return $v;}
+ private static function id(mixed $v):string{if(!is_string($v)||!preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/D',$v))self::fail();return $v;}
+ private static function seq(mixed $v,int $min=1):int{if(!is_int($v)||$v<$min||$v>2147483647)self::fail();return $v;}
+ private static function pk(string $v):void{if(strlen($v)!==SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES)self::fail();}
+ private static function archive(string $path):ZipArchive{
+  clearstatcache(true,$path);if(!is_file($path)||is_link($path)||filesize($path)<1||filesize($path)>self::MAX_ARCHIVE)self::fail();
+  $z=new ZipArchive();if($z->open($path,ZipArchive::RDONLY)!==true)self::fail();return $z;
+ }
+ private static function bytes(ZipArchive $z,string $name,int $len):string{
+  $v=$z->getFromName($name,$len+1);if(!is_string($v)||strlen($v)!==$len)self::fail();return $v;
+ }
+ private static function signed(ZipArchive $z,string $name,string $sigName,string $pk,string $domain=''):array{
+  $s=$z->statName($name);if(!$s||$s['size']<1||$s['size']>self::MAX_MANIFEST)self::fail();
+  $raw=self::bytes($z,$name,$s['size']);$sig=self::bytes($z,$sigName,64);
+  if(!sodium_crypto_sign_verify_detached($sig,$domain.$raw,$pk))self::fail();return [self::doc($raw),$raw];
+ }
+ /** Read route metadata from the authenticated child, not from a filename or UI.
+  * Full payload, PHP, DDL and DB checks remain in Slots/MigrationControl. */
+ public static function describe(string $path,string $pk,?string $codeFingerprint=null):array{
+  self::pk($pk);$z=self::archive($path);
+  try{
+   if($z->numFiles<3||$z->numFiles>Slots::MAX_FILES)self::fail();$seen=[];
+   for($i=0;$i<$z->numFiles;$i++){$s=$z->statIndex($i);if(!$s||isset($seen[$s['name']]))self::fail();$seen[$s['name']]=true;}
+   [$m,$raw]=self::signed($z,'manifest.json','manifest.sig',$pk);
+   if(($m['format']??null)!==Slots::FORMAT||($m['product']??null)!=='sokna-events'||!in_array($m['mode']??null,['migration','code-only'],true))self::fail();
+   $migration=$m['mode']==='migration';if($migration&&(!is_string($m['plan']??null)||strlen($m['plan'])>self::MAX_MANIFEST||!is_string($m['plan_sig']??null)))self::fail();
+   if(!$migration&&($codeFingerprint===null||isset($m['plan'])||isset($m['plan_sig'])||isset($m['source_schema'])))self::fail();
+   $from=self::id($m['from']??null);$release=self::id($m['release']??null);$sequence=self::seq($m['sequence']??null);$target=self::hash($m['schema']??null);$source=$migration?self::hash($m['source_schema']??null):$target;
+   // Refuse to wrap even a correctly signed manifest with altered payload bytes.
+   // Catalog identity is the existing Slots allowlist, not a new runtime inventory.
+   if(!is_array($m['files']??null)||!is_array($m['components']??null))self::fail();
+   Slots::coreCatalog(array_keys($m['files']));self::exact($m['components'],['ui','engine']);
+   self::exact($m['components']['ui'],Slots::UI_FILES);self::exact($m['components']['engine'],Slots::ENGINE_FILES);
+   $expected=['manifest.json'=>strlen($raw),'manifest.sig'=>64];$catalog=[];$sum=0;
+   foreach(['core'=>$m['files'],'ui'=>$m['components']['ui'],'engine'=>$m['components']['engine']] as $kind=>$files)foreach($files as $n=>$r){
+    if(!is_array($r))self::fail();self::exact($r,['bytes','sha256']);self::hash($r['sha256']);if(!is_int($r['bytes'])||$r['bytes']<1||($sum+=$r['bytes'])>Slots::MAX_BYTES)self::fail();
+    $name=$kind.'/'.$n;$expected[$name]=$r['bytes'];$catalog[$name]=$r;
+   }
+   if(($m['files']['schema.sql']['sha256']??null)!==$target||$z->numFiles!==count($expected))self::fail();
+   for($i=0;$i<$z->numFiles;$i++){$st=$z->statIndex($i);$name=$st['name'];if(!isset($expected[$name])||$st['size']!==$expected[$name]||$st['comp_method']!==ZipArchive::CM_STORE||$st['comp_size']!==$st['size']||!$z->getExternalAttributesIndex($i,$os,$attr)||($os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000))self::fail();}
+   foreach($catalog as $name=>$r){$data=self::bytes($z,$name,$r['bytes']);if(!hash_equals($r['sha256'],hash('sha256',$data)))self::fail();unset($data);}
+
+   if($from===$release||$release==='baseline'||($migration&&$source===$target))self::fail();
+   if(!$migration){$fp=self::hash($codeFingerprint);return ['from'=>$from,'release'=>$release,'sequence'=>$sequence,'source_schema'=>$source,'schema'=>$target,'before'=>$fp,'after'=>$fp,'manifest_sha256'=>hash('sha256',$raw),'bytes'=>filesize($path),'sha256'=>hash_file('sha256',$path)];}
+   $ps=base64_decode($m['plan_sig'],true);if(!is_string($ps)||strlen($ps)!==64||!sodium_crypto_sign_verify_detached($ps,$m['plan'],$pk))self::fail();
+   $plan=self::doc($m['plan']);if(($plan['product']??null)!=='sokna-events'||($plan['from']??null)!==$source||($plan['to']??null)!==$target||!is_array($plan['steps']??null)||!array_is_list($plan['steps'])||count($plan['steps'])<1||count($plan['steps'])>128)self::fail();
+   $before=null;$after=null;foreach($plan['steps'] as $step){if(!is_array($step))self::fail();$a=self::hash($step['before']??null);$b=self::hash($step['after']??null);if($a===$b||($after!==null&&$a!==$after))self::fail();$before??=$a;$after=$b;}
+   return ['from'=>$from,'release'=>$release,'sequence'=>$sequence,'source_schema'=>$source,'schema'=>$target,'before'=>$before,'after'=>$after,'manifest_sha256'=>hash('sha256',$raw),'bytes'=>filesize($path),'sha256'=>hash_file('sha256',$path)];
+  }finally{$z->close();}
+ }
+ public static function manifest(array $target,array $entries):array{
+  self::exact($target,['release','schema','sequence']);self::id($target['release']);self::hash($target['schema']);self::seq($target['sequence']);
+  if($target['release']==='baseline'||count($entries)<1||count($entries)>self::MAX_MEMBERS||!array_is_list($entries))self::fail();$seen=[];$sum=0;
+  foreach($entries as $e){if(!is_array($e))self::fail();self::exact($e,['from','release','sequence','source_schema','schema','before','after','manifest_sha256','bytes','sha256']);
+   foreach(['from','release'] as $k)self::id($e[$k]);foreach(['source_schema','schema','before','after','manifest_sha256','sha256'] as $k)self::hash($e[$k]);
+   if(!is_int($e['bytes'])||$e['bytes']<1||($sum+=$e['bytes'])>self::MAX_ARCHIVE||self::seq($e['sequence'])>$target['sequence']||$e['from']===$e['release']||(($e['source_schema']===$e['schema'])!==($e['before']===$e['after'])) )self::fail();if(isset($seen[$e['sha256']])){if($e['source_schema']!==$e['schema'])self::fail();foreach($seen[$e['sha256']] as $prior){if($prior['before']===$e['before']||array_diff_key($prior,['before'=>true,'after'=>true])!==array_diff_key($e,['before'=>true,'after'=>true]))self::fail();}}$seen[$e['sha256']][]=$e;
+  }
+  return ['format'=>self::FORMAT,'product'=>'sokna-events','target'=>$target,'packages'=>$entries];
+ }
+ /** No guessing engine version: live fingerprint identifies the exact DDL family.
+  * Must be called under the existing runtime lock, with verified ready state.
+  * Build the entire unique route before any mutation. Never skip a high-water. */
+ public static function route(array $manifest,array $state,string $fingerprint):array{
+  $target=$manifest['target'];$from=self::id($state['current']??null);$schema=self::hash($state['schema']??null);$fp=self::hash($fingerprint);$seq=self::seq($state['sequence']??null,0);$hw=self::seq($state['high_water']??null,0);
+  if(($state['phase']??null)!=='ready'||!array_key_exists('candidate',$state)||$state['candidate']!==null||$hw<$seq)self::fail();$route=[];
+  for($i=0;$i<=self::MAX_MEMBERS;$i++){
+   if($from===$target['release']&&$schema===$target['schema']&&$seq===$target['sequence']){
+    // An already-completed bundle is a no-op only at a known final fingerprint.
+    foreach($manifest['packages'] as $e)if($e['release']===$from&&$e['schema']===$schema&&$e['sequence']===$seq&&$e['after']===$fp)return $route;self::fail();
+   }
+   $matches=[];foreach($manifest['packages'] as $e)if($e['from']===$from&&$e['source_schema']===$schema&&$e['before']===$fp&&$e['sequence']>$hw)$matches[]=$e;
+   if(count($matches)!==1)self::fail();$e=$matches[0];$route[]=$e;$from=$e['release'];$schema=$e['schema'];$fp=$e['after'];$hw=$seq=$e['sequence'];
+  }self::fail();
+ }
+ public static function memberName(string $hash):string{return 'packages/'.self::hash($hash).'.zip';}
+ public static function signInput(string $raw):string{return self::DOMAIN.$raw;}
+ /** A selected member remains a normal signed archive. Temporary stream is 0600
+  * and automatically removed; caller closes it in finally. Never extract paths. */
+ public static function member(ZipArchive $z,array $e){
+  $data=self::bytes($z,self::memberName($e['sha256']),$e['bytes']);if(!hash_equals($e['sha256'],hash('sha256',$data)))self::fail();
+  $f=tmpfile();if(!$f)self::fail();try{if(fwrite($f,$data)!==strlen($data)||!fflush($f))self::fail();$p=stream_get_meta_data($f)['uri'];if(!is_file($p)||is_link($p)||(fileperms($p)&0077)!==0)self::fail();return $f;}catch(Throwable $x){fclose($f);throw $x;}
+ }
+ /** Authenticate outer catalog, exact file set, size limits, all child hashes and
+  * their signed route identities. Return no private data and perform no writes
+  * except short-lived private temporary streams. */
+ public static function open(string $path,string $pk):array{
+  self::pk($pk);$z=self::archive($path);
+  try{
+   if($z->numFiles<3||$z->numFiles>self::MAX_MEMBERS+2)self::fail();$actual=[];
+   for($i=0;$i<$z->numFiles;$i++){$s=$z->statIndex($i);if(!$s||isset($actual[$s['name']])||!in_array($s['comp_method'],[ZipArchive::CM_STORE,ZipArchive::CM_DEFLATE],true)||!$z->getExternalAttributesIndex($i,$os,$attr)||($os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000))self::fail();$actual[$s['name']]=$s['size'];}
+   [$m,$raw]=self::signed($z,'bundle.json','bundle.sig',$pk,self::DOMAIN);self::exact($m,['format','product','target','packages']);if($m['format']!==self::FORMAT||$m['product']!=='sokna-events'||!is_array($m['target'])||!is_array($m['packages']))self::fail();self::manifest($m['target'],$m['packages']);
+   $expected=['bundle.json'=>strlen($raw),'bundle.sig'=>64];foreach($m['packages'] as $e)$expected[self::memberName($e['sha256'])]=$e['bytes'];ksort($expected);ksort($actual);if($expected!==$actual)self::fail();
+   foreach($m['packages'] as $e){$f=self::member($z,$e);try{if(self::describe(stream_get_meta_data($f)['uri'],$pk,$e['before'])!==$e)self::fail();}finally{fclose($f);}}
+   // No incomplete/dangling/ambiguous route may be shipped, even for an unused origin.
+   foreach($m['packages'] as $e)self::route($m,['current'=>$e['from'],'schema'=>$e['source_schema'],'sequence'=>0,'high_water'=>0,'phase'=>'ready','candidate'=>null],$e['before']);
+   return ['manifest'=>$m,'archive_sha256'=>hash_file('sha256',$path)];
+  }finally{$z->close();}
+ }
+}
+/** Durable chain receipt around existing Slots and MigrationJournal; no alternative
+ * migration engine. The archive is private, immutable by protocol, and reopened
+ * against its signed catalog. Every boundary is inferred from the real release
+ * state, not a stored progress counter. Caller holds the existing runtime lock. */
+final class CumulativeRun {
+ private const RECEIPT='routine-cumulative.json';
+ private const MAX_ARCHIVE=33554432;
+ private static function fail():never{throw new RuntimeException('cumulative receipt');}
+ private static function hash(mixed $x):string{if(!is_string($x)||!preg_match('/^[a-f0-9]{64}$/D',$x))self::fail();return $x;}
+ private static function dir(string $p):void{clearstatcache(true,$p);if(!is_dir($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0)self::fail();}
+ private static function file(string $p,int $max):void{clearstatcache(true,$p);if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>$max)self::fail();}
+ private static function exact(array $x,array $keys):void{$a=array_keys($x);sort($a);sort($keys);if($a!==$keys)self::fail();}
+ private static function atomic(string $p,string $bytes):void{
+  $t=$p.'.tmp-'.bin2hex(random_bytes(16));$old=umask(0077);try{$h=fopen($t,'xb');}finally{umask($old);}if(!$h)self::fail();
+  try{try{for($i=0,$n=strlen($bytes);$i<$n;){$w=fwrite($h,substr($bytes,$i));if(!$w)self::fail();$i+=$w;}if(!fflush($h)||!fsync($h))self::fail();}finally{fclose($h);}
+   if(is_link($p)||!rename($t,$p))self::fail();$d=@fopen(dirname($p),'r');if($d){@fsync($d);fclose($d);}
+  }finally{if(is_file($t)&&!is_link($t))unlink($t);}
+ }
+ /** A new immutable gateway may upload once. The authenticated inspect request
+  * stores only a private preview, not an admitted update. Confirmation repeats
+  * full route inspection and binds the exact archive and current session. */
+ public static function rememberPreview(string $root,string $archive,string $sha,string $csrf):void{
+  self::dir($root);self::hash($sha);$bytes=file_get_contents($archive,false,null,0,self::MAX_ARCHIVE+1);if(!is_string($bytes)||strlen($bytes)>self::MAX_ARCHIVE||hash('sha256',$bytes)!==$sha)self::fail();
+  self::atomic($root.'/routine-preview.zip',$bytes);unset($bytes);self::atomic($root.'/routine-preview.json',json_encode(['archive_sha256'=>$sha,'session'=>hash('sha256',$csrf),'expires'=>time()+1800],JSON_THROW_ON_ERROR));
+ }
+ public static function previewPath(string $root,string $sha,string $csrf):string{
+  self::hash($sha);self::file($root.'/routine-preview.json',4096);$r=json_decode(file_get_contents($root.'/routine-preview.json'),true,8,JSON_THROW_ON_ERROR);if(!is_array($r))self::fail();self::exact($r,['archive_sha256','session','expires']);if($r['archive_sha256']!==$sha||!hash_equals(hash('sha256',$csrf),$r['session'])||!is_int($r['expires'])||$r['expires']<time()||$r['expires']>time()+1800)self::fail();$p=$root.'/routine-preview.zip';self::file($p,self::MAX_ARCHIVE);if(hash_file('sha256',$p)!==$sha)self::fail();return $p;
+ }
+ public static function forgetPreview(string $root):void{foreach(['routine-preview.json','routine-preview.zip'] as $n){$p=$root.'/'.$n;if(is_file($p)&&!is_link($p)&&realpath($p)===$p)@unlink($p);}}
+ public static function publicKey(string $root):string{
+  $p=$root.'/release-trust.pub';self::file($p,256);$v=trim(file_get_contents($p));$pk=base64_decode($v,true);if(!is_string($pk)||strlen($pk)!==32||base64_encode($pk)!==$v)self::fail();return $pk;
+ }
+ public static function isBundle(string $path):bool{
+  $z=new ZipArchive();if($z->open($path,ZipArchive::RDONLY)!==true)return false;try{return $z->locateName('bundle.json')!==false||$z->locateName('bundle.sig')!==false;}finally{$z->close();}
+ }
+ public static function withMember(string $path,array $e,callable $f):mixed{
+  $z=new ZipArchive();if($z->open($path,ZipArchive::RDONLY)!==true)self::fail();try{$h=CumulativeBundle::member($z,$e);try{return $f(stream_get_meta_data($h)['uri']);}finally{fclose($h);}}finally{$z->close();}
+ }
+ public static function origin(array $s,string $fp):array{
+  return ['current'=>$s['current'],'schema'=>$s['schema'],'sequence'=>$s['sequence'],'high_water'=>$s['high_water'],'phase'=>$s['phase'],'candidate'=>$s['candidate'],'fingerprint'=>self::hash($fp)];
+ }
+ /** Confirm exact path as well as the outer hash, including consumed high-water. */
+ public static function confirmation(array $origin,array $route,array $target):string{
+  return $target['release'].':'.hash('sha256',json_encode([$origin,array_column($route,'sha256'),$target],JSON_THROW_ON_ERROR));
+ }
+ public static function create(string $root,string $archive,array $opened,array $origin,array $route):array{
+  self::dir($root);if(!$route||($opened['archive_sha256']??null)!==hash_file('sha256',$archive)||CumulativeBundle::route($opened['manifest'],$origin,$origin['fingerprint'])!==$route)self::fail();
+  $prev=self::read($root);if($prev!==null){if($prev['outcome']===null)self::fail();self::retire($root);}
+  $id=bin2hex(random_bytes(16));$dir=$root.'/routine-chain-'.$id;if(!mkdir($dir,0700))self::fail();
+  $bytes=file_get_contents($archive,false,null,0,self::MAX_ARCHIVE+1);if(!is_string($bytes)||strlen($bytes)>self::MAX_ARCHIVE||hash('sha256',$bytes)!==$opened['archive_sha256'])self::fail();
+  self::atomic($dir.'/archive.zip',$bytes);unset($bytes);
+  $r=['format'=>1,'id'=>$id,'archive_sha256'=>$opened['archive_sha256'],'origin'=>$origin,'target'=>$opened['manifest']['target'],'members'=>array_column($route,'sha256'),'started_at'=>time(),'recovery'=>null,'outcome'=>null];
+  // Receipt publication is the commit point. An unreferenced dir after a crash is inert.
+  self::save($root,$r);return self::read($root);
+ }
+ public static function retire(string $root):void{$r=self::read($root);if($r===null)return;if($r['outcome']===null)self::fail();$copy=$r;unset($copy['archive'],$copy['route']);self::atomic(dirname($r['archive']).'/receipt.json',json_encode($copy,JSON_THROW_ON_ERROR));if(!unlink($root.'/'.self::RECEIPT))self::fail();}
+ private static function save(string $root,array $r):void{unset($r['archive'],$r['route']);self::atomic($root.'/'.self::RECEIPT,json_encode($r,JSON_THROW_ON_ERROR));}
+ private static function receipt(string $root):?array{
+  $p=$root.'/'.self::RECEIPT;if(!file_exists($p)&&!is_link($p))return null;self::dir($root);self::file($p,65536);
+  $r=json_decode(file_get_contents($p),true,16,JSON_THROW_ON_ERROR);if(!is_array($r))self::fail();self::exact($r,['format','id','archive_sha256','origin','target','members','started_at','recovery','outcome']);
+  if($r['format']!==1||!is_string($r['id'])||!preg_match('/^[a-f0-9]{32}$/D',$r['id'])||!is_int($r['started_at'])||$r['started_at']<1||!in_array($r['outcome'],[null,'complete','cancelled'],true)||!is_array($r['origin'])||!is_array($r['members'])||!array_is_list($r['members'])||!$r['members'])self::fail();
+  self::exact($r['origin'],['current','schema','sequence','high_water','phase','candidate','fingerprint']);self::hash($r['origin']['fingerprint']);self::hash($r['archive_sha256']);
+  if($r['recovery']!==null){if(!is_array($r['recovery']))self::fail();self::exact($r['recovery'],['name','sha256']);self::hash($r['recovery']['sha256']);if(!is_string($r['recovery']['name'])||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$r['recovery']['name']))self::fail();}
+  return $r;
+ }
+ /** Read only the small private journal for ordinary runtime admission. The
+  * coordinator still verifies the full signed archive on every update action. */
+ public static function pending(string $root):bool{
+  $r=self::receipt($root);return $r!==null&&$r['outcome']===null;
+ }
+ public static function read(string $root):?array{
+  $r=self::receipt($root);if($r===null)return null;
+  $dir=$root.'/routine-chain-'.$r['id'];self::dir($dir);$archive=$dir.'/archive.zip';self::file($archive,self::MAX_ARCHIVE);if(hash_file('sha256',$archive)!==$r['archive_sha256'])self::fail();
+  $opened=CumulativeBundle::open($archive,self::publicKey($root));if($opened['manifest']['target']!==$r['target'])self::fail();$route=CumulativeBundle::route($opened['manifest'],$r['origin'],$r['origin']['fingerprint']);if(array_column($route,'sha256')!==$r['members'])self::fail();
+  return $r+['archive'=>$archive,'route'=>$route];
+ }
+ public static function finish(string $root,array $r,string $outcome):void{
+  if($r['outcome']!==null||!in_array($outcome,['complete','cancelled'],true))self::fail();$r['outcome']=$outcome;self::save($root,$r);$copy=$r;unset($copy['archive'],$copy['route']);self::atomic(dirname($r['archive']).'/receipt.json',json_encode($copy,JSON_THROW_ON_ERROR));
+ }
+ /** Return boundary/pending/complete only on exact identity and sequence. A
+  * consumed sequence with source still active is never restaged. DDL intent
+  * is handed to the existing journal reconciliation fence, never retried. */
+ public static function position(array $r,array $s,?array $j,?string $fp):array{
+  if($r['outcome']!==null)return ['kind'=>$r['outcome'],'index'=>null];
+  $old=$r['origin'];$route=$r['route'];
+  foreach($route as $i=>$e){
+   $atSource=$s['current']===$e['from']&&$s['schema']===$e['source_schema']&&$s['sequence']===$old['sequence'];
+   if($atSource&&$s['phase']==='ready'&&$s['candidate']===null&&$j===null){
+    if($s['high_water']!==$old['high_water']||$fp!==$e['before'])return ['kind'=>'blocked','index'=>$i];
+    return ['kind'=>'boundary','index'=>$i];
+   }
+   $published=$j!==null&&($j['phase']??null)==='schema_complete'&&$s['phase']==='ready'&&$s['candidate']===null&&$s['current']===$e['release']&&$s['schema']===$e['schema']&&$s['sequence']===$e['sequence']&&$s['high_water']===$e['sequence'];
+   if(($atSource&&in_array($s['phase'],['staged','probing'],true)&&$s['candidate']===$e['release']&&$s['high_water']===$e['sequence'])||$published){
+    if($j!==null&&(!in_array($j['phase']??null,['checkpoint','schema_complete'],true)||($j['context']['candidate']??null)!==$e['release']||($j['context']['sequence']??null)!==$e['sequence']))return ['kind'=>'blocked','index'=>$i];
+    return ['kind'=>'child','index'=>$i];
+   }
+   $old=['sequence'=>$e['sequence'],'high_water'=>$e['sequence']];
+  }
+  $last=$route[count($route)-1];if($j===null&&$s['phase']==='ready'&&$s['candidate']===null&&$s['current']===$last['release']&&$s['schema']===$last['schema']&&$s['sequence']===$last['sequence']&&$s['high_water']===$last['sequence']&&$fp===$last['after'])return ['kind'=>'complete','index'=>count($route)];
+  return ['kind'=>'blocked','index'=>null];
+ }
+ public static function childReceipt(array $r,array $e):array{
+  return ['id'=>$r['id'],'from'=>$e['from'],'release'=>$e['release'],'sequence'=>$e['sequence'],'manifest_sha256'=>$e['manifest_sha256'],'archive_sha256'=>$e['sha256'],'started_at'=>$r['started_at']];
+ }
+ /** Hold the original encrypted backup and sidecar outside the old runtime's
+  * rolling retention catalog. Copy uses a private, fsynced temporary file. This is not a new backup format. */
+ public static function pin(string $root,array $r,array $pin):void{
+  $name=$pin['name']??null;$hash=self::hash($pin['sha256']??null);if(!is_string($name)||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$name))self::fail();
+  if($r['recovery']!==null){self::checkPin($r);return;}
+  $src=$root.'/backups/'.$name;self::file($src,PHP_INT_MAX);self::file($src.'.json',65536);$receipt=json_decode(file_get_contents($src.'.json'),true,16,JSON_THROW_ON_ERROR);
+  if(($receipt['name']??null)!==$name||($receipt['sha256']??null)!==$hash||($receipt['verified']??null)!==true||($receipt['kind']??null)!=='recovery'||($receipt['schema']??null)!==$r['origin']['schema']||($receipt['bytes']??null)!==filesize($src)||hash_file('sha256',$src)!==$hash)self::fail();
+  $dest=dirname($r['archive']).'/'.$name;if(!file_exists($dest)&&!is_link($dest)){
+   $tmp=$dest.'.tmp-'.bin2hex(random_bytes(16));$old=umask(0077);try{$out=fopen($tmp,'xb');}finally{umask($old);}if(!$out)self::fail();
+   try{try{$in=fopen($src,'rb');if(!$in)self::fail();try{if(stream_copy_to_stream($in,$out)!==filesize($src)||!fflush($out)||!fsync($out))self::fail();}finally{fclose($in);}}finally{fclose($out);}if(hash_file('sha256',$tmp)!==$hash||!rename($tmp,$dest))self::fail();}finally{if(is_file($tmp)&&!is_link($tmp))unlink($tmp);}
+  }
+  self::file($dest,PHP_INT_MAX);if(hash_file('sha256',$dest)!==$hash)self::fail();self::atomic($dest.'.json',file_get_contents($src.'.json'));$schema=$r['origin']['schema'];self::hash($schema);$schemaPath=$root.'/backups/schema-'.$schema.'.json';self::file($schemaPath,1048576);$schemaBytes=file_get_contents($schemaPath);$doc=json_decode($schemaBytes,true,8,JSON_THROW_ON_ERROR);if(!is_array($doc)||array_keys($doc)!==['schema']||!is_string($doc['schema'])||hash('sha256',$doc['schema'])!==$schema)self::fail();self::atomic(dirname($dest).'/schema-'.$schema.'.json',$schemaBytes);$r['recovery']=['name'=>$name,'sha256'=>$hash];self::save($root,$r);self::checkPin($r);
+ }
+ public static function checkPin(array $r):void{
+  if($r['recovery']===null)self::fail();$p=dirname($r['archive']).'/'.$r['recovery']['name'];self::file($p,PHP_INT_MAX);self::file($p.'.json',65536);$m=json_decode(file_get_contents($p.'.json'),true,16,JSON_THROW_ON_ERROR);
+  if(($m['name']??null)!==$r['recovery']['name']||($m['sha256']??null)!==$r['recovery']['sha256']||($m['schema']??null)!==$r['origin']['schema']||($m['verified']??null)!==true||($m['kind']??null)!=='recovery'||($m['bytes']??null)!==filesize($p)||hash_file('sha256',$p)!==$r['recovery']['sha256'])self::fail();
+  $schema=$r['origin']['schema'];$sp=dirname($p).'/schema-'.self::hash($schema).'.json';self::file($sp,1048576);$doc=json_decode(file_get_contents($sp),true,8,JSON_THROW_ON_ERROR);if(!is_array($doc)||array_keys($doc)!==['schema']||!is_string($doc['schema'])||hash('sha256',$doc['schema'])!==$schema)self::fail();
  }
 }

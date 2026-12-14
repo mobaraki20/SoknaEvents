@@ -12,8 +12,9 @@ final class Dispatch {
   $old=umask(0077);try{$lock=fopen($path,'c+b');}finally{umask($old);}
   if(!$lock||!flock($lock,LOCK_EX|LOCK_NB)){if($lock)fclose($lock);throw new RuntimeException('maintenance_busy');}
   try{
-   if($action==='rescue-gateway-install')return self::rescueGatewayInstall($root,$archive,$slots,$gate);
    if(str_starts_with($action,'routine-'))return self::routine($root,$action,$archive,$slots,$gate);
+   if($action!=='status'&&($chain=CumulativeRun::read($root))!==null&&$chain['outcome']===null)throw new RuntimeException('pending update');
+   if($action==='rescue-gateway-install')return self::rescueGatewayInstall($root,$archive,$slots,$gate);
    if(in_array($action,['status','rollback'],true)){
     $runtime=Slots::runtimeLock($root,true);try{if($action==='rollback')$slots->rollback();return $gate->status();}finally{flock($runtime,LOCK_UN);fclose($runtime);}
    }
@@ -251,9 +252,54 @@ SOKNA_RESCUE_GATEWAY;
   // A verified directory is not an active application while the migration/probe fence is closed.
   $available=$result!=='recovery_required'&&$j===null&&in_array($s['phase'],['ready','staged'],true)&&$status['current_files_verified'];
   $target=$status['candidate_identity'];if($target===null&&$progress!==null&&$progress['state']==='migration_publish')$target=$slots->displayIdentity($r['release'],$j['to']);
-  return ['csrf'=>$csrf,'state'=>$result,'phase'=>$progress['phase']??$result,'current'=>$status['current_identity'],'current_release'=>$s['current'],'candidate'=>$target,'application_available'=>$available,'mode'=>$progress['mode']??null,'migration_done'=>$progress['migration_done']??0,'migration_total'=>$progress['migration_total']??0,'can_cancel'=>$progress['can_cancel']??false,'job'=>$r===null?null:['id'=>$r['id'],'from'=>$r['from'],'release'=>$r['release'],'started_at'=>$r['started_at']],'recovery_recorded'=>$status['recovery_recorded'],'can_select'=>in_array($result,['ready','complete','not_applied'],true)];
+  $view=['csrf'=>$csrf,'state'=>$result,'phase'=>$progress['phase']??$result,'current'=>$status['current_identity'],'current_release'=>$s['current'],'candidate'=>$target,'application_available'=>$available,'mode'=>$progress['mode']??null,'migration_done'=>$progress['migration_done']??0,'migration_total'=>$progress['migration_total']??0,'can_cancel'=>$progress['can_cancel']??false,'job'=>$r===null?null:['id'=>$r['id'],'from'=>$r['from'],'release'=>$r['release'],'started_at'=>$r['started_at']],'recovery_recorded'=>$status['recovery_recorded'],'can_select'=>in_array($result,['ready','complete','not_applied'],true)];
+  return self::chainView($root,$slots,$s,$j,$cfg,$r,$progress,$view);
  }
- private static function routineInspect(string $root,Slots $slots,string $archive):array{
+ private static function chainPosition(array $chain,array $s,?array $j,array $cfg):array{
+  $fp=$s['phase']==='ready'&&$j===null?MigrationJournal::fingerprint(self::routineDb($cfg)):null;
+  return CumulativeRun::position($chain,$s,$j,$fp);
+ }
+ private static function chainView(string $root,Slots $slots,array $s,?array $j,array $cfg,?array $child,?array $progress,array $view):array{
+  $chain=CumulativeRun::read($root);if($chain===null)return $view;
+  if($chain['outcome']==='cancelled'&&$s['phase']==='ready'&&$j===null&&$s['current']===$chain['origin']['current']&&$s['schema']===$chain['origin']['schema']){$view['state']=$view['phase']='not_applied';$view['can_select']=true;$view['can_cancel']=false;return $view;}
+  if($chain['outcome']!==null)return $view;
+  $verifiedAvailable=$view['application_available'];$view['application_available']=false;
+  $pos=self::chainPosition($chain,$s,$j,$cfg);$kind=$pos['kind'];$i=$pos['index'];$n=count($chain['route']);
+  $view['job']=['id'=>$chain['id'],'from'=>$chain['origin']['current'],'release'=>$chain['target']['release'],'started_at'=>$chain['started_at']];$view['chain_total']=$n;$view['chain_done']=$i??0;$view['can_select']=false;
+  if($kind==='complete'&&$verifiedAvailable){
+   CumulativeRun::checkPin($chain);CumulativeRun::finish($root,$chain,'complete');$view['application_available']=true;$view['state']=$view['phase']='complete';$view['can_cancel']=false;$view['can_select']=true;return $view;
+  }
+  if($kind==='boundary'&&$verifiedAvailable){
+   if($i>0)CumulativeRun::checkPin($chain);$e=$chain['route'][$i];$view['state']='staged';$view['phase']='chain-stage-'.$i;$view['mode']=$e['schema']===$e['source_schema']?'code-only':'migration';$view['can_cancel']=$i===0;$view['migration_done']=0;$view['migration_total']=0;return $view;
+  }
+  if($kind==='child'&&$progress!==null&&$child===CumulativeRun::childReceipt($chain,$chain['route'][$i])){
+   $view['phase']='chain-'.$i.'-'.$progress['phase'];$view['can_cancel']=$i===0&&$progress['can_cancel'];return $view;
+  }
+  // A crash after a confirmed rollback can be observed without restaging a
+  // consumed sequence. A later-child rollback is not full-chain success.
+  if($kind==='blocked'&&$j===null&&$s['phase']==='ready'&&($child['rollback_pending']??false)===true&&$s['current']===$chain['origin']['current']&&$s['schema']===$chain['origin']['schema']&&$s['sequence']===$chain['origin']['sequence']&&$s['high_water']===$chain['route'][0]['sequence']&&array_diff_key($child,['rollback_pending'=>true])===CumulativeRun::childReceipt($chain,$chain['route'][0])){
+   if($verifiedAvailable){CumulativeRun::finish($root,$chain,'cancelled');$view['application_available']=true;$view['state']=$view['phase']='not_applied';$view['can_cancel']=false;$view['can_select']=true;return $view;}
+  }
+  $view['state']=$view['phase']='recovery_required';$view['application_available']=false;$view['can_cancel']=false;return $view;
+ }
+ private static function chainPreview(string $root,Slots $slots,string $archive,array $s,array $cfg):array{
+  $opened=CumulativeBundle::open($archive,CumulativeRun::publicKey($root));$p=self::routineDb($cfg);$origin=CumulativeRun::origin($s,MigrationJournal::fingerprint($p));$route=CumulativeBundle::route($opened['manifest'],$origin,$origin['fingerprint']);if(!$route)throw new RuntimeException('routine incompatible');
+  // First child gets the exact existing live inspection. All subsequent
+  // members receive full byte/PHP/plan preflight against projected identity,
+  // with additive schema contract checked against the preceding signed schema.
+  $first=CumulativeRun::withMember($archive,$route[0],fn($path)=>self::routineInspect($root,$slots,$path));
+  $current=file_get_contents($slots->activeCore().'/schema.sql');$projected=$s;$last=null;
+  foreach($route as $e){
+   $v=CumulativeRun::withMember($archive,$e,fn($path)=>$slots->inspectPlanned($path,$projected));$m=$v['manifest'];
+   if($v['manifest_sha256']!==$e['manifest_sha256'])throw new RuntimeException('routine incompatible');
+   if($m['mode']==='migration'){$plan=(new MigrationJournal($root))->validatePlan($m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema']);\SoknaEvents\Install\Installer::assertAdditiveMigration($current,$v['schema'],$p,$plan['steps']);}
+   elseif($v['schema']!==$current)throw new RuntimeException('routine incompatible');
+   $current=$v['schema'];$last=$m;$projected['current']=$e['release'];$projected['schema']=$e['schema'];$projected['sequence']=$projected['high_water']=$e['sequence'];
+  }
+  $target=$opened['manifest']['target'];$preview=$first;$preview['release']=CumulativeRun::confirmation($origin,$route,$target);$preview['archive_sha256']=$opened['archive_sha256'];$preview['identity']=['product_version'=>$last['product_version'],'build_id'=>$last['build_id']];$preview['chain_total']=count($route);$preview['target_release']=$target['release'];$preview['mode']=count(array_filter($route,fn($e)=>$e['schema']!==$e['source_schema']))?'migration':'code-only';
+  return [$preview,$opened,$origin,$route];
+ }
+ private static function routineInspect(string $root,Slots $slots,string $archive,bool $resumeOrphan=false):array{
   $s=$slots->state();$parts=$slots->components($s['current'],$s['schema']);if(!$parts||!preg_match('/^ public const ROUTINE_ABI=1;$/m',file_get_contents($parts['engine'].'/Control.php')))throw new RuntimeException('routine unavailable');
   // Preflight is read-only and runs only in the inspect/start request. Never load the
   // current runtime in a request that probes the candidate.
@@ -266,28 +312,52 @@ SOKNA_RESCUE_GATEWAY;
    if(!preg_match('/^ public const ROUTINE_MIGRATION_ABI=1;$/m',file_get_contents($parts['engine'].'/Control.php')))throw new RuntimeException('routine incompatible');
    if(!defined('SOKNA_FIXED_CONTROL'))define('SOKNA_FIXED_CONTROL',__DIR__);
    require_once $parts['engine'].'/MigrationControl.php';return (new MigrationControl($root))->inspect($cfg,$m,$target);
-  });
+  },$resumeOrphan);
   if(!$r['components']||!$r['routine_abi']||!is_string($r['identity']['product_version']??null)||!is_string($r['identity']['build_id']??null)||($r['mode']==='migration'&&(!$r['migration_abi']||$r['migration']===null)))throw new RuntimeException('routine incompatible');
   return $r;
  }
  private static function routine(string $root,string $action,?string $archive,Slots $slots,FixedGate $gate):array{
   $lock=Slots::runtimeLock($root,true);
-  try{
+  try{return Slots::withMaintenanceLock($root,$lock,function()use($root,$action,$archive,$slots,$gate,$lock){
    $s=$slots->state();if(in_array($action,['routine-login-challenge','routine-login'],true))return self::routineReauth($root,$action,$slots,$gate,$s);$csrf=self::routineSession($root,$s,$action!=='routine-status');$j=(new MigrationJournal($root))->state();
    if($action==='routine-status')return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
+   $chain=CumulativeRun::read($root);
    if($action==='routine-inspect'||$action==='routine-start'){
     if($j!==null)throw new RuntimeException('database recovery required');
-    if($archive===null)throw new RuntimeException('archive required');$preview=self::routineInspect($root,$slots,$archive);
-    if($action==='routine-inspect')return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['preview'=>$preview]];
+    $single=defined('SOKNA_ROUTINE_SINGLE_UPLOAD')&&SOKNA_ROUTINE_SINGLE_UPLOAD===1;
+    if($archive===null){if(!$single||$action!=='routine-start'||!is_string($_POST['archive_sha256']??null))throw new RuntimeException('archive required');$archive=CumulativeRun::previewPath($root,$_POST['archive_sha256'],$csrf);}
+    if($chain!==null&&$chain['outcome']===null){$oldView=self::routineStatus($root,$slots,$gate,$csrf);if(!in_array($oldView['state'],['complete','not_applied'],true))throw new RuntimeException('pending update');if($action==='routine-start')CumulativeRun::finish($root,$chain,$oldView['state']==='complete'?'complete':'cancelled');}
+    $bundle=CumulativeRun::isBundle($archive);$cfg=self::routineConfig($root,$s,true);
+    if($bundle){[$preview,$opened,$origin,$route]=self::chainPreview($root,$slots,$archive,$s,$cfg);}else{$preview=self::routineInspect($root,$slots,$archive);}
+    if($action==='routine-inspect'){if($single){CumulativeRun::rememberPreview($root,$archive,$preview['archive_sha256'],$csrf);$preview['upload_stored']=true;}return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['preview'=>$preview]];}
     if(($_POST['confirmed']??null)!=='yes'||($_POST['archive_sha256']??null)!==$preview['archive_sha256']||($_POST['release']??null)!==$preview['release'])throw new RuntimeException('routine confirmation');
-    $r=['id'=>bin2hex(random_bytes(16)),'from'=>$preview['from'],'release'=>$preview['release'],'sequence'=>$preview['sequence'],'manifest_sha256'=>$preview['manifest_sha256'],'archive_sha256'=>$preview['archive_sha256'],'started_at'=>time()];self::routineSave($root,$r);
-    // Same exact Slots stage, still under the runtime lock. No backup/stop on inspect.
-    $slots->stage($archive);return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
+    if($bundle){CumulativeRun::create($root,$archive,$opened,$origin,$route);if($single)CumulativeRun::forgetPreview($root);return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
+    CumulativeRun::retire($root);$r=['id'=>bin2hex(random_bytes(16)),'from'=>$preview['from'],'release'=>$preview['release'],'sequence'=>$preview['sequence'],'manifest_sha256'=>$preview['manifest_sha256'],'archive_sha256'=>$preview['archive_sha256'],'started_at'=>time()];self::routineSave($root,$r);
+    $slots->stage($archive);if($single)CumulativeRun::forgetPreview($root);return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
    }
    if(!in_array($action,['routine-next','routine-cancel'],true))throw new RuntimeException('invalid action');
-   $r=self::routineJob($root);$cfg=self::routineConfig($root,$s,true);$progress=self::routineProgress($root,$slots,$s,$r,$j,$cfg);
-   if($progress===null||($_POST['job']??null)!==$r['id']||($_POST['phase']??null)!==$progress['phase'])throw new RuntimeException('routine changed');
-   if($action==='routine-cancel'){if(!$progress['can_cancel'])throw new RuntimeException('database recovery required');$r['rollback_pending']=true;self::routineSave($root,$r);try{$slots->rollback();}catch(\Throwable){return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['operation_error'=>'rollback_failed']];}return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
+   $r=self::routineJob($root);$cfg=self::routineConfig($root,$s,true);$progress=self::routineProgress($root,$slots,$s,$r,$j,$cfg);$activeChain=$chain!==null&&$chain['outcome']===null;$chainIndex=null;
+   if($activeChain){
+    $pos=self::chainPosition($chain,$s,$j,$cfg);$chainIndex=$pos['index'];$view=self::routineStatus($root,$slots,$gate,$csrf);
+    if($view['state']==='recovery_required'||in_array($view['state'],['complete','not_applied'],true)||($_POST['job']??null)!==$chain['id']||($_POST['phase']??null)!==$view['phase'])throw new RuntimeException('routine changed');
+    if($pos['kind']==='boundary'){
+     if($action==='routine-cancel'){if($chainIndex!==0)throw new RuntimeException('database recovery required');CumulativeRun::finish($root,$chain,'cancelled');return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
+     if($chain['recovery']===null){
+      if($chainIndex!==0)throw new RuntimeException('cumulative receipt');$core=$slots->activeCore();require_once $core.'/TransactionCore.php';require_once $core.'/Installer.php';require_once $core.'/BackupWorker.php';[$pdo]=\SoknaEvents\Install\Installer::installedConnection($cfg,$core.'/schema.sql');$point=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($pdo,$root,$cfg);CumulativeRun::pin($root,$chain,$point['receipt']);$chain=CumulativeRun::read($root);
+     }
+     CumulativeRun::checkPin($chain);$e=$chain['route'][$chainIndex];
+     CumulativeRun::withMember($chain['archive'],$e,function($path)use($root,$slots,$chain,$e){
+      $preview=self::routineInspect($root,$slots,$path,true);if($preview['archive_sha256']!==$e['sha256']||$preview['manifest_sha256']!==$e['manifest_sha256'])throw new RuntimeException('routine changed');
+      self::routineSave($root,CumulativeRun::childReceipt($chain,$e));$slots->stage($path,true);
+     });return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
+    }
+    if($pos['kind']!=='child'||$progress===null||$r!==CumulativeRun::childReceipt($chain,$chain['route'][$chainIndex]))throw new RuntimeException('routine changed');
+    if($action==='routine-cancel'&&($chainIndex!==0||!$view['can_cancel']))throw new RuntimeException('database recovery required');
+    if($action==='routine-next'){
+     CumulativeRun::checkPin($chain);
+    }
+   }elseif($progress===null||($_POST['job']??null)!==$r['id']||($_POST['phase']??null)!==$progress['phase'])throw new RuntimeException('routine changed');
+   if($action==='routine-cancel'){if(!$progress['can_cancel'])throw new RuntimeException('database recovery required');$r['rollback_pending']=true;self::routineSave($root,$r);try{$slots->rollback();if($activeChain)CumulativeRun::finish($root,$chain,'cancelled');}catch(\Throwable){return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['operation_error'=>'rollback_failed']];}return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
    try{
     $step=match($progress['state']){'staged'=>'prepare','probing','migration_publish'=>'probe','migrating'=>'migrate',default=>throw new RuntimeException('routine changed')};
     $id=$step==='prepare'?$s['current']:$r['release'];$schema=$step==='prepare'?$s['schema']:$slots->candidateManifest($id)['schema'];
@@ -305,8 +375,9 @@ SOKNA_RESCUE_GATEWAY;
     elseif($now['phase']!=='ready'||$now['current']!==$r['release'])throw new RuntimeException('database recovery required');
     return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['operation_error'=>'step_failed']];
    }
+   if($activeChain){$now=$slots->state();$after=(new MigrationJournal($root))->state();$chain=CumulativeRun::read($root);if(self::chainPosition($chain,$now,$after,$cfg)['kind']==='complete'){CumulativeRun::checkPin($chain);CumulativeRun::finish($root,$chain,'complete');}}
    return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
-  }finally{flock($lock,LOCK_UN);fclose($lock);}
+  });}finally{flock($lock,LOCK_UN);fclose($lock);}
  }
  /** Stable gateway renders this page from the currently verified control slot. */
  public static function routinePage(string $nonce,string $back):string{
@@ -317,7 +388,7 @@ SOKNA_RESCUE_GATEWAY;
 <body><main><header><span class="wordmark">سکنا · رویدادها</span><a id="top-back" href="__BACK__" hidden>نگهداری سامانه</a></header><h1>به‌روزرسانی سامانه</h1>
 <section class="card" aria-labelledby="status-title"><div class="versions single" id="versions" aria-label="نسخه‌ها" hidden><div><small id="current-label">نسخه فعال</small><b class="version" id="current" dir="ltr">—</b></div><div class="target" id="target-wrap" hidden><small>نسخه مقصد</small><b class="version" id="target" dir="ltr">—</b></div></div><span class="state-tag" id="state-tag" data-tone="neutral" aria-hidden="true">در حال بررسی</span><h2 id="status-title" tabindex="-1" hidden>نتیجه به‌روزرسانی</h2><p id="status" role="status" aria-live="polite">در حال دریافت وضعیت…</p><p id="error" role="alert" class="error" hidden></p><div id="result-actions" class="actions" hidden><a class="primary-link" id="return-app" href="__BACK__">بازگشت به برنامه</a><button class="secondary" id="another" type="button">انتخاب بسته دیگر</button></div><button class="secondary" id="refresh" type="button" disabled hidden>بررسی دوباره وضعیت</button></section>
 <section class="card" id="reauth" hidden aria-labelledby="reauth-title"><h2 id="reauth-title">ورود دوباره مدیر</h2><p class="muted">با حساب مدیر وارد شوید تا همان عملیات ادامه یابد. بسته را دوباره بارگذاری نکنید.</p><form id="login-form"><label for="login-user">نام کاربری</label><input id="login-user" autocomplete="username" required maxlength="128"><label for="login-password">رمز عبور</label><input id="login-password" type="password" autocomplete="current-password" required maxlength="1024"><button id="login-button" type="submit" disabled>ورود و بررسی وضعیت</button></form></section>
-<section class="card" id="selection" hidden aria-labelledby="selection-title"><h2 id="selection-title">انتخاب بسته به‌روزرسانی</h2><p class="muted" id="selection-hint">فایل ZIP امضاشده مخصوص نسخه فعلی را انتخاب کنید.</p><div class="file-picker"><input id="archive" type="file" accept=".zip,application/zip" aria-describedby="archive-name" disabled><label for="archive">انتخاب فایل ZIP</label><span id="archive-name" class="muted" aria-live="polite">فایلی انتخاب نشده است.</span></div><div id="confirmation" hidden><p id="verified"></p><p id="migration-note" class="note" hidden>این بسته ساختار دیتابیس را تغییر می‌دهد. پس از شروع مهاجرت، بازگشت خودکار به کد قبلی ممکن نیست. پشتیبان مستقل و رمز آن را خارج از هاست نگهداری کنید.</p><p id="code-note" class="note">پیش از فعال‌سازی نقطه بازگشت ساخته می‌شود. در زمان نصب ممکن است برنامه موقتاً در دسترس نباشد. پشتیبان مستقل را خارج از هاست نگهداری کنید.</p><div class="actions"><button id="start" disabled type="button">تأیید و نصب نسخه جدید</button></div></div></section>
+<section class="card" id="selection" hidden aria-labelledby="selection-title"><h2 id="selection-title">انتخاب بسته به‌روزرسانی</h2><p class="muted" id="selection-hint">فایل ZIP امضاشده به‌روزرسانی را انتخاب کنید؛ مسیر سازگار به صورت خودکار بررسی می‌شود.</p><div class="file-picker"><input id="archive" type="file" accept=".zip,application/zip" aria-describedby="archive-name" disabled><label for="archive">انتخاب فایل ZIP</label><span id="archive-name" class="muted" aria-live="polite">فایلی انتخاب نشده است.</span></div><div id="confirmation" hidden><p id="verified"></p><p id="migration-note" class="note" hidden>این بسته ساختار دیتابیس را تغییر می‌دهد. پس از شروع مهاجرت، بازگشت خودکار به کد قبلی ممکن نیست. پشتیبان مستقل و رمز آن را خارج از هاست نگهداری کنید.</p><p id="code-note" class="note">پیش از فعال‌سازی نقطه بازگشت ساخته می‌شود. در زمان نصب ممکن است برنامه موقتاً در دسترس نباشد. پشتیبان مستقل را خارج از هاست نگهداری کنید.</p><div class="actions"><button id="start" disabled type="button">تأیید و نصب نسخه جدید</button></div></div></section>
 <section class="card" id="progress" hidden aria-labelledby="progress-title"><h2 id="progress-title">مراحل نصب</h2><ol class="steps"><li id="step-package" data-number="۱"><div>بررسی بسته و آماده‌سازی <small class="step-state"></small></div></li><li id="step-backup" data-number="۲"><div>ساخت نقطه بازگشت <small class="step-state"></small></div></li><li id="step-migration" data-number="۳" hidden><div>ارتقای ساختار دیتابیس <small class="step-state" id="migration-count"></small></div></li><li id="step-health" data-number="۳"><div>آزمون سلامت و فعال‌سازی <small class="step-state"></small></div></li></ol><p class="muted">در صورت قطع ارتباط، فقط وضعیت ثبت‌شده را دوباره بررسی کنید.</p><div class="actions" id="cancel-actions" hidden><button class="secondary" id="cancel" type="button" hidden>انصراف و بازگشت امن</button></div></section>
 <details class="emergency" id="emergency"><summary>بازیابی و نگهداری اضطراری</summary><p class="muted">اگر مسیر عادی در دسترس نیست یا بازگشت تأیید نشده، از ابزار مستقل و کلید نگهداری استفاده کنید. فایل‌ها یا دیتابیس را دستی حذف یا جایگزین نکنید.</p><p><a href="update.php">نگهداری مستقل</a> · <a href="emergency.php">دریافت پشتیبان اضطراری</a></p><details id="historical-bridge"><summary>فقط نصب‌های قدیمی: افزودن یک‌باره مسیر دریافت نقطه مقصد</summary><p class="muted">اگر در ابزار اضطراری فعلی گزینه نقطه دقیق پس از مهاجرت وجود دارد، این اقدام لازم نیست. در نصب قدیمی، پس از ارتقای امضاشده کنترل، می‌توانید مسیر مستقل مقصد را اضافه کنید. هیچ فایل موجودی جایگزین نمی‌شود. این اقدام بسته یا دیتابیس را ارتقا نمی‌دهد.</p><form id="bridge-form" autocomplete="off"><label for="bridge-key">کلید مستقل نگهداری همین نصب</label><input id="bridge-key" type="password" dir="ltr" autocomplete="off" required maxlength="64" pattern="[0-9a-f]{64}"><button id="bridge-install" type="submit" class="secondary">افزودن یا تأیید مسیر مستقل مقصد</button></form><p id="bridge-message" role="status" aria-live="polite" hidden></p><p><a id="bridge-open" href="emergency-v2.php">بررسی مسیر مستقل مقصد (در صورت نصب)</a></p></details></details><noscript><p class="error">برای مسیر عادی، JavaScript لازم است. ابزار مستقل نگهداری در دسترس است.</p></noscript></main>
 <script nonce="__NONCE__">
@@ -333,7 +404,7 @@ function render(s){state=s;show('reauth',false);loginCsrf=null;const p=pending(s
  if(s.operation_error&&p)paused=true;
  versions(s,s.candidate||preview?.identity||null);show('selection',select&&!p);show('confirmation',!!preview&&select);show('migration-note',preview?.mode==='migration');show('code-note',preview?.mode!=='migration');show('progress',p);show('cancel',p&&s.can_cancel);show('cancel-actions',p&&s.can_cancel);show('result-actions',done&&!selectAnother&&s.application_available);show('top-back',s.application_available&&!done);show('refresh',recovery||s.state==='external_pending'||p&&paused);show('status-title',false);
  show('step-migration',migration);$('step-health').dataset.number=migration?'۴':'۳';step('step-package','done');step('step-backup',s.state==='staged'?'active':'done');step('step-migration',s.state==='migrating'?'active':s.state==='migration_publish'?'done':'waiting',s.state==='migrating'?Number(s.migration_done).toLocaleString('fa-IR')+' از '+Number(s.migration_total).toLocaleString('fa-IR')+' مرحله ثبت شده':null);step('step-health',['probing','migration_publish'].includes(s.state)?'active':'waiting');
- const messages={ready:['آماده','سامانه آماده بررسی بسته است.'],staged:['آماده‌سازی','بسته معتبر آماده شده است؛ نقطه بازگشت ساخته می‌شود.'],probing:['آزمون سلامت','نقطه بازگشت ثبت شده است؛ نسخه جدید در انتظار آزمون سلامت است.'],migrating:['ارتقای دیتابیس','نقطه بازگشت ثبت شده است؛ تغییرات دیتابیس در حال پیشرفت است.'],migration_publish:['آزمون نهایی','تغییر ساختار ثبت شده است؛ سلامت نسخه مقصد و فعال‌سازی بررسی می‌شود.'],complete:['نصب موفق','نسخه جدید فعال شد و بررسی سلامت موفق بود.','good'],not_applied:['نسخه قبلی فعال است','نسخه قبلی فعال است؛ به‌روزرسانی جدید فعال نشده است.','warn'],external_pending:['در انتظار بررسی','عملیات مستقلی در جریان است. از ابزار نگهداری مستقل وضعیت را بررسی کنید.','warn'],recovery_required:['نیاز به بازیابی','وضعیت نسخه فعال یا بازگشت تأیید نشده است. عملیات جدید آغاز نکنید.','bad']};const msg=messages[s.state]||['نامطمئن','وضعیت قابل تشخیص نیست.','warn'];tag(msg[0],msg[2]);text('status',done&&selectAnother?'سامانه آماده بررسی بسته است.':msg[1]);
+ const messages={ready:['آماده','سامانه آماده بررسی بسته است.'],staged:['آماده‌سازی','بسته معتبر آماده شده است؛ نقطه بازگشت ساخته می‌شود.'],probing:['آزمون سلامت','نقطه بازگشت ثبت شده است؛ نسخه جدید در انتظار آزمون سلامت است.'],migrating:['ارتقای دیتابیس','نقطه بازگشت ثبت شده است؛ تغییرات دیتابیس در حال پیشرفت است.'],migration_publish:['آزمون نهایی','تغییر ساختار ثبت شده است؛ سلامت نسخه مقصد و فعال‌سازی بررسی می‌شود.'],complete:['نصب موفق','نسخه جدید فعال شد و بررسی سلامت موفق بود.','good'],not_applied:['نسخه قبلی فعال است','نسخه قبلی فعال است؛ به‌روزرسانی جدید فعال نشده است.','warn'],external_pending:['در انتظار بررسی','عملیات مستقلی در جریان است. از ابزار نگهداری مستقل وضعیت را بررسی کنید.','warn'],recovery_required:['نیاز به بازیابی','وضعیت نسخه فعال یا بازگشت تأیید نشده است. عملیات جدید آغاز نکنید.','bad']};const msg=messages[s.state]||['نامطمئن','وضعیت قابل تشخیص نیست.','warn'];tag(msg[0],msg[2]);text('status',done&&selectAnother?'سامانه آماده بررسی بسته است.':msg[1]+(p&&s.chain_total?' (بخش '+Number((s.chain_done||0)+1).toLocaleString('fa-IR')+' از '+Number(s.chain_total).toLocaleString('fa-IR')+')':''));
  if(recovery){$('emergency').open=true;err('ادامه خودکار و بازگشت کد متوقف است. وضعیت را با ابزار مستقل بررسی کنید.');}else if(p&&paused){err('ادامه خودکار متوقف شده است. وضعیت را بررسی کنید؛ برای ادامه امن دکمه بررسی دوباره را بزنید.');}else if(s.operation_error&&s.state==='not_applied'){err('آزمون نسخه جدید ناموفق بود. بازگشت به نسخه فعال قبلی تأیید شد.');}else if(s.operation_error){err('نتیجه درخواست نیاز به بررسی دوباره دارد.');}else{err('');}
  if((done&&!selectAnother||recovery)&&lastTerminal!==s.state){lastTerminal=s.state;$('status').setAttribute('tabindex','-1');$('status').focus({preventScroll:true});}else if(!done&&!recovery)lastTerminal=null;buttons();}
 async function call(action,fields={},archive=null){const opts={cache:'no-store',credentials:'same-origin'};let url=action==='login-challenge'?'routine-update.php?login=1':'routine-update.php?status=1';if(action&&action!=='login-challenge'){url='routine-update.php';const body=new FormData();body.set('action',action);Object.entries(fields).forEach(([k,v])=>body.set(k,v));if(archive)body.set('archive',archive);Object.assign(opts,{method:'POST',headers:{'X-CSRF-Token':action==='login'?loginCsrf:state.csrf},body});}const r=await fetch(url,opts);let data;try{data=await r.json()}catch{throw Error('ارتباط با سامانه برقرار نشد.')}if(!r.ok||!data.routine){const e=Error(data.message||'وضعیت قابل دریافت نیست.');e.code=r.status;throw e;}return data.routine;}
@@ -343,7 +414,7 @@ async function loginRequired(){clearTimeout(timer);uncertain('');show('reauth',t
 async function read(){if(busy)return;clearTimeout(timer);busy=true;buttons();try{const s=await call(null);failures=0;preview=null;clearFile();render(s);}catch(e){if(e.code===401||e.code===403){await loginRequired();}else{uncertain(e.message);if(++failures<=8)timer=setTimeout(read,2500);}}finally{busy=false;buttons();if(state)schedule();}}
 async function advance(){if(busy||!pending(state))return;const job=state.job?.id,phase=state.phase;if(!job||!phase)return;busy=true;buttons();try{render(await call('next',{job,phase}));failures=0;ambiguous=0;}catch(e){ambiguous++;if(ambiguous>=3||[400,401,403].includes(e.code))paused=true;uncertain('نتیجه آخرین درخواست مشخص نیست؛ ابتدا وضعیت ثبت‌شده بررسی می‌شود.');timer=setTimeout(read,1800);}finally{busy=false;buttons();if(state)schedule();}}
 input.addEventListener('change',async()=>{if(busy||!state?.can_select)return;preview=null;file=input.files[0]||null;text('archive-name',file?.name||'فایلی انتخاب نشده است.');show('confirmation',false);err('');versions(state,null);if(!file)return;busy=true;buttons();tag('در حال بررسی');text('status','در حال بررسی امضا، نسخه و فایل‌های بسته…');try{const s=await call('inspect',{},file);preview=s.preview;render(s);tag('بسته تأیید شد','good');text('status','بسته برای نصب آماده است.');text('verified',preview.mode==='migration'?'امضا، نسخه مبدأ و طرح تغییر ساختار تأیید شد. تعداد مراحل دیتابیس: '+Number(preview.migration.steps).toLocaleString('fa-IR'):'امضا، نسخه مبدأ و بررسی اولیه محیط تأیید شد.');}catch(e){err(e.message);tag('بسته تأیید نشد','bad');text('status','بسته تأیید نشد.');clearFile();}finally{busy=false;buttons();}});
-start.addEventListener('click',async()=>{if(busy||!preview||!file)return;paused=false;ambiguous=0;failures=0;busy=true;buttons();tag('در حال آماده‌سازی');text('status','در حال ثبت و آماده‌سازی بسته…');try{const s=await call('start',{confirmed:'yes',archive_sha256:preview.archive_sha256,release:preview.release},file);preview=null;clearFile();selectAnother=false;render(s);}catch(e){uncertain('نتیجه آغاز عملیات هنوز تأیید نشده است. وضعیت واقعی دوباره بررسی می‌شود.');timer=setTimeout(read,1800);}finally{busy=false;buttons();if(state)schedule();}});
+start.addEventListener('click',async()=>{if(busy||!preview||!file)return;paused=false;ambiguous=0;failures=0;busy=true;buttons();tag('در حال آماده‌سازی');text('status','در حال ثبت و آماده‌سازی بسته…');try{const s=await call('start',{confirmed:'yes',archive_sha256:preview.archive_sha256,release:preview.release},preview.upload_stored?null:file);preview=null;clearFile();selectAnother=false;render(s);}catch(e){uncertain('نتیجه آغاز عملیات هنوز تأیید نشده است. وضعیت واقعی دوباره بررسی می‌شود.');timer=setTimeout(read,1800);}finally{busy=false;buttons();if(state)schedule();}});
 cancel.addEventListener('click',async()=>{if(busy||!state?.job||!state.can_cancel)return;clearTimeout(timer);busy=true;buttons();try{render(await call('cancel',{job:state.job.id,phase:state.phase}));}catch(e){uncertain('نتیجه انصراف هنوز مشخص نیست. وضعیت دوباره بررسی می‌شود.');timer=setTimeout(read,1800);}finally{busy=false;buttons();}});
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();if(busy||!loginCsrf)return;busy=true;buttons();err('');const password=$('login-password');try{const s=await call('login',{username:$('login-user').value,password:password.value});paused=false;ambiguous=0;failures=0;render(s);}catch(e){err(e.message);password.focus();}finally{password.value='';busy=false;buttons();if(state)schedule();}});
 // The historical fixed update.php already authenticates this exact explicit
