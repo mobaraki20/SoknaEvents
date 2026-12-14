@@ -96,6 +96,21 @@ SOKNA_RESCUE_GATEWAY;
  }
  /** Explicit destination only. The fixed rescue ABI verifies the envelope
   * and complete exact schema, never an active application class or DB. */
+ /** Historical private 0.5.7/0.5.8 have the same immutable v5 rescue verifier.
+  * Its inspectContract already verifies the full named archive contract, but its
+  * catalog dispatcher predates CRM. Select only the exact accepted v7 schema
+  * and byte-identical historical verifier. Never substitute a modified archive,
+  * load the mutable application core, or retry after validation failure. */
+ private static function inspectRescueCompatible(string $rescue,string $path,string $schema,string $release):void{
+  $class=\SoknaEvents\Recovery\BusinessSnapshot::class;
+  if(hash('sha256',$schema)==='51d3298691c9a52240f370dc54b8117e5ea769d82fdff54115688c40ec31d3d3'&&!defined($class.'::CRM_FORMAT')&&hash_file('sha256',$rescue.'/BusinessSnapshot.php')==='bb134195e61b0ecb01193954634b1b1fd785cc4448fa9dc64a3286e1393e6dff'){
+   $catalog=[...constant($class.'::TABLES'),'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating','seat_allocations','contact_profiles','contact_reservations'];
+   $method=new \ReflectionMethod($class,'inspectContract');
+   if(!$method->isPrivate()||!$method->isStatic()||$method->getNumberOfParameters()!==5)throw new RuntimeException('rescue unavailable');
+   $method->invoke(null,$path,$schema,$release,'sokna-events-business-crm-v7',$catalog);return;
+  }
+  $class::inspectRescue($path,$schema,$release);
+ }
  public static function rescueGatewayExport(string $root,#[\SensitiveParameter] string $password):array{
   self::rescueGatewayCheck($root);if(($_SERVER['REQUEST_METHOD']??'')!=='POST'||!is_string($_POST['recovery_key']??null))throw new RuntimeException('request');[$origin,$prefix]=\sokna_route();if(($_SERVER['HTTP_ORIGIN']??'')!==$origin)throw new RuntimeException('request');\sokna_anchor($root)->authorize($_POST['recovery_key'],$origin,$prefix);
   $lock=Slots::runtimeLock($root,true);$work=null;
@@ -108,7 +123,7 @@ SOKNA_RESCUE_GATEWAY;
    $schema=self::rescuePrivateJson($store.'/schema-'.$s['schema'].'.json',1048576)['schema']??null;if(!is_string($schema)||hash('sha256',$schema)!==$s['schema'])throw new RuntimeException('rescue unavailable');
    $slots->verifyRescue();$rescue=$root.'/rescue';require_once $rescue.'/TicketKeyring.php';require_once $rescue.'/Maintenance.php';if(!method_exists(\SoknaEvents\Recovery\BusinessSnapshot::class,'inspectRescue'))throw new RuntimeException('rescue unavailable');
    \SoknaEvents\Recovery\maintenance_secure_backup_validate_passphrase($password);$work=\SoknaEvents\Recovery\Maintenance::workspace($store);$plain=$work.'/payload.zip';$export=$work.'/recovery.skb';$verify=$work.'/verify.zip';
-   \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($path,$plain,$v['password']);\SoknaEvents\Recovery\BusinessSnapshot::inspectRescue($plain,$schema,$r['release']);\SoknaEvents\Recovery\maintenance_secure_backup_encrypt_file($plain,$export,$password);\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($export,$verify,$password);if(hash_file('sha256',$plain)!==hash_file('sha256',$verify))throw new RuntimeException('rescue unavailable');unlink($plain);unlink($verify);
+   \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($path,$plain,$v['password']);self::inspectRescueCompatible($rescue,$plain,$schema,$r['release']);\SoknaEvents\Recovery\maintenance_secure_backup_encrypt_file($plain,$export,$password);\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($export,$verify,$password);if(hash_file('sha256',$plain)!==hash_file('sha256',$verify))throw new RuntimeException('rescue unavailable');unlink($plain);unlink($verify);
    return ['path'=>$export,'work'=>$work,'name'=>'sokna-recovery-export-'.bin2hex(random_bytes(16)).'.skb','schema'=>$s['schema'],'created_at'=>$r['created_at'],'kind'=>'post-migration','source_sha256'=>$pin['sha256'],'sha256'=>hash_file('sha256',$export),'bytes'=>filesize($export)];
   }catch(\Throwable $e){if($work!==null)\SoknaEvents\Recovery\Maintenance::clean($work);throw $e;}finally{fclose($lock);}
  }
