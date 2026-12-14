@@ -154,6 +154,13 @@ if control_profile in ("versioned-v2","versioned-v3"):
   a="require __DIR__.'/bootstrap.php';";assert g.count(a)==1;g=g.replace(a,a+"\ndefine('SOKNA_ROUTINE_SINGLE_UPLOAD',1);")
   a="if(in_array($action,['inspect','start'],true))";assert g.count(a)==1;g=g.replace(a,"if($action==='inspect'||($action==='start'&&$_FILES!==[]))")
   a="$dir=$anchor->activeDir();";assert g.count(a)==1;g=g.replace(a,"$dir=method_exists($anchor,'routineDir')?$anchor->routineDir():$anchor->activeDir();")
+  # Only the exact inert tracking-only GET is canonicalized; no action/query
+  # parameters are stripped from API or mutation requests. Existing transferred
+  # gateways retain their signed bytes; the product recognizes both V3 pins.
+  assert hashlib.sha256(g.encode()).hexdigest()=="20399d64b30e35f26d8d663332c1111994bf28e2e763c7dcb62ad9e561751096"
+  a=" $method=$_SERVER['REQUEST_METHOD']??'';$archive=null;$action=null;";assert g.count(a)==1
+  g=g.replace(a,a+"\n if($method==='GET'&&($_SERVER['QUERY_STRING']??'')==='utm_source=chatgpt.com'&&$_GET===['utm_source'=>'chatgpt.com']){header('Location: routine-update.php',true,303);exit;}")
+  assert hashlib.sha256(g.encode()).hexdigest()=="3a76347815d0e3217ee0fd59375ba2390aea906473ddf3ba1855f2b950ba3ac6"
  (web/"routine-update.php").write_text(g)
  subprocess.run(["php","-l",str(web/"routine-update.php")],check=True,stdout=subprocess.DEVNULL)
  p=web/".htaccess";p.write_text(p.read_text().replace("install|restore|update|emergency|asset","install|restore|update|emergency|asset|routine-update"))

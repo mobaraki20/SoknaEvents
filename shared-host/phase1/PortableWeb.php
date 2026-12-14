@@ -22,7 +22,33 @@ final class PortableWeb {
    $root=\sokna_root();$anchor=\sokna_anchor($root);if($anchor===null)return ['available'=>false,'reason'=>'control_required'];
    $dir=$anchor->activeDir();$dispatch=$dir.'/Dispatch.php';if(!is_file($dispatch)||!preg_match('/^ public const ROUTINE_ABI=1;$/m',file_get_contents($dispatch)))return ['available'=>false,'reason'=>'control_required'];
    $script=$_SERVER['SCRIPT_FILENAME']??'';if(!is_string($script)||realpath($script)!==$script||basename($script)!=='api.php')throw new RuntimeException('gateway path');
-   $web=dirname($script);$path=$web.'/routine-update.php';$bytes=<<<'GATEWAY'
+   $web=dirname($script);$path=$web.'/routine-update.php';
+   // V3 roots provision this entrypoint during signed transfer or fresh setup.
+   // The loaded anchor (including the signed transfer selector) and activeDir()
+   // above have already verified the control generation and selected files.
+   // Never provision a V2 gateway on a V3 root or accept an arbitrary PHP file.
+   if(\SoknaEvents\Update\ControlAnchor::FORMAT==='sokna-events-control-release-v3'){
+    clearstatcache(true,$path);$st=@lstat($path);
+    if($st===false)return ['available'=>false,'reason'=>'gateway_unavailable'];
+    $trusted=[4932=>'20399d64b30e35f26d8d663332c1111994bf28e2e763c7dcb62ad9e561751096',5106=>'3a76347815d0e3217ee0fd59375ba2390aea906473ddf3ba1855f2b950ba3ac6'];
+    $expected=$trusted[$st['size']]??null;
+    if(defined('SOKNA_V3_TRANSFER_SEQUENCE')){
+     // A historical transfer has its own installation-bound signed catalog.
+     // Recheck the catalog, rather than assuming every future transfer has
+     // the same gateway bytes as the first historical transfer.
+     $read=static function(string $p,int $max):string{clearstatcache(true,$p);if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>$max)throw new RuntimeException('gateway trust');$v=file_get_contents($p,false,null,0,$max+1);if(!is_string($v)||strlen($v)>$max)throw new RuntimeException('gateway trust');return $v;};
+     $raw=$read($root.'/control-root-v3/transfer.json',65536);$sig=$read($root.'/control-root-v3/transfer.sig',64);$pk=base64_decode(trim($read($root.'/release-trust.pub',256)),true);
+     if(!is_string($pk)||strlen($pk)!==32||strlen($sig)!==64||!sodium_crypto_sign_verify_detached($sig,"SOKNA-CONTROL-ROOT-TRANSFER-V3\0".$raw,$pk))throw new RuntimeException('gateway trust');
+     $m=json_decode($raw,true,16,JSON_THROW_ON_ERROR);$cfg=json_decode($read($root.'/config.json',1048576),true,16,JSON_THROW_ON_ERROR);
+     if(($m['format']??null)!=='sokna-events-root-transfer-v3'||($m['product']??null)!=='sokna-events'||($m['sequence']??null)!==SOKNA_V3_TRANSFER_SEQUENCE||!is_string($cfg['rate']??null)||!preg_match('/^[a-f0-9]{64}$/D',$cfg['rate'])||!is_string($m['installation']??null)||!hash_equals($m['installation'],hash_hmac('sha256','sokna-control-installation-v2',$cfg['rate'])))throw new RuntimeException('gateway trust');
+     $entry=$m['files']['routine-update.php']??null;$expected=is_array($entry)&&($entry['bytes']??null)===$st['size']&&is_string($entry['sha256']??null)&&preg_match('/^[a-f0-9]{64}$/D',$entry['sha256'])?$entry['sha256']:null;
+    }
+    $matches=$expected!==null&&($st['mode']&0170000)===0100000&&($st['mode']&0022)===0&&$st['uid']===fileowner($web)&&$st['nlink']===1&&realpath($path)===$path;
+    $digest=$matches?hash_file('sha256',$path):false;
+    $matches=is_string($digest)&&hash_equals($expected,$digest);
+    return ['available'=>$matches,'reason'=>$matches?'existing_gateway':'gateway_collision'];
+   }
+   $bytes=<<<'GATEWAY'
 <?php
 declare(strict_types=1);
 // Stable, add-only gateway. Every action is checked by the signed active control.
