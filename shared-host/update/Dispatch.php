@@ -5,14 +5,14 @@ use RuntimeException;
 require_once __DIR__.'/FixedGate.php';
 /** Immutable dispatcher can inspect or roll back even when the versioned engine is broken. */
 final class Dispatch {
- public static function run(string $root,string $action,?string $archive):array{
+ public static function run(string $root,string $action,?string $archive,?ControlAnchor $anchor=null):array{
   $slots=new Slots($root);$gate=new FixedGate($root);
   // Serialize selection and execution with a separate stable dispatch lock.
   $path=$root.'/control-dispatch.lock';if(is_link($path))throw new RuntimeException('maintenance_busy');
   $old=umask(0077);try{$lock=fopen($path,'c+b');}finally{umask($old);}
   if(!$lock||!flock($lock,LOCK_EX|LOCK_NB)){if($lock)fclose($lock);throw new RuntimeException('maintenance_busy');}
   try{
-   if(str_starts_with($action,'routine-'))return self::routine($root,$action,$archive,$slots,$gate);
+   if(str_starts_with($action,'routine-'))return self::routine($root,$action,$archive,$slots,$gate,$anchor);
    if($action!=='status'&&($chain=CumulativeRun::read($root))!==null&&$chain['outcome']===null)throw new RuntimeException('pending update');
    if($action==='rescue-gateway-install')return self::rescueGatewayInstall($root,$archive,$slots,$gate);
    if(in_array($action,['status','rollback'],true)){
@@ -266,6 +266,12 @@ SOKNA_RESCUE_GATEWAY;
   $verifiedAvailable=$view['application_available'];$view['application_available']=false;
   $pos=self::chainPosition($chain,$s,$j,$cfg);$kind=$pos['kind'];$i=$pos['index'];$n=count($chain['route']);
   $view['job']=['id'=>$chain['id'],'from'=>$chain['origin']['current'],'release'=>$chain['target']['release'],'started_at'=>$chain['started_at']];$view['chain_total']=$n;$view['chain_done']=$i??0;$view['can_select']=false;
+  if(isset($chain['control']))$view['chain_total']++;
+  if($kind==='complete'&&$verifiedAvailable&&isset($chain['control'])){
+   CumulativeRun::checkPin($chain);$phase=CumulativeRun::controlPhase($root,$chain);
+   if($phase==='blocked'){$view['state']=$view['phase']='recovery_required';$view['can_cancel']=false;return $view;}
+   if($phase!=='complete'){$view['state']=$phase==='control-probe'?'probing':'staged';$view['phase']=$phase;$view['mode']='code-only';$view['can_cancel']=false;$view['migration_done']=$view['migration_total']=0;return $view;}
+  }
   if($kind==='complete'&&$verifiedAvailable){
    CumulativeRun::checkPin($chain);CumulativeRun::finish($root,$chain,'complete');$view['application_available']=true;$view['state']=$view['phase']='complete';$view['can_cancel']=false;$view['can_select']=true;return $view;
   }
@@ -296,8 +302,8 @@ SOKNA_RESCUE_GATEWAY;
    elseif($v['schema']!==$current)throw new RuntimeException('routine incompatible');
    $current=$v['schema'];$last=$m;$projected['current']=$e['release'];$projected['schema']=$e['schema'];$projected['sequence']=$projected['high_water']=$e['sequence'];
   }
-  $target=$opened['manifest']['target'];$preview=$first;$preview['release']=CumulativeRun::confirmation($origin,$route,$target);$preview['archive_sha256']=$opened['archive_sha256'];$preview['identity']=['product_version'=>$last['product_version'],'build_id'=>$last['build_id']];$preview['chain_total']=count($route);$preview['target_release']=$target['release'];$preview['mode']=count(array_filter($route,fn($e)=>$e['schema']!==$e['source_schema']))?'migration':'code-only';
-  return [$preview,$opened,$origin,$route];
+  $target=$opened['manifest']['target'];$control=$opened['manifest']['control']??null;$controlOrigin=$control===null?null:CumulativeRun::controlOrigin($root,$control,$target,$route[count($route)-1]['after']);$preview=$first;$preview['release']=CumulativeRun::confirmation($origin,$route,$target,$control,$controlOrigin);$preview['archive_sha256']=$opened['archive_sha256'];$preview['identity']=['product_version'=>$last['product_version'],'build_id'=>$last['build_id']];$preview['chain_total']=count($route)+($control!==null?1:0);$preview['control_included']=$control!==null;$preview['target_release']=$target['release'];$preview['mode']=count(array_filter($route,fn($e)=>$e['schema']!==$e['source_schema']))?'migration':'code-only';
+  return [$preview,$opened,$origin,$route,$controlOrigin];
  }
  private static function routineInspect(string $root,Slots $slots,string $archive,bool $resumeOrphan=false):array{
   $s=$slots->state();$parts=$slots->components($s['current'],$s['schema']);if(!$parts||!preg_match('/^ public const ROUTINE_ABI=1;$/m',file_get_contents($parts['engine'].'/Control.php')))throw new RuntimeException('routine unavailable');
@@ -316,9 +322,9 @@ SOKNA_RESCUE_GATEWAY;
   if(!$r['components']||!$r['routine_abi']||!is_string($r['identity']['product_version']??null)||!is_string($r['identity']['build_id']??null)||($r['mode']==='migration'&&(!$r['migration_abi']||$r['migration']===null)))throw new RuntimeException('routine incompatible');
   return $r;
  }
- private static function routine(string $root,string $action,?string $archive,Slots $slots,FixedGate $gate):array{
+ private static function routine(string $root,string $action,?string $archive,Slots $slots,FixedGate $gate,?ControlAnchor $anchor):array{
   $lock=Slots::runtimeLock($root,true);
-  try{return Slots::withMaintenanceLock($root,$lock,function()use($root,$action,$archive,$slots,$gate,$lock){
+  try{return Slots::withMaintenanceLock($root,$lock,function()use($root,$action,$archive,$slots,$gate,$lock,$anchor){
    $s=$slots->state();if(in_array($action,['routine-login-challenge','routine-login'],true))return self::routineReauth($root,$action,$slots,$gate,$s);$csrf=self::routineSession($root,$s,$action!=='routine-status');$j=(new MigrationJournal($root))->state();
    if($action==='routine-status')return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
    $chain=CumulativeRun::read($root);
@@ -328,10 +334,10 @@ SOKNA_RESCUE_GATEWAY;
     if($archive===null){if(!$single||$action!=='routine-start'||!is_string($_POST['archive_sha256']??null))throw new RuntimeException('archive required');$archive=CumulativeRun::previewPath($root,$_POST['archive_sha256'],$csrf);}
     if($chain!==null&&$chain['outcome']===null){$oldView=self::routineStatus($root,$slots,$gate,$csrf);if(!in_array($oldView['state'],['complete','not_applied'],true))throw new RuntimeException('pending update');if($action==='routine-start')CumulativeRun::finish($root,$chain,$oldView['state']==='complete'?'complete':'cancelled');}
     $bundle=CumulativeRun::isBundle($archive);$cfg=self::routineConfig($root,$s,true);
-    if($bundle){[$preview,$opened,$origin,$route]=self::chainPreview($root,$slots,$archive,$s,$cfg);}else{$preview=self::routineInspect($root,$slots,$archive);}
+    if($bundle){[$preview,$opened,$origin,$route,$controlOrigin]=self::chainPreview($root,$slots,$archive,$s,$cfg);}else{$preview=self::routineInspect($root,$slots,$archive);}
     if($action==='routine-inspect'){if($single){CumulativeRun::rememberPreview($root,$archive,$preview['archive_sha256'],$csrf);$preview['upload_stored']=true;}return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['preview'=>$preview]];}
     if(($_POST['confirmed']??null)!=='yes'||($_POST['archive_sha256']??null)!==$preview['archive_sha256']||($_POST['release']??null)!==$preview['release'])throw new RuntimeException('routine confirmation');
-    if($bundle){CumulativeRun::create($root,$archive,$opened,$origin,$route);if($single)CumulativeRun::forgetPreview($root);return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
+    if($bundle){CumulativeRun::create($root,$archive,$opened,$origin,$route,$controlOrigin);if($single)CumulativeRun::forgetPreview($root);return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
     CumulativeRun::retire($root);$r=['id'=>bin2hex(random_bytes(16)),'from'=>$preview['from'],'release'=>$preview['release'],'sequence'=>$preview['sequence'],'manifest_sha256'=>$preview['manifest_sha256'],'archive_sha256'=>$preview['archive_sha256'],'started_at'=>time()];self::routineSave($root,$r);
     $slots->stage($archive);if($single)CumulativeRun::forgetPreview($root);return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
    }
@@ -340,6 +346,10 @@ SOKNA_RESCUE_GATEWAY;
    if($activeChain){
     $pos=self::chainPosition($chain,$s,$j,$cfg);$chainIndex=$pos['index'];$view=self::routineStatus($root,$slots,$gate,$csrf);
     if($view['state']==='recovery_required'||in_array($view['state'],['complete','not_applied'],true)||($_POST['job']??null)!==$chain['id']||($_POST['phase']??null)!==$view['phase'])throw new RuntimeException('routine changed');
+    if($pos['kind']==='complete'&&isset($chain['control'])){
+     if($action!=='routine-next'||$anchor===null)throw new RuntimeException('database recovery required');CumulativeRun::checkPin($chain);$phase=CumulativeRun::controlPhase($root,$chain);if($phase!==$view['phase'])throw new RuntimeException('routine changed');
+     $anchor->advanceCombined($chain,$phase,$lock);return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
+    }
     if($pos['kind']==='boundary'){
      if($action==='routine-cancel'){if($chainIndex!==0)throw new RuntimeException('database recovery required');CumulativeRun::finish($root,$chain,'cancelled');return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
      if($chain['recovery']===null){
@@ -375,7 +385,7 @@ SOKNA_RESCUE_GATEWAY;
     elseif($now['phase']!=='ready'||$now['current']!==$r['release'])throw new RuntimeException('database recovery required');
     return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)+['operation_error'=>'step_failed']];
    }
-   if($activeChain){$now=$slots->state();$after=(new MigrationJournal($root))->state();$chain=CumulativeRun::read($root);if(self::chainPosition($chain,$now,$after,$cfg)['kind']==='complete'){CumulativeRun::checkPin($chain);CumulativeRun::finish($root,$chain,'complete');}}
+   if($activeChain){$now=$slots->state();$after=(new MigrationJournal($root))->state();$chain=CumulativeRun::read($root);if(!isset($chain['control'])&&self::chainPosition($chain,$now,$after,$cfg)['kind']==='complete'){CumulativeRun::checkPin($chain);CumulativeRun::finish($root,$chain,'complete');}}
    return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
   });}finally{flock($lock,LOCK_UN);fclose($lock);}
  }

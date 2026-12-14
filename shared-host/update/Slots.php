@@ -333,6 +333,8 @@ final class Slots {
 final class CumulativeBundle {
  public const FORMAT='sokna-events-cumulative-migration-v1';
  private const DOMAIN="sokna-events-cumulative-migration-v1\0";
+ public const COMBINED_FORMAT='sokna-events-cumulative-v2';
+ private const COMBINED_DOMAIN="sokna-events-cumulative-v2\0";
  private const MAX_ARCHIVE=33554432;
  private const MAX_MEMBERS=32;
  private const MAX_MANIFEST=65536;
@@ -389,14 +391,30 @@ final class CumulativeBundle {
    return ['from'=>$from,'release'=>$release,'sequence'=>$sequence,'source_schema'=>$source,'schema'=>$target,'before'=>$before,'after'=>$after,'manifest_sha256'=>hash('sha256',$raw),'bytes'=>filesize($path),'sha256'=>hash_file('sha256',$path)];
   }finally{$z->close();}
  }
- public static function manifest(array $target,array $entries):array{
+ /** Authenticate every control child byte without loading a second anchor class.
+  * The V3 anchor repeats its immutable manifest, guard and admission checks
+  * at the actual control stage/probe. */
+ public static function describeControl(string $path,string $pk):array{
+  self::pk($pk);$z=self::archive($path);try{
+   if(filesize($path)>2228224||$z->numFiles!==6)self::fail();[$m,$raw]=self::signed($z,'manifest.json','manifest.sig',$pk,"SOKNA-CONTROL-V3\0");self::exact($m,['format','product','protocol','family','origins','sequence','files']);
+   if($m['format']!=='sokna-events-control-release-v3'||$m['product']!=='sokna-events'||$m['protocol']!==3||$m['family']!=='shared-host-mysql-mariadb'||!is_array($m['origins'])||!array_is_list($m['origins'])||count($m['origins'])<1||count($m['origins'])>64)self::fail();self::seq($m['sequence']);$seen=[];
+   foreach($m['origins'] as $o){if(!is_array($o))self::fail();self::exact($o,['predecessor','schema','release','db']);foreach(['predecessor','schema','db'] as $k)self::hash($o[$k]);self::id($o['release']);$h=hash('sha256',json_encode([$o['predecessor'],$o['schema'],$o['release'],$o['db']],JSON_THROW_ON_ERROR));if(isset($seen[$h]))self::fail();$seen[$h]=true;}
+   if(!is_array($m['files']))self::fail();self::exact($m['files'],['Dispatch.php','FixedGate.php','MigrationJournal.php','Slots.php']);$expected=['manifest.json'=>strlen($raw),'manifest.sig'=>64];$sum=0;foreach($m['files'] as $n=>$r){if(!is_array($r))self::fail();self::exact($r,['bytes','sha256']);self::hash($r['sha256']);if(!is_int($r['bytes'])||$r['bytes']<1||($sum+=$r['bytes'])>2097152)self::fail();$expected[$n]=$r['bytes'];}
+   $seen=[];for($i=0;$i<$z->numFiles;$i++){$r=$z->statIndex($i);$n=$r['name'];if(isset($seen[$n])||!isset($expected[$n])||$r['size']!==$expected[$n]||$r['comp_method']!==ZipArchive::CM_STORE||$r['comp_size']!==$r['size']||!$z->getExternalAttributesIndex($i,$os,$attr)||($os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000))self::fail();$seen[$n]=true;}
+   foreach($m['files'] as $n=>$r){$v=self::bytes($z,$n,$r['bytes']);if(hash('sha256',$v)!==$r['sha256'])self::fail();token_get_all($v,TOKEN_PARSE);}
+   return ['bytes'=>filesize($path),'sha256'=>hash_file('sha256',$path),'manifest_sha256'=>hash('sha256',$raw),'sequence'=>$m['sequence'],'origins'=>$m['origins']];
+  }finally{$z->close();}
+ }
+ public static function manifest(array $target,array $entries,?array $control=null):array{
   self::exact($target,['release','schema','sequence']);self::id($target['release']);self::hash($target['schema']);self::seq($target['sequence']);
   if($target['release']==='baseline'||count($entries)<1||count($entries)>self::MAX_MEMBERS||!array_is_list($entries))self::fail();$seen=[];$sum=0;
   foreach($entries as $e){if(!is_array($e))self::fail();self::exact($e,['from','release','sequence','source_schema','schema','before','after','manifest_sha256','bytes','sha256']);
    foreach(['from','release'] as $k)self::id($e[$k]);foreach(['source_schema','schema','before','after','manifest_sha256','sha256'] as $k)self::hash($e[$k]);
    if(!is_int($e['bytes'])||$e['bytes']<1||($sum+=$e['bytes'])>self::MAX_ARCHIVE||self::seq($e['sequence'])>$target['sequence']||$e['from']===$e['release']||(($e['source_schema']===$e['schema'])!==($e['before']===$e['after'])) )self::fail();if(isset($seen[$e['sha256']])){if($e['source_schema']!==$e['schema'])self::fail();foreach($seen[$e['sha256']] as $prior){if($prior['before']===$e['before']||array_diff_key($prior,['before'=>true,'after'=>true])!==array_diff_key($e,['before'=>true,'after'=>true]))self::fail();}}$seen[$e['sha256']][]=$e;
   }
-  return ['format'=>self::FORMAT,'product'=>'sokna-events','target'=>$target,'packages'=>$entries];
+  $m=['format'=>self::FORMAT,'product'=>'sokna-events','target'=>$target,'packages'=>$entries];
+  if($control!==null){self::exact($control,['bytes','sha256','manifest_sha256','sequence','origins']);self::hash($control['sha256']);self::hash($control['manifest_sha256']);self::seq($control['sequence']);if(!is_int($control['bytes'])||$control['bytes']<1||$control['bytes']>2228224||$sum+$control['bytes']>self::MAX_ARCHIVE||isset($seen[$control['sha256']])||count($entries)>=self::MAX_MEMBERS||!is_array($control['origins'])||!array_is_list($control['origins'])||!$control['origins'])self::fail();$m['format']=self::COMBINED_FORMAT;$m['control']=$control;}
+  return $m;
  }
  /** No guessing engine version: live fingerprint identifies the exact DDL family.
   * Must be called under the existing runtime lock, with verified ready state.
@@ -414,7 +432,7 @@ final class CumulativeBundle {
   }self::fail();
  }
  public static function memberName(string $hash):string{return 'packages/'.self::hash($hash).'.zip';}
- public static function signInput(string $raw):string{return self::DOMAIN.$raw;}
+ public static function signInput(string $raw):string{$m=self::doc($raw);return ($m['format']===self::COMBINED_FORMAT?self::COMBINED_DOMAIN:self::DOMAIN).$raw;}
  /** A selected member remains a normal signed archive. Temporary stream is 0600
   * and automatically removed; caller closes it in finally. Never extract paths. */
  public static function member(ZipArchive $z,array $e){
@@ -429,8 +447,10 @@ final class CumulativeBundle {
   try{
    if($z->numFiles<3||$z->numFiles>self::MAX_MEMBERS+2)self::fail();$actual=[];
    for($i=0;$i<$z->numFiles;$i++){$s=$z->statIndex($i);if(!$s||isset($actual[$s['name']])||!in_array($s['comp_method'],[ZipArchive::CM_STORE,ZipArchive::CM_DEFLATE],true)||!$z->getExternalAttributesIndex($i,$os,$attr)||($os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000))self::fail();$actual[$s['name']]=$s['size'];}
-   [$m,$raw]=self::signed($z,'bundle.json','bundle.sig',$pk,self::DOMAIN);self::exact($m,['format','product','target','packages']);if($m['format']!==self::FORMAT||$m['product']!=='sokna-events'||!is_array($m['target'])||!is_array($m['packages']))self::fail();self::manifest($m['target'],$m['packages']);
-   $expected=['bundle.json'=>strlen($raw),'bundle.sig'=>64];foreach($m['packages'] as $e)$expected[self::memberName($e['sha256'])]=$e['bytes'];ksort($expected);ksort($actual);if($expected!==$actual)self::fail();
+   $peek=$z->statName('bundle.json');if(!$peek||$peek['size']<1||$peek['size']>self::MAX_MANIFEST)self::fail();$untrusted=self::doc(self::bytes($z,'bundle.json',$peek['size']));$combined=($untrusted['format']??null)===self::COMBINED_FORMAT;
+   [$m,$raw]=self::signed($z,'bundle.json','bundle.sig',$pk,$combined?self::COMBINED_DOMAIN:self::DOMAIN);self::exact($m,$combined?['format','product','target','packages','control']:['format','product','target','packages']);if($m['format']!==($combined?self::COMBINED_FORMAT:self::FORMAT)||$m['product']!=='sokna-events'||!is_array($m['target'])||!is_array($m['packages'])||($combined&&!is_array($m['control'])))self::fail();self::manifest($m['target'],$m['packages'],$m['control']??null);
+   $expected=['bundle.json'=>strlen($raw),'bundle.sig'=>64];foreach($m['packages'] as $e)$expected[self::memberName($e['sha256'])]=$e['bytes'];if($combined)$expected[self::memberName($m['control']['sha256'])]=$m['control']['bytes'];ksort($expected);ksort($actual);if($expected!==$actual)self::fail();
+   if($combined){$f=self::member($z,$m['control']);try{if(self::describeControl(stream_get_meta_data($f)['uri'],$pk)!==$m['control'])self::fail();}finally{fclose($f);}}
    foreach($m['packages'] as $e){$f=self::member($z,$e);try{if(self::describe(stream_get_meta_data($f)['uri'],$pk,$e['before'])!==$e)self::fail();}finally{fclose($f);}}
    // No incomplete/dangling/ambiguous route may be shipped, even for an unused origin.
    foreach($m['packages'] as $e)self::route($m,['current'=>$e['from'],'schema'=>$e['source_schema'],'sequence'=>0,'high_water'=>0,'phase'=>'ready','candidate'=>null],$e['before']);
@@ -480,16 +500,31 @@ final class CumulativeRun {
   return ['current'=>$s['current'],'schema'=>$s['schema'],'sequence'=>$s['sequence'],'high_water'=>$s['high_water'],'phase'=>$s['phase'],'candidate'=>$s['candidate'],'fingerprint'=>self::hash($fp)];
  }
  /** Confirm exact path as well as the outer hash, including consumed high-water. */
- public static function confirmation(array $origin,array $route,array $target):string{
-  return $target['release'].':'.hash('sha256',json_encode([$origin,array_column($route,'sha256'),$target],JSON_THROW_ON_ERROR));
+ public static function controlOrigin(string $root,array $control,array $target,string $fp):array{
+  $a=new ControlAnchor($root);$s=$a->state();if(($s['format']??null)!==3||$s['phase']!=='ready'||$s['candidate']!==null||$control['sequence']<=$s['high_water'])self::fail();$a->activeDir();
+  foreach($control['origins'] as $o)if($o['predecessor']===$s['active']&&$o['schema']===$target['schema']&&$o['release']===$target['release']&&$o['db']===$fp)return ['active'=>$s['active'],'sequence'=>$s['sequence'],'high_water'=>$s['high_water']];self::fail();
  }
- public static function create(string $root,string $archive,array $opened,array $origin,array $route):array{
+ public static function confirmation(array $origin,array $route,array $target,?array $control=null,?array $controlOrigin=null):string{
+  $a=[$origin,array_column($route,'sha256'),$target];if($control!==null)$a[]=[$control,$controlOrigin];return $target['release'].':'.hash('sha256',json_encode($a,JSON_THROW_ON_ERROR));
+ }
+ /** Derived solely from current verified control state and the admitted signed
+  * descriptor. Never advance or restage a consumed control sequence. */
+ public static function controlPhase(string $root,array $r):string{
+  $a=new ControlAnchor($root);$s=$a->state();$o=$r['control_origin'];$c=$r['control'];$v=$a->verify($s['active']);if($v['sequence']!==$s['sequence'])self::fail();
+  if($s['format']!==3)return 'blocked';
+  if($s['phase']==='ready'&&$s['candidate']===null&&$s['active']===$c['manifest_sha256']&&$s['sequence']===$c['sequence']&&$s['high_water']===$c['sequence'])return 'complete';
+  if($s['active']!==$o['active']||$s['sequence']!==$o['sequence'])return 'blocked';
+  if($s['phase']==='ready'&&$s['candidate']===null&&$s['high_water']===$o['high_water'])return 'control-stage';
+  if($s['candidate']!==$c['manifest_sha256']||$s['high_water']!==$c['sequence'])return 'blocked';$a->verify($s['candidate']);return match($s['phase']){'staged'=>'control-prepare','prepared'=>'control-probe',default=>'blocked'};
+ }
+ public static function create(string $root,string $archive,array $opened,array $origin,array $route,?array $controlOrigin=null):array{
   self::dir($root);if(!$route||($opened['archive_sha256']??null)!==hash_file('sha256',$archive)||CumulativeBundle::route($opened['manifest'],$origin,$origin['fingerprint'])!==$route)self::fail();
   $prev=self::read($root);if($prev!==null){if($prev['outcome']===null)self::fail();self::retire($root);}
   $id=bin2hex(random_bytes(16));$dir=$root.'/routine-chain-'.$id;if(!mkdir($dir,0700))self::fail();
   $bytes=file_get_contents($archive,false,null,0,self::MAX_ARCHIVE+1);if(!is_string($bytes)||strlen($bytes)>self::MAX_ARCHIVE||hash('sha256',$bytes)!==$opened['archive_sha256'])self::fail();
   self::atomic($dir.'/archive.zip',$bytes);unset($bytes);
   $r=['format'=>1,'id'=>$id,'archive_sha256'=>$opened['archive_sha256'],'origin'=>$origin,'target'=>$opened['manifest']['target'],'members'=>array_column($route,'sha256'),'started_at'=>time(),'recovery'=>null,'outcome'=>null];
+  if(isset($opened['manifest']['control'])){if($controlOrigin===null||self::controlOrigin($root,$opened['manifest']['control'],$r['target'],$route[count($route)-1]['after'])!==$controlOrigin)self::fail();$r['format']=2;$r['control']=$opened['manifest']['control'];$r['control_origin']=$controlOrigin;}elseif($controlOrigin!==null)self::fail();
   // Receipt publication is the commit point. An unreferenced dir after a crash is inert.
   self::save($root,$r);return self::read($root);
  }
@@ -497,8 +532,9 @@ final class CumulativeRun {
  private static function save(string $root,array $r):void{unset($r['archive'],$r['route']);self::atomic($root.'/'.self::RECEIPT,json_encode($r,JSON_THROW_ON_ERROR));}
  private static function receipt(string $root):?array{
   $p=$root.'/'.self::RECEIPT;if(!file_exists($p)&&!is_link($p))return null;self::dir($root);self::file($p,65536);
-  $r=json_decode(file_get_contents($p),true,16,JSON_THROW_ON_ERROR);if(!is_array($r))self::fail();self::exact($r,['format','id','archive_sha256','origin','target','members','started_at','recovery','outcome']);
-  if($r['format']!==1||!is_string($r['id'])||!preg_match('/^[a-f0-9]{32}$/D',$r['id'])||!is_int($r['started_at'])||$r['started_at']<1||!in_array($r['outcome'],[null,'complete','cancelled'],true)||!is_array($r['origin'])||!is_array($r['members'])||!array_is_list($r['members'])||!$r['members'])self::fail();
+  $r=json_decode(file_get_contents($p),true,16,JSON_THROW_ON_ERROR);if(!is_array($r))self::fail();self::exact($r,($r['format']??null)===2?['format','id','archive_sha256','origin','target','members','started_at','recovery','outcome','control','control_origin']:['format','id','archive_sha256','origin','target','members','started_at','recovery','outcome']);
+  if(!in_array($r['format'],[1,2],true)||!is_string($r['id'])||!preg_match('/^[a-f0-9]{32}$/D',$r['id'])||!is_int($r['started_at'])||$r['started_at']<1||!in_array($r['outcome'],[null,'complete','cancelled'],true)||!is_array($r['origin'])||!is_array($r['members'])||!array_is_list($r['members'])||!$r['members'])self::fail();
+  if($r['format']===2){if(!is_array($r['control'])||!is_array($r['control_origin']))self::fail();self::exact($r['control_origin'],['active','sequence','high_water']);self::hash($r['control_origin']['active']);if(!is_int($r['control_origin']['sequence'])||!is_int($r['control_origin']['high_water'])||$r['control_origin']['high_water']<$r['control_origin']['sequence'])self::fail();}
   self::exact($r['origin'],['current','schema','sequence','high_water','phase','candidate','fingerprint']);self::hash($r['origin']['fingerprint']);self::hash($r['archive_sha256']);
   if($r['recovery']!==null){if(!is_array($r['recovery']))self::fail();self::exact($r['recovery'],['name','sha256']);self::hash($r['recovery']['sha256']);if(!is_string($r['recovery']['name'])||!preg_match('/^sokna-recovery-[a-f0-9]{32}\.skb$/D',$r['recovery']['name']))self::fail();}
   return $r;
@@ -511,7 +547,7 @@ final class CumulativeRun {
  public static function read(string $root):?array{
   $r=self::receipt($root);if($r===null)return null;
   $dir=$root.'/routine-chain-'.$r['id'];self::dir($dir);$archive=$dir.'/archive.zip';self::file($archive,self::MAX_ARCHIVE);if(hash_file('sha256',$archive)!==$r['archive_sha256'])self::fail();
-  $opened=CumulativeBundle::open($archive,self::publicKey($root));if($opened['manifest']['target']!==$r['target'])self::fail();$route=CumulativeBundle::route($opened['manifest'],$r['origin'],$r['origin']['fingerprint']);if(array_column($route,'sha256')!==$r['members'])self::fail();
+  $opened=CumulativeBundle::open($archive,self::publicKey($root));if($opened['manifest']['target']!==$r['target']||($opened['manifest']['control']??null)!==($r['control']??null)||($r['format']===2)!==isset($opened['manifest']['control']))self::fail();$route=CumulativeBundle::route($opened['manifest'],$r['origin'],$r['origin']['fingerprint']);if(array_column($route,'sha256')!==$r['members'])self::fail();
   return $r+['archive'=>$archive,'route'=>$route];
  }
  public static function finish(string $root,array $r,string $outcome):void{

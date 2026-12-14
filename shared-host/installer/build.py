@@ -3,10 +3,16 @@
 import base64,hashlib,json,os,re,secrets,shutil,subprocess,sys,zipfile
 from pathlib import Path
 # Explicit disposable CI mode. Predictable credentials are NEVER for a real host.
-qa_commit=os.environ.get("SOKNA_FACTORY_QA_COMMIT")
+ci_commit=os.environ.get("SOKNA_FACTORY_QA_COMMIT")
+local_commit=os.environ.get("SOKNA_FACTORY_LOCAL_QA_COMMIT")
+if ci_commit and local_commit:raise RuntimeError("ambiguous QA mode")
+qa_commit=ci_commit or local_commit
 private_commit=os.environ.get("SOKNA_FACTORY_PRIVATE_COMMIT")
 control_profile=os.environ.get("SOKNA_FACTORY_CONTROL","fixed-v1")
 standalone=os.environ.get("SOKNA_INSTALLER_FORMAT")=="standalone-v3"
+v3=control_profile=="versioned-v3"
+if v3 and not (standalone and qa_commit and os.environ.get("SOKNA_FACTORY_SCHEMA")=="allocation-crm-v7"):raise RuntimeError("V3 requires separate exact qualification; disposable standalone QA only until accepted")
+if local_commit and (not v3 or os.environ.get("GITHUB_ACTIONS")=="true" or os.environ.get("SOKNA_DISPOSABLE_DB")!="YES" or os.environ.get("SOKNA_FACTORY_OFFLINE")):raise RuntimeError("disposable local V3 only")
 private_crm=os.environ.get("SOKNA_FACTORY_SCHEMA")=="allocation-crm-v7" and not qa_commit
 qualification=None
 if private_crm:
@@ -16,9 +22,13 @@ if private_commit:
  if qa_commit or os.environ.get("GITHUB_ACTIONS")=="true" or not re.fullmatch(r"[0-9a-f]{40}",private_commit) or not os.environ.get("SOKNA_UPDATE_PUBLIC_KEY"):
   raise RuntimeError("private owner test build must stay outside public CI")
 if qa_commit:
- if os.environ.get("GITHUB_ACTIONS")!="true" or not re.fullmatch(r"[0-9a-f]{40}",qa_commit) or subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()!=qa_commit:
+ if (ci_commit and os.environ.get("GITHUB_ACTIONS")!="true") or not re.fullmatch(r"[0-9a-f]{40}",qa_commit) or subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()!=qa_commit:
   raise RuntimeError("disposable CI source binding")
- if not os.environ.get("SOKNA_UPDATE_PUBLIC_KEY"):raise RuntimeError("disposable CI signer required")
+ if not os.environ.get("SOKNA_UPDATE_PUBLIC_KEY"):raise RuntimeError("disposable QA signer required")
+ if local_commit:
+  seed=hashlib.sha256(("sokna-zip-disposable-fixture-v1:"+local_commit).encode()).hexdigest()
+  pk=subprocess.check_output(["php","-r",'$k=sodium_crypto_sign_seed_keypair(hex2bin($argv[1]));echo sodium_crypto_sign_publickey($k);',seed])
+  if os.environ["SOKNA_UPDATE_PUBLIC_KEY"]!=base64.b64encode(pk).decode() or subprocess.check_output(["git","diff","--name-only","HEAD"],text=True).strip():raise RuntimeError("local disposable signer and clean source required")
 def fixture_token(kind):
  if private_commit and os.environ.get("SOKNA_FACTORY_OWNER_TOKENS_DIR"):
   d=Path(os.environ["SOKNA_FACTORY_OWNER_TOKENS_DIR"]).resolve();p=d/("install-token.txt" if kind=="install" else "update-recovery-key.txt")
@@ -57,7 +67,7 @@ crm_profile=schema_profile=="allocation-crm-v7"
 media_profile=schema_profile in ("allocation-media-v6","allocation-crm-v7")
 allocation=schema_profile in ("allocation-v5","allocation-media-v6","allocation-crm-v7")
 if crm_profile and not (qa_commit or qualification):raise RuntimeError("CRM exact qualification required")
-if media_profile and (not standalone or control_profile!="versioned-v2"):raise RuntimeError("media schema requires standalone ZIP and versioned control")
+if media_profile and (not standalone or control_profile not in ("versioned-v2","versioned-v3")):raise RuntimeError("media schema requires standalone ZIP and versioned control")
 if schema_profile not in ("legacy-v1","payment-v2","delivery-v3","venue-v4","allocation-v5","allocation-media-v6","allocation-crm-v7"):raise RuntimeError("schema profile")
 if schema_profile in ("payment-v2","delivery-v3","venue-v4","allocation-v5","allocation-media-v6","allocation-crm-v7"):
  if not qa_commit and not (private_commit and schema_profile in ("delivery-v3","allocation-v5","allocation-media-v6")) and not qualification:raise RuntimeError("candidate schema requires explicit QA or private owner test profile")
@@ -107,7 +117,7 @@ Header always set Cache-Control "no-store"
 # Explicitly opt into the updater QA package using the factory's public key.
 # No private signing key is accepted by or copied into this package.
 trust=os.environ.get("SOKNA_UPDATE_PUBLIC_KEY")
-if control_profile not in ("fixed-v1","versioned-v2") or (control_profile=="versioned-v2" and (not trust or not (qa_commit or (private_commit and allocation and decision.get("control_profile")=="versioned-v2")))):raise RuntimeError("versioned control requires exact factory qualification")
+if control_profile not in ("fixed-v1","versioned-v2","versioned-v3") or (v3 and not trust) or (control_profile=="versioned-v2" and (not trust or not (qa_commit or (private_commit and allocation and decision.get("control_profile")=="versioned-v2")))):raise RuntimeError("versioned control requires exact factory qualification")
 if trust:
  assert len(base64.b64decode(trust,validate=True))==32
  control=private/"control";control.mkdir(mode=0o700);(private/"releases").mkdir(mode=0o700)
@@ -134,29 +144,38 @@ if trust:
  (private/"baseline-core.json").write_text(json.dumps(base))
  (private/"release-state.json").write_text(json.dumps({"format":1,"current":"baseline","previous":None,"sequence":0,"high_water":0,"schema":schema,"phase":"ready","candidate":None,"recovery":None}))
  for name in ["release-trust.pub","update-recovery.json","baseline-core.json","release-state.json"]:(private/name).chmod(0o600)
-if control_profile=="versioned-v2":
+if control_profile in ("versioned-v2","versioned-v3"):
  # The same exact signed gateway template used for legacy add-only provisioning.
  # Fresh installations do not require a writable document root during operation.
  gateway=re.findall(r"\$bytes=<<<'GATEWAY'\n([\s\S]*?)\nGATEWAY;",(src/"PortableWeb.php").read_text())
  if len(gateway)!=1 or not gateway[0].startswith("<?php\n") or not gateway[0].endswith("})();"):raise RuntimeError("routine gateway template")
- (web/"routine-update.php").write_text(gateway[0]+"\n")
+ g=gateway[0]+"\n"
+ if v3:
+  a="require __DIR__.'/bootstrap.php';";assert g.count(a)==1;g=g.replace(a,a+"\ndefine('SOKNA_ROUTINE_SINGLE_UPLOAD',1);")
+  a="if(in_array($action,['inspect','start'],true))";assert g.count(a)==1;g=g.replace(a,"if($action==='inspect'||($action==='start'&&$_FILES!==[]))")
+  a="$dir=$anchor->activeDir();";assert g.count(a)==1;g=g.replace(a,"$dir=method_exists($anchor,'routineDir')?$anchor->routineDir():$anchor->activeDir();")
+ (web/"routine-update.php").write_text(g)
  subprocess.run(["php","-l",str(web/"routine-update.php")],check=True,stdout=subprocess.DEVNULL)
  p=web/".htaccess";p.write_text(p.read_text().replace("install|restore|update|emergency|asset","install|restore|update|emergency|asset|routine-update"))
- shutil.copyfile(Path("shared-host/update/ControlAnchor.php"),control/"ControlAnchor.php")
+ shutil.copyfile(Path("shared-host/update/ControlAnchorV3.php" if v3 else "shared-host/update/ControlAnchor.php"),control/"ControlAnchor.php")
+ if v3:
+  shutil.copyfile(Path("shared-host/update/EmergencyExportV3.php"),control/"EmergencyExport.php")
+  p=web/"update.php";g=p.read_text();a="2 / <?=ue((string)$result['control_sequence'])?>";assert g.count(a)==1;g=g.replace(a,"<?=ue((string)($result['control_protocol']??2))?> / <?=ue((string)$result['control_sequence'])?>");p.write_text(g)
+  p=web/"emergency.php";g=p.read_text();a="['pinned','automatic','control','post-migration']";assert g.count(a)==1;g=g.replace(a,"['pinned','automatic','control','post-migration','chain']");a='<option value="post-migration"';assert g.count(a)==1;g=g.replace(a,"""<option value="chain" <?=$selected==='chain'?'selected':''?>>نقطهٔ اصلی پیش از کل زنجیره</option>"""+a);p.write_text(g)
  (private/"control-releases").mkdir(mode=0o700)
  names=["Dispatch.php","FixedGate.php","MigrationJournal.php","Slots.php"]
- raw=json.dumps({"format":2,"files":{n:{"bytes":(control/n).stat().st_size,"sha256":hashlib.sha256((control/n).read_bytes()).hexdigest()} for n in names}},sort_keys=True,separators=(",",":"))
+ raw=json.dumps({"format":3 if v3 else 2,"files":{n:{"bytes":(control/n).stat().st_size,"sha256":hashlib.sha256((control/n).read_bytes()).hexdigest()} for n in names}},sort_keys=True,separators=(",",":"))
  (private/"control-baseline.json").write_text(raw)
- (private/"control-state.json").write_text(json.dumps({"format":2,"active":hashlib.sha256(raw.encode()).hexdigest(),"previous":None,"sequence":0,"high_water":0,"phase":"ready","candidate":None,"guard":None,"recovery":None}))
+ (private/"control-state.json").write_text(json.dumps({"format":3 if v3 else 2,"active":hashlib.sha256(raw.encode()).hexdigest(),"previous":None,"sequence":0,"high_water":0,"phase":"ready","candidate":None,"guard":None,"recovery":None}))
  for n in ["control-baseline.json","control-state.json"]:(private/n).chmod(0o600)
- p=web/"bootstrap.php";p.write_text(p.read_text().replace("declare(strict_types=1);","declare(strict_types=1);\ndefine('SOKNA_CONTROL_V2',true);",1))
+ p=web/"bootstrap.php";p.write_text(p.read_text().replace("declare(strict_types=1);","declare(strict_types=1);\ndefine('SOKNA_CONTROL_V2',true);"+("\ndefine('SOKNA_CONTROL_V3',true);" if v3 else ""),1))
 if not standalone:
  token=fixture_token('install')
  (private/"install-token.json").write_text(json.dumps({"sha256":hashlib.sha256(token.encode()).hexdigest()}))
  (private/"install-token.json").chmod(0o600)
 manifest={"product_version":product_version,"build_id":build_id,"release":"shared-host-first-use-qa1","status":"PRIVATE_FIRST_USE_QA_NOT_PRODUCTION","files":{},"directories":["private/releases"] if trust else []}
-if control_profile=="versioned-v2":manifest["directories"].append("private/control-releases");manifest["control_profile"]=control_profile
-if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"disposable-ci-v1","schema_profile":schema_profile})
+if control_profile in ("versioned-v2","versioned-v3"):manifest["directories"].append("private/control-releases");manifest["control_profile"]=control_profile
+if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"disposable-local-v3-v1" if local_commit else "disposable-ci-v1","schema_profile":schema_profile})
 if private_commit:manifest.update({"source_commit":private_commit,"factory_profile":"owner-private-test-v1","schema_profile":schema_profile,"status":"PRIVATE_INTEGRATED_TEST_INSTALL_NOT_PRODUCTION"})
 for f in sorted(root.rglob("*")):
  if f.is_file():manifest["files"][f.relative_to(root).as_posix()]={"bytes":f.stat().st_size,"sha256":hashlib.sha256(f.read_bytes()).hexdigest()}

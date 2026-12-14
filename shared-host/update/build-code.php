@@ -15,7 +15,8 @@ if(($argv[1]??null)==='--bundle'){
   // factory must explicitly provide witnessed fingerprints by exact child SHA.
   $mapPath=getenv('SOKNA_BUNDLE_CODE_FINGERPRINTS');$map=[];if($mapPath!==false&&$mapPath!==''){$map=json_decode(file_get_contents($mapPath),true,16,JSON_THROW_ON_ERROR);if(!is_array($map)||array_is_list($map))throw new RuntimeException('code fingerprint inputs');}
   foreach(array_slice($argv,7) as $p){$hash=hash_file('sha256',$p);$fps=$map[$hash]??[null];if(!is_array($fps)||!array_is_list($fps)||!$fps)throw new RuntimeException('code fingerprint inputs');foreach($fps as $fp){if(isset($map[$hash])&&(!is_string($fp)||!preg_match('/^[a-f0-9]{64}$/D',$fp)))throw new RuntimeException('code fingerprint inputs');$e=\SoknaEvents\Update\CumulativeBundle::describe($p,$pk,$fp);if(isset($map[$hash])&&$e['schema']!==$e['source_schema'])throw new RuntimeException('code fingerprint inputs');$entries[]=$e;$paths[$e['sha256']]=$p;}unset($map[$hash]);}if($map)throw new RuntimeException('unused code fingerprints');
-  $m=\SoknaEvents\Update\CumulativeBundle::manifest($target,$entries);$raw=json_encode($m,JSON_THROW_ON_ERROR);$sig=sodium_crypto_sign_detached(\SoknaEvents\Update\CumulativeBundle::signInput($raw),$sk);
+  $control=null;$controlPath=getenv('SOKNA_BUNDLE_CONTROL_ZIP');if($controlPath!==false&&$controlPath!==''){$control=\SoknaEvents\Update\CumulativeBundle::describeControl($controlPath,$pk);$paths[$control['sha256']]=$controlPath;}
+  $m=\SoknaEvents\Update\CumulativeBundle::manifest($target,$entries,$control);$raw=json_encode($m,JSON_THROW_ON_ERROR);$sig=sodium_crypto_sign_detached(\SoknaEvents\Update\CumulativeBundle::signInput($raw),$sk);
  }finally{sodium_memzero($sk);}
  $tmp=$output.'.tmp-'.bin2hex(random_bytes(12));$old=umask(0077);try{
   $z=new ZipArchive();if($z->open($tmp,ZipArchive::CREATE|ZipArchive::EXCL)!==true)throw new RuntimeException('archive');
