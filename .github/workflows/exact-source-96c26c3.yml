@@ -1,0 +1,33 @@
+name: Exact public source transport 96c26c3
+on:
+  push:
+    branches: [qa/exact-source-96c26c3-20261214]
+    paths: ['.github/workflows/exact-source-96c26c3.yml']
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 96c26c356b9a40a6c88025ba89f053cb7a10a8b1
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 96c26c356b9a40a6c88025ba89f053cb7a10a8b1
+          test "$(git rev-parse HEAD^{tree})" = 7080c2f67b454183e8d8029488df330174c5c56e
+          mkdir -p "$RUNNER_TEMP/transport"
+          cd "$RUNNER_TEMP/transport"
+          git -C "$GITHUB_WORKSPACE" archive --format=zip --output="$PWD/SoknaEvents-96c26c3-source.zip" 96c26c356b9a40a6c88025ba89f053cb7a10a8b1
+          git -C "$GITHUB_WORKSPACE" ls-tree -r --full-tree 96c26c356b9a40a6c88025ba89f053cb7a10a8b1 > source-git-tree.txt
+          printf '%s\n' 96c26c356b9a40a6c88025ba89f053cb7a10a8b1 > HEAD.txt
+          printf '%s\n' 7080c2f67b454183e8d8029488df330174c5c56e > TREE.txt
+          sha256sum SoknaEvents-96c26c3-source.zip source-git-tree.txt HEAD.txt TREE.txt > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exact-public-source-96c26c3
+          path: ${{ runner.temp }}/transport/
+          if-no-files-found: error
+          retention-days: 7
