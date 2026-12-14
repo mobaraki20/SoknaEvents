@@ -101,4 +101,10 @@ def verify_transport(q,files,manifest):
         expected=old[n]
         for a,b in substitutions.get(n,[]):
             require(a in expected,'missing allowed substitution '+n);expected=expected.replace(a,b)
+        # Permit only the exact Persian table-count correction in the four
+        # signed presentation files; never permit other transport content drift.
+        label_counts={'INSTALL-FA.txt':1,'guide.php':1,'setup-assets/setup.js':2,'setup.php':1}
+        if n in label_counts:
+            require(expected.count('۳۱ جدول'.encode())==label_counts[n],'qualified label count '+n)
+            expected=expected.replace('۳۱ جدول'.encode(),'۳۳ جدول'.encode())
         require(expected==files[n],'transport content mismatch '+n)

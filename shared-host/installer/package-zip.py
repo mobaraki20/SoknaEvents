@@ -148,6 +148,12 @@ if standalone:
  # Guide source uses a generated flag, not a request switch.
  files['guide.php']=files['guide.php'].replace(b'@STANDALONE@',b'1')
 else:files['guide.php']=files['guide.php'].replace(b'@STANDALONE@',b'0')
+# The accepted standalone templates were authored for 31 tables. Bind the four
+# presentation-only labels to the already verified CRM schema, before revision/signing.
+if standalone and schema_tables==33:
+ for n,count in {'INSTALL-FA.txt':1,'guide.php':1,'setup-assets/setup.js':2,'setup.php':1}.items():
+  assert files[n].count('۳۱ جدول'.encode())==count
+  files[n]=files[n].replace('۳۱ جدول'.encode(),'۳۳ جدول'.encode())
 # Pin fallback error-screen styles without depending on Sodium or reading unsigned metadata.
 for placeholder,name in [(b'@SETUP_TOKENS_SHA@','setup-assets/tokens.css'),(b'@SETUP_STYLE_SHA@','setup-assets/setup.css')]:
  assert files['setup.php'].count(placeholder)==1;files['setup.php']=files['setup.php'].replace(placeholder,sha(files[name]).encode())
