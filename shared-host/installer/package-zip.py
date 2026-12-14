@@ -62,7 +62,23 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
   assert versions==[product_version] and builds==[build_id] and build_id==m['source_commit'],'product identity mismatch'
  product_label=product_version or 'نسخه تاریخی (بدون شماره محصول)'
  schema=z.read('private/core/schema.sql');schema_tables=33 if m['schema_profile']=='allocation-crm-v7' else 31;assert len(re.findall(rb'^CREATE TABLE ',schema,re.M))==schema_tables
- if m['schema_profile']=='allocation-crm-v7':assert m['factory_profile']=='disposable-ci-v1' and schema.endswith((source/'shared-host/phase1/contact-profiles-migration.sql').read_bytes())
+ qualification=None
+ if m['schema_profile']=='allocation-crm-v7':
+  assert schema.endswith((source/'shared-host/phase1/contact-profiles-migration.sql').read_bytes())
+  if m['factory_profile']=='owner-private-test-v1':
+   from private_crm_qualification import qualify,verify_payload,verify_transport,require
+   qualification=qualify(source)
+   require(keys.is_file() and not keys.is_symlink() and keys.stat().st_mode&0o077==0,'offline signer permissions')
+   verify_payload(qualification,m,z.read)
+   require(qualification['owner_pk'].decode()==values['PUBLIC_KEY'],'existing signer trust')
+  else:
+   # CRM's synthetic branch must never become an alternate private signing path.
+   from private_crm_qualification import require
+   commit=m['source_commit']
+   require(__debug__ and m['factory_profile']=='disposable-ci-v1' and re.fullmatch(r'[a-f0-9]{40}',commit) and os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('GITHUB_SHA')==os.environ.get('SOKNA_FACTORY_QA_COMMIT')==commit and not os.environ.get('SOKNA_FACTORY_PRIVATE_COMMIT') and not os.environ.get('SOKNA_FACTORY_OFFLINE'),'synthetic CRM CI only')
+   seed=sha(('sokna-zip-disposable-fixture-v1:'+commit).encode())
+   expected=subprocess.check_output(['php','-r','$k=sodium_crypto_sign_seed_keypair(hex2bin($argv[1]));echo sodium_crypto_sign_publickey($k);',seed])
+   require(secret[32:]==expected and recovery==sha(('sokna-events-disposable-ci-v1:recovery:'+commit).encode()).encode(),'deterministic disposable CRM signer and verifier')
  schema_sha=sha(schema)
  if m['schema_profile']=='allocation-media-v6':
   assert schema.endswith(b'ALTER TABLE event_media ADD COLUMN display_text VARCHAR(999) NULL;\nALTER TABLE event_media ADD COLUMN display_frame VARCHAR(40) NULL;\n')
@@ -147,6 +163,7 @@ manifest={'product_version':product_version,'build_id':build_id,'installer_versi
 if standalone:
  manifest['setup_revision']=revision
  manifest['schema_profile']=m['schema_profile'];manifest['schema_tables']=schema_tables;manifest['schema_sha256']=schema_sha
+if qualification:verify_transport(qualification,files,manifest)
 mraw=json.dumps(manifest,sort_keys=True,separators=(',',':')).encode();sign=r'''$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);$s=base64_decode($v['sk'],true);echo base64_encode(sodium_crypto_sign_detached($v['format']."\0".base64_decode($v['manifest'],true),$s));sodium_memzero($s);'''
 sig=subprocess.run(['php','-r',sign],input=json.dumps({'sk':b64(secret),'manifest':b64(mraw),'format':format_name}).encode(),capture_output=True,check=True).stdout;del secret,inner
 if standalone:files.update({'setup-package/manifest.php':guard+mraw,'setup-package/manifest-sig.php':guard+sig})

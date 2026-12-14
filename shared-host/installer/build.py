@@ -7,6 +7,11 @@ qa_commit=os.environ.get("SOKNA_FACTORY_QA_COMMIT")
 private_commit=os.environ.get("SOKNA_FACTORY_PRIVATE_COMMIT")
 control_profile=os.environ.get("SOKNA_FACTORY_CONTROL","fixed-v1")
 standalone=os.environ.get("SOKNA_INSTALLER_FORMAT")=="standalone-v3"
+private_crm=os.environ.get("SOKNA_FACTORY_SCHEMA")=="allocation-crm-v7" and not qa_commit
+qualification=None
+if private_crm:
+ from private_crm_qualification import qualify,verify_payload
+ qualification=qualify(Path("."))
 if private_commit:
  if qa_commit or os.environ.get("GITHUB_ACTIONS")=="true" or not re.fullmatch(r"[0-9a-f]{40}",private_commit) or not os.environ.get("SOKNA_UPDATE_PUBLIC_KEY"):
   raise RuntimeError("private owner test build must stay outside public CI")
@@ -51,11 +56,11 @@ schema_profile=os.environ.get("SOKNA_FACTORY_SCHEMA","legacy-v1")
 crm_profile=schema_profile=="allocation-crm-v7"
 media_profile=schema_profile in ("allocation-media-v6","allocation-crm-v7")
 allocation=schema_profile in ("allocation-v5","allocation-media-v6","allocation-crm-v7")
-if crm_profile and not qa_commit:raise RuntimeError("CRM candidate is disposable QA only until exact migration and recovery qualification")
+if crm_profile and not (qa_commit or qualification):raise RuntimeError("CRM exact qualification required")
 if media_profile and (not standalone or control_profile!="versioned-v2"):raise RuntimeError("media schema requires standalone ZIP and versioned control")
 if schema_profile not in ("legacy-v1","payment-v2","delivery-v3","venue-v4","allocation-v5","allocation-media-v6","allocation-crm-v7"):raise RuntimeError("schema profile")
 if schema_profile in ("payment-v2","delivery-v3","venue-v4","allocation-v5","allocation-media-v6","allocation-crm-v7"):
- if not qa_commit and not (private_commit and schema_profile in ("delivery-v3","allocation-v5","allocation-media-v6")):raise RuntimeError("candidate schema requires explicit QA or private owner test profile")
+ if not qa_commit and not (private_commit and schema_profile in ("delivery-v3","allocation-v5","allocation-media-v6")) and not qualification:raise RuntimeError("candidate schema requires explicit QA or private owner test profile")
  schema=subprocess.check_output(["php","-r",r'require $argv[1];echo \SoknaEvents\Install\Installer::canonicalPaymentSchema(file_get_contents($argv[2]),file_get_contents($argv[3]));',str(ins/"Installer.php"),str(src/"schema.sql"),"shared-host/payment/candidate.sql"])
  (core/"schema.sql").write_bytes(schema)
  for name in ["CheckoutRequest.php","CustomerIdentity.php","CustomerRuntime.php","CustomerWeb.php","FileOtpStore.php","OtpLab.php","OtpSmsSender.php","SmsContract.php"]:shutil.copyfile(Path("shared-host/public-identity")/name,core/name)
@@ -69,8 +74,11 @@ if schema_profile in ("venue-v4","allocation-v5","allocation-media-v6","allocati
 if allocation:
  if not qa_commit:
   if not private_commit or not os.environ.get("SOKNA_FACTORY_OWNER_TOKENS_DIR"):raise RuntimeError("qualified private allocation build required")
-  decision=json.loads(Path(os.environ["SOKNA_FACTORY_CONTROL_DECISION" if control_profile=="versioned-v2" else "SOKNA_FACTORY_SEAT_DECISION"]).read_text())
-  if decision.get("classification")!=("CONTROL_V2_EXACT_QA_ACCEPTED_NOT_PRODUCTION" if control_profile=="versioned-v2" else "ALLOCATION_V5_EXACT_QA_ACCEPTED_NOT_PRODUCTION") or decision.get("source_commit")!=private_commit or decision.get("production_authorized") is not False or set(decision.get("checks",{}))!={"mysql-8.0","mariadb-10.6","php-8.4"} or set(decision["checks"].values())!={"PASS"} or not re.fullmatch(r"[a-f0-9]{64}",decision.get("zip_sha256","")):raise RuntimeError("allocation exact qualification required")
+  if qualification:
+   decision={"control_profile":"versioned-v2","schema_profile":"allocation-crm-v7"}
+  else:
+   decision=json.loads(Path(os.environ["SOKNA_FACTORY_CONTROL_DECISION" if control_profile=="versioned-v2" else "SOKNA_FACTORY_SEAT_DECISION"]).read_text())
+   if decision.get("classification")!=("CONTROL_V2_EXACT_QA_ACCEPTED_NOT_PRODUCTION" if control_profile=="versioned-v2" else "ALLOCATION_V5_EXACT_QA_ACCEPTED_NOT_PRODUCTION") or decision.get("source_commit")!=private_commit or decision.get("production_authorized") is not False or set(decision.get("checks",{}))!={"mysql-8.0","mariadb-10.6","php-8.4"} or set(decision["checks"].values())!={"PASS"} or not re.fullmatch(r"[a-f0-9]{64}",decision.get("zip_sha256","")):raise RuntimeError("allocation exact qualification required")
  (core/"schema.sql").write_bytes((core/"schema.sql").read_bytes()+b"\n"+Path("shared-host/seating/allocation-candidate.sql").read_bytes())
  if media_profile:
   if not qa_commit and decision.get("schema_profile")!=schema_profile:raise RuntimeError("exact media profile qualification required")
@@ -152,7 +160,9 @@ if qa_commit:manifest.update({"source_commit":qa_commit,"factory_profile":"dispo
 if private_commit:manifest.update({"source_commit":private_commit,"factory_profile":"owner-private-test-v1","schema_profile":schema_profile,"status":"PRIVATE_INTEGRATED_TEST_INSTALL_NOT_PRODUCTION"})
 for f in sorted(root.rglob("*")):
  if f.is_file():manifest["files"][f.relative_to(root).as_posix()]={"bytes":f.stat().st_size,"sha256":hashlib.sha256(f.read_bytes()).hexdigest()}
-if private_commit and allocation:
+if qualification:
+ verify_payload(qualification,manifest,lambda n:(root/n).read_bytes())
+elif private_commit and allocation:
  private_differences={"private/release-trust.pub","private/install-token.json","private/update-recovery.json"}
  if decision.get("payload")!={n:v for n,v in manifest["files"].items() if n not in private_differences} or decision.get("schema_sha256")!=manifest["files"]["private/core/schema.sql"]["sha256"] or decision.get("wrapper_template_sha256")!=hashlib.sha256((ins/"universal.php").read_bytes()).hexdigest():raise RuntimeError("private payload does not match exact accepted QA composition")
 (root/"MANIFEST.json").write_text(json.dumps(manifest,indent=2))
