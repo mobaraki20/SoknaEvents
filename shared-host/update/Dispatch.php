@@ -243,18 +243,22 @@ SOKNA_RESCUE_GATEWAY;
  }
  // Host facts only; never expose PHP paths, configuration secrets or raw warnings.
  private static function routineEnvironment():array{
-  $quantity=static function(string $v):?int{if(!preg_match('/^\s*([0-9]+)\s*([KMG]?)\s*$/iD',$v,$m))return null;$n=(int)$m[1];$f=match(strtoupper($m[2])){'K'=>1024,'M'=>1048576,'G'=>1073741824,default=>1};return $n>intdiv(PHP_INT_MAX,$f)?null:$n*$f;};
+  $quantity=static function(string $v):?int{if(trim($v)==='-1')return -1;if(!preg_match('/^\s*([0-9]+)\s*([KMG]?)\s*$/iD',$v,$m))return null;$n=(int)$m[1];$f=match(strtoupper($m[2])){'K'=>1024,'M'=>1048576,'G'=>1073741824,default=>1};return $n>intdiv(PHP_INT_MAX,$f)?null:$n*$f;};
   $upload=$quantity((string)ini_get('upload_max_filesize'));$post=$quantity((string)ini_get('post_max_size'));$max=34603008;
   $issues=[];if(PHP_VERSION_ID<80300||PHP_VERSION_ID>=90000||PHP_INT_SIZE!==8)$issues[]='php';
   foreach(['pdo_mysql','sodium','session','fileinfo','gd','mbstring','openssl','zip'] as $x)if(!extension_loaded($x))$issues[]=$x;
   foreach(['crypto_aead_xchacha20poly1305_ietf_encrypt','crypto_aead_xchacha20poly1305_ietf_decrypt','crypto_sign_verify_detached','crypto_secretbox_open','crypto_pwhash','crypto_secretstream_xchacha20poly1305_init_push','crypto_secretstream_xchacha20poly1305_init_pull','crypto_secretstream_xchacha20poly1305_push','crypto_secretstream_xchacha20poly1305_pull','memzero'] as $f)if(!function_exists('sodium_'.$f)){$issues[]='sodium_functions';break;}
   if(!in_array('argon2id',password_algos(),true))$issues[]='argon2id';
   if(!filter_var(ini_get('file_uploads'),FILTER_VALIDATE_BOOLEAN)||(int)ini_get('max_file_uploads')<1)$issues[]='file_uploads';
-  if($upload===null||$post===null)$issues[]='upload_limits_unknown';else{$max=min($max,$upload,$post===0?$max:max(0,$post-65536));if($max<1)$issues[]='upload_limits';}
-  $tmp=(string)ini_get('upload_tmp_dir');$tmp=$tmp!==''?$tmp:sys_get_temp_dir();$tmpReady=@is_dir($tmp)&&@is_writable($tmp);$free=function_exists('disk_free_space')?@disk_free_space($tmp):false;
-  // PHP can fall back to the system temp directory. The observation is advisory;
-  // actual UPLOAD_ERR and is_uploaded_file remain authoritative.
-  return ['php'=>PHP_VERSION,'max_archive_bytes'=>$max,'issues'=>$issues,'temp_warning'=>!$tmpReady||($free!==false&&$free<1),'input_seconds'=>(int)ini_get('max_input_time')];
+  if($upload===null||$post===null)$issues[]='upload_limits_unknown';else{$max=min($max,$upload<=0?$max:$upload,$post<=0?$max:max(0,$post-65536));if($max<1)$issues[]='upload_limits';}
+  // Check both PHP's configured upload directory and its normal fallback.
+  // Never publish filesystem paths or write test files. Actual UPLOAD_ERR remains authoritative.
+  $configured=trim((string)ini_get('upload_tmp_dir'));$system=function_exists('sys_get_temp_dir')?sys_get_temp_dir():null;
+  $writable=static function(?string $p):?bool{if($p===null||$p===''||!function_exists('is_dir')||!function_exists('is_writable'))return null;return @is_dir($p)&&@is_writable($p);};
+  $primary=$writable($configured);$fallback=$writable($system);$tmp=null;
+  if($primary===true){$tempStatus='configured';$tmp=$configured;}elseif($fallback===true){$tempStatus=$configured===''?'system':'fallback';$tmp=$system;}elseif(($configured===''||$primary===false)&&$fallback===false){$tempStatus='unavailable';$issues[]='upload_tmp';}else $tempStatus='unknown';
+  $free=$tmp!==null&&function_exists('disk_free_space')?@disk_free_space($tmp):false;
+  return ['php'=>PHP_VERSION,'max_archive_bytes'=>$max,'issues'=>$issues,'temp_status'=>$tempStatus,'temp_warning'=>in_array($tempStatus,['fallback','unknown','unavailable'],true)||($free!==false&&$free<1),'input_seconds'=>(int)ini_get('max_input_time')];
  }
  private static function routineStatus(string $root,Slots $slots,FixedGate $gate,string $csrf):array{
   $s=$slots->state();$r=self::routineJob($root);$status=$gate->status();$j=(new MigrationJournal($root))->state();$cfg=self::routineConfig($root,$s,($_SERVER['REQUEST_METHOD']??'')==='POST');$result='ready';
@@ -421,7 +425,7 @@ SOKNA_RESCUE_GATEWAY;
 const text=(id,v)=>$(id).textContent=v,show=(id,v)=>$(id).hidden=!v,err=v=>{text('error',v||'');show('error',!!v)};function clearFile(){file=null;input.value='';text('archive-name','فایلی انتخاب نشده است.');}
 const pending=s=>!!s&&['staged','probing','migrating','migration_publish'].includes(s.state),terminal=s=>!!s&&['complete','not_applied'].includes(s.state);
 function environmentBlocked(s){return !!s?.environment?.issues?.length;}
-function environmentView(s){const e=s?.environment;if(!e){show('environment',false);return;}const messages={php:'نسخه PHP باید ۸٫۳ یا جدیدترِ پشتیبانی‌شده باشد.',file_uploads:'دریافت فایل در PHP غیرفعال است.',upload_limits:'سقف مؤثر دریافت فایل کافی نیست.',upload_limits_unknown:'سقف مؤثر دریافت فایل قابل تشخیص نیست.',sodium_functions:'توابع ضروری امضای دیجیتال یا رمزنگاری در دسترس نیستند.',argon2id:'Argon2id در دسترس نیست.'};const size=(e.max_archive_bytes/1048576).toLocaleString('fa-IR',{maximumFractionDigits:2});const issues=e.issues.map(x=>messages[x]||'افزونه ضروری '+x+' فعال نیست.');text('environment','PHP '+e.php+' · سقف محافظه‌کارانه بسته: '+size+' مگابایت. '+issues.join(' ')+(e.temp_warning?' مسیر موقت دریافت فایل نیاز به بررسی دارد.':''));show('environment',true);}
+function environmentView(s){const e=s?.environment;if(!e){show('environment',false);return;}const messages={php:'نسخه PHP باید ۸٫۳ یا جدیدترِ پشتیبانی‌شده باشد.',file_uploads:'دریافت فایل در PHP غیرفعال است.',upload_limits:'سقف مؤثر دریافت فایل کافی نیست.',upload_limits_unknown:'سقف مؤثر دریافت فایل قابل تشخیص نیست.',upload_tmp:'هیچ‌یک از پوشه‌های موقت PHP برای بارگذاری قابل دسترس و نوشتن نیستند. تنظیمات مسیر موقت همین دامنه باید بررسی شود.',sodium_functions:'توابع ضروری امضای دیجیتال یا رمزنگاری در دسترس نیستند.',argon2id:'Argon2id در دسترس نیست.'};const size=(e.max_archive_bytes/1048576).toLocaleString('fa-IR',{maximumFractionDigits:2});const issues=e.issues.map(x=>messages[x]||'افزونه ضروری '+x+' فعال نیست.');text('environment','PHP '+e.php+' · سقف محافظه‌کارانه بسته: '+size+' مگابایت. '+issues.join(' ')+(e.temp_status==='fallback'?' PHP می‌تواند از پوشه موقت جایگزین استفاده کند.':e.temp_warning&&e.temp_status!=='unavailable'?' مسیر موقت یا فضای آزاد دریافت فایل نیاز به بررسی دارد.':''));show('environment',true);}
 function buttons(){refresh.disabled=busy||!!preview;input.disabled=busy||!state?.can_select||environmentBlocked(state)||$('selection').hidden;start.disabled=busy||!preview||!state?.can_select||environmentBlocked(state);cancel.disabled=busy;$('login-button').disabled=busy||!loginCsrf;$('another').disabled=busy;$('bridge-install').disabled=busy||pending(state);$('bridge-key').disabled=busy||pending(state);}
 function identity(v){return v?.product_version||'—'}
 function tag(label,tone='neutral'){text('state-tag',label);$('state-tag').dataset.tone=tone;}

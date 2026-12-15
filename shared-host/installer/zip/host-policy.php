@@ -180,7 +180,17 @@ function sz_limits(array $c,string $root):array{
  foreach(['auto_prepend_file','auto_append_file'] as $setting)if(!in_array(strtolower(trim((string)ini_get($setting))),['','none'],true))sz_block('.user.ini / PHP',$setting.': اجرای خودکار فایل PHP در محیط مؤثر این مقصد با نصب مستقل سازگار نیست.');
  $time=(int)ini_get('max_execution_time');if($time!==0&&$time<30)sz_block('.user.ini / PHP','زمان اجرای PHP کمتر از ۳۰ ثانیه است. مقدار max_execution_time را در پنل میزبان برای این مقصد افزایش دهید.','resource_limit');
  $mem=ini_get('memory_limit');if(is_string($mem)&&$mem!=='-1'&&preg_match('/^\s*(\d+)\s*([KMG]?)\s*$/iD',$mem,$m)){ $factor=[''=>1,'K'=>1024,'M'=>1048576,'G'=>1073741824][strtoupper($m[2])];if((float)$m[1]*$factor<67108864)sz_block('.user.ini / PHP','حد حافظه PHP کمتر از ۶۴ مگابایت است. memory_limit را در پنل میزبان افزایش دهید.','resource_limit');}
- $warnings=[];foreach(array_unique([$c['web'],is_dir($root)?$root:dirname($root)]) as $p){$free=function_exists('disk_free_space')?@disk_free_space($p):false;if($free===false)$warnings[]='فضای آزاد دیسک از PHP قابل سنجش نیست؛ حداقل ۳۲ مگابایت فضای آزاد را در پنل میزبان بررسی کنید.';elseif($free<33554432)sz_block('فضای دیسک','حداقل ۳۲ مگابایت فضای آزاد برای استخراج و کنترل نصب لازم است.','resource_limit');}return array_values(array_unique($warnings));
+ $warnings=[];foreach(array_unique([$c['web'],is_dir($root)?$root:dirname($root)]) as $p){$free=function_exists('disk_free_space')?@disk_free_space($p):false;if($free===false)$warnings[]='فضای آزاد دیسک از PHP قابل سنجش نیست؛ حداقل ۳۲ مگابایت فضای آزاد را در پنل میزبان بررسی کنید.';elseif($free<33554432)sz_block('فضای دیسک','حداقل ۳۲ مگابایت فضای آزاد برای استخراج و کنترل نصب لازم است.','resource_limit');}// The extracted installer does not need a web upload, but future ordinary maintenance does.
+ // Report effective upload capability before setup; do not overwrite host-owned settings.
+ $q=static function(string $v):?int{if(trim($v)==='-1')return -1;if(!preg_match('/^\s*([0-9]+)\s*([KMG]?)\s*$/iD',$v,$m))return null;$n=(int)$m[1];$f=[''=>1,'K'=>1024,'M'=>1048576,'G'=>1073741824][strtoupper($m[2])];return $n>intdiv(PHP_INT_MAX,$f)?null:$n*$f;};
+ $u=$q((string)ini_get('upload_max_filesize'));$p=$q((string)ini_get('post_max_size'));$cap=34603008;
+ if(!filter_var(ini_get('file_uploads'),FILTER_VALIDATE_BOOLEAN)||(int)ini_get('max_file_uploads')<1)$warnings[]='به‌روزرسانی آینده: دریافت فایل در PHP این دامنه غیرفعال است.';
+ elseif($u===null||$p===null)$warnings[]='به‌روزرسانی آینده: سقف مؤثر دریافت فایل از PHP قابل تشخیص نیست.';
+ else{$cap=min($cap,$u<=0?$cap:$u,$p<=0?$cap:max(0,$p-65536));if($cap<34603008)$warnings[]='به‌روزرسانی آینده: سقف مؤثر بسته در این محیط '.number_format($cap/1048576,2,'.','').' MiB است؛ بسته‌های بزرگ‌تر نیازمند بررسی ظرفیت میزبان‌اند.';}
+ $configured=trim((string)ini_get('upload_tmp_dir'));$system=function_exists('sys_get_temp_dir')?sys_get_temp_dir():null;
+ $writable=static function(?string $p):?bool{if($p===null||$p===''||!function_exists('is_dir')||!function_exists('is_writable'))return null;return @is_dir($p)&&@is_writable($p);};$a=$writable($configured);$b=$writable($system);
+ if($a!==true&&$b!==true)$warnings[]=($configured===''||$a===false)&&$b===false?'به‌روزرسانی آینده: پوشه موقت قابل دسترس و نوشتن برای بارگذاری PHP مشاهده نشد.':'به‌روزرسانی آینده: دسترسی پوشه موقت PHP قابل تشخیص نیست.';
+ return array_values(array_unique($warnings));
 }
 function sz_legacy(string $p):bool{
  return is_string(SZ_INNER_WRAPPER)&&is_file($p)&&!is_link($p)&&realpath($p)===$p&&filesize($p)<=12000000&&hash_equals(SZ_INNER_WRAPPER,hash_file('sha256',$p));
