@@ -111,13 +111,19 @@ try:
    check('actual manager maintenance without bridge or recovery key',page.locator('[name=recovery_key]').count()==0);shot('routine-ready')
    page.locator('#archive').set_input_files({'name':'invalid.zip','mimeType':'application/zip','buffer':b'invalid archive'});expect(page.locator('#error')).to_be_visible();expect(page.locator('#confirmation')).to_be_hidden()
    check('invalid archive rejected before confirmation',json.loads((root(nested)/'release-state.json').read_text())['current']=='baseline')
-   posts=[]
-   def observe(req):
-    if req.method=='POST' and req.url==url+'routine-update.php':
-     b=req.post_data_buffer or b'';posts.append((bool(re.search(rb'name="action"\r?\n\r?\nstart\r?\n',b)),b'name="archive"' in b))
-   page.on('request',observe);page.locator('#archive').set_input_files(str(child));expect(page.locator('#start')).to_be_enabled();expect(page.locator('#target')).to_have_text(target);shot('routine-confirm')
+   # DevTools/Playwright can omit the file-backed portions of multipart bodies.
+   # Observe the actual native fetch FormData before serialization, WITHOUT replacing
+   # the payload or the response. Independently bind the bytes at the real server.
+   page.evaluate("""()=>{const native=window.fetch;const records=[];window.__qaRoutinePosts=records;
+    window.fetch=function(input,opts){if(opts?.method==='POST'&&new URL(input,location.href).pathname.endsWith('/routine-update.php')&&opts.body instanceof FormData){const form=opts.body,files=form.getAll('archive');records.push({action:form.get('action'),archive_count:files.length,archive_size:files.length===1&&files[0] instanceof File?files[0].size:null,keys:Array.from(form.keys()).sort()});}return native.apply(this,arguments);};}""")
+   page.locator('#archive').set_input_files(str(child));expect(page.locator('#start')).to_be_enabled();expect(page.locator('#target')).to_have_text(target);shot('routine-confirm')
+   preview=root(nested)/'routine-preview.zip';meta=json.loads((root(nested)/'routine-preview.json').read_text())
+   check('actual browser inspect stored byte-exact archive once',preview.is_file() and hashlib.sha256(preview.read_bytes()).hexdigest()==child_sha==meta['archive_sha256'])
    page.locator('#start').click();expect(page.locator('#status')).to_have_text('نسخه جدید فعال شد و بررسی سلامت موفق بود.',timeout=90000);expect(page.locator('#current')).to_have_text(target);expect(page.locator('#current-release')).to_have_text('qa-control-v3-browser');expect(page.locator('#return-app')).to_be_visible()
-   check('single archive upload, start without second upload',sum(upload for _,upload in posts)==1 and (True,False) in posts)
+   posts=page.evaluate('window.__qaRoutinePosts');print('Browser native FormData receipt (no credentials or file bytes): '+json.dumps(posts),flush=True)
+   uploads=[x for x in posts if x['archive_count']];starts=[x for x in posts if x['action']=='start']
+   check('single archive upload, start without second upload',len(uploads)==len(starts)==1 and uploads[0]['action']=='inspect' and uploads[0]['archive_count']==1 and uploads[0]['archive_size']==child.stat().st_size and starts[0]['archive_count']==0 and starts[0]['keys']==['action','archive_sha256','confirmed','release'])
+   check('server discarded preview only after confirmed admission',not preview.exists() and not (root(nested)/'routine-preview.json').exists())
    rs=json.loads((root(nested)/'release-state.json').read_text());check('actual signed code update ready and schema preserved',rs['current']=='qa-control-v3-browser' and rs['phase']=='ready' and tablecount('sz_control3_nested')==33);shot('routine-complete')
    check('no uncaught JavaScript errors',not errors);ctx.close();browser.close()
  check('nested install and code update preserve parent',tablecount('sz_control3_root')==33 and json.loads((root(doc)/'release-state.json').read_text())['current']=='baseline')
