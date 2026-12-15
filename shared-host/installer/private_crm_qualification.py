@@ -32,7 +32,7 @@ V3_PINS = {
 }
 V3_PACKAGE_SHA = '8a8a9c6fd9d52667e026d2c4ae01829c26aa09fdf8860be45657de97902607e7'
 V3_RECEIPT_SHA = '099d6d71310056ee4a992a07bd5491dcb440fb9acc1822bec415d84a79a30ad0'
-V3_DECISION_SHA = None  # Deliberately fail closed pending independent acceptance.
+V3_DECISION_SHA = 'f6eafae40b495f8e8f76f4f9cdeade94642780f62565437a9bb09be7e5c28d35'  # Independently accepted exact QA bytes, not production authority.
 
 def sha(data): return hashlib.sha256(data).hexdigest()
 def require(ok, message):
