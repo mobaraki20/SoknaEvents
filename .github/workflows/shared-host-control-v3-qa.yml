@@ -1,0 +1,64 @@
+name: Existing installer factory - fresh control V3 exact QA
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths:
+      - '.github/workflows/shared-host-control-v3-qa.yml'
+      - 'shared-host/installer/test-control-v3-native.py'
+      - 'shared-host/installer/build.py'
+      - 'shared-host/installer/package-zip.py'
+      - 'shared-host/installer/zip-fixture.py'
+      - 'shared-host/installer/private_crm_qualification.py'
+      - 'shared-host/installer/zip/**'
+      - 'shared-host/update/ControlAnchorV3.php'
+      - 'shared-host/update/Dispatch.php'
+      - 'shared-host/update/Slots.php'
+permissions:
+  contents: read
+jobs:
+  native-litespeed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build exact disposable control generation 3 using existing factory
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+          SOKNA_FACTORY_SCHEMA: allocation-crm-v7
+          SOKNA_FACTORY_CONTROL: versioned-v3
+          SOKNA_INSTALLER_FORMAT: standalone-v3
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-zip
+          python3 shared-host/installer/zip-fixture.py "$RUNNER_TEMP/fixture" build
+          mkdir -p "$RUNNER_TEMP/zip-input"
+          cp "$RUNNER_TEMP/fixture/setup.zip" "$RUNNER_TEMP/zip-input/setup-v3.zip"
+          cp "$RUNNER_TEMP/fixture/inventory.json" "$RUNNER_TEMP/zip-input/inventory-v3.json"
+      - name: Native LiteSpeed Enterprise and LSAPI PHP 8.3, actual extracted package
+        env:
+          SOKNA_DISPOSABLE_DB: 'YES'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ls-vhost/html" "$RUNNER_TEMP/ls-vhost/logs" "$RUNNER_TEMP/ls-vhost/certs" "$RUNNER_TEMP/ls-evidence"
+          cp "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/inventory-v3.json" "$RUNNER_TEMP/ls-evidence/"
+          unzip -q "$RUNNER_TEMP/zip-input/setup-v3.zip" -d "$RUNNER_TEMP/ls-vhost/html"
+          sudo chown -R 1000:1000 "$RUNNER_TEMP/ls-vhost"
+          sudo chmod 755 "$RUNNER_TEMP/ls-vhost"
+          docker network create sokna-ls-qa
+          trap 'docker logs --tail 80 sokna-ls-web || true; docker rm -f sokna-ls-web sokna-ls-db || true; docker network rm sokna-ls-qa || true; sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/ls-evidence"' EXIT
+          docker run -d --name sokna-ls-db --network sokna-ls-qa -e MYSQL_ROOT_PASSWORD=disposable-root-only -e MYSQL_ROOT_HOST=% mariadb:10.6
+          docker run -d --name sokna-ls-web --network sokna-ls-qa -p 127.0.0.1::443 -v "$RUNNER_TEMP/ls-vhost:/var/www/vhosts/localhost" litespeedtech/litespeed:6.3.2-lsphp83
+          export SOKNA_LS_PORT="$(docker port sokna-ls-web 443/tcp | cut -d: -f2)"
+          python3 -m venv "$RUNNER_TEMP/ls-venv"
+          "$RUNNER_TEMP/ls-venv/bin/pip" install --disable-pip-version-check playwright
+          "$RUNNER_TEMP/ls-venv/bin/python" -m playwright install --with-deps chromium
+          sudo env GITHUB_ACTIONS=true SOKNA_DISPOSABLE_DB=YES GITHUB_SHA="$GITHUB_SHA" SOKNA_LS_PORT="$SOKNA_LS_PORT" SOKNA_QA_FIXTURE_KEYS="$RUNNER_TEMP/fixture/fixture-keys.zip" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" "$RUNNER_TEMP/ls-venv/bin/python" shared-host/installer/test-control-v3-native.py "$RUNNER_TEMP/zip-input/setup-v3.zip" "$RUNNER_TEMP/zip-input/inventory-v3.json" "$RUNNER_TEMP/ls-vhost" "$RUNNER_TEMP/ls-evidence/receipt.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fresh-control-v3-native-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ls-evidence/
+          if-no-files-found: warn

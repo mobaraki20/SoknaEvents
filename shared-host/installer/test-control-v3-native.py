@@ -1,0 +1,119 @@
+"""Native fresh control V3 qualification; existing factory and disposable fixtures only."""
+import hashlib,http.client,json,os,re,ssl,subprocess,sys,time,urllib.parse,zipfile
+from pathlib import Path
+from test_standalone_v3 import exercise
+from private_crm_qualification import signed_zip, TRUST
+from playwright.sync_api import sync_playwright,expect
+import base64,tempfile
+assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+package,inventory,mount,report=map(lambda x:Path(x).resolve(),sys.argv[1:]); port=int(os.environ['SOKNA_LS_PORT']);dbcontainer='sokna-ls-db';doc=mount/'html';checks=[];identity={}
+def docker(*args):return subprocess.check_output(['docker',*args],text=True).strip()
+def sql(q):return docker('exec',dbcontainer,'mariadb','-uroot','-pdisposable-root-only','-N','-B','-e',q)
+def browser_admission_fixture(db,cfg,event):
+ # Deliberately open only the disposable browser event's test window after closed-state checks.
+ assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+ assert db=='sz_ls_browser' and cfg['db_name']==db and cfg['db_host']==dbcontainer and cfg['db_user']=='sz_qa'
+ assert re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',event)
+ q=f"UPDATE events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE WHERE id='{event}' AND starts_at>UTC_TIMESTAMP(6) AND admission_to>UTC_TIMESTAMP(6);SELECT ROW_COUNT();"
+ result=docker('exec',dbcontainer,'mariadb','--protocol=tcp','-h127.0.0.1','-usz_qa','-pdisposable-ci-only','-N','-B',db,'-e',q)
+ assert result=='1','disposable browser event window not prepared'
+def check(n,v):
+ if not v:raise AssertionError(n)
+ checks.append(n);print('PASS '+n,flush=True)
+def tablecount(db):return int(sql(f"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='{db}'"))
+def root(web):return mount/('sokna-events-private-'+hashlib.sha256(('/var/www/vhosts/localhost/'+web.relative_to(mount).as_posix()).encode()).hexdigest()[:24])
+def fields(db):return {'mode':'install','db_host':'sokna-ls-db','db_port':'3306','db_name':db,'db_user':'sz_qa','db_password':'disposable-ci-only','admin_user':'qa-manager','admin_password':'Synthetic manager password 1405!','brand':'رویدادهای آزمایشی سکنا'}
+def extract(dest,archive=package):
+ dest.mkdir(parents=True,exist_ok=True)
+ with zipfile.ZipFile(archive) as z:z.extractall(dest)
+ for p in (dest,*dest.rglob('*')):os.chown(p,1000,1000);p.chmod(0o755 if p.is_dir() else 0o644)
+ctx=ssl._create_unverified_context() # disposable vendor self-signed certificate only
+origin=f'https://localhost:{port}'
+def request(host,path,fields=None,extra=None,jsonbody=None,files=None):
+ headers={'Host':f'{host}:{port}','Origin':origin};headers.update(extra or {});body=None
+ if files is not None:
+  bd='sokna-ls-media-fixture-boundary';parts=[]
+  for k,v in (fields or {}).items():parts+=[f'--{bd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()]
+  for k,(n,b) in files.items():parts+=[f'--{bd}\r\nContent-Disposition: form-data; name="{k}"; filename="{n}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode()+b+b'\r\n']
+  body=b''.join(parts)+f'--{bd}--\r\n'.encode();headers['Content-Type']='multipart/form-data; boundary='+bd
+ elif jsonbody is not None:body=json.dumps(jsonbody).encode();headers['Content-Type']='application/json'
+ elif fields is not None:body=urllib.parse.urlencode(fields).encode();headers['Content-Type']='application/x-www-form-urlencoded'
+ c=http.client.HTTPSConnection('127.0.0.1',port,context=ctx,timeout=45)
+ try:c.request('POST' if body is not None else 'GET',path,body=body,headers=headers);r=c.getresponse();return r.status,r.read(),r.headers
+ finally:c.close()
+
+result=None;error=None;visual=[];child_sha=None
+try:
+ raw=package.read_bytes();inv=json.loads(inventory.read_text());_,om,inner,im=signed_zip(raw)
+ assert hashlib.sha256(raw).hexdigest()==inv['package_sha256'] and inv['source_commit']==om['source_commit']==im['source_commit']==os.environ['GITHUB_SHA']
+ assert inv['control_profile']==om['control_profile']==im['control_profile']=='versioned-v3' and inv['schema_tables']==om['schema_tables']==33 and im['factory_profile']=='disposable-ci-v1'
+ assert hashlib.sha256(base64.b64decode(inner['private/release-trust.pub'])).hexdigest()!=TRUST
+ assert inner['private/control/ControlAnchor.php']==(Path(__file__).parent.parent/'update/ControlAnchorV3.php').read_bytes()
+ for _ in range(90):
+  try:
+   if request('localhost','/setup.php?diagnostic=1')[0]==200:break
+  except OSError:pass
+  time.sleep(1)
+ else:raise RuntimeError('Native LiteSpeed HTTPS not ready')
+ st,raw,headers=request('localhost','/setup.php?diagnostic=1');d=json.loads(raw);identity={'sapi':d['sapi'],'php':d['php'],'server':headers.get('Server','')}
+ check('Native PHP LiteSpeed SAPI, PHP 8.3 and actual TLS web response',st==200 and d['sapi']=='litespeed' and d['php'].startswith('8.3.') and 'litespeed' in identity['server'].lower())
+ for _ in range(60):
+  try:sql('SELECT 1');break
+  except subprocess.CalledProcessError:time.sleep(1)
+ else:raise RuntimeError('database unavailable')
+ sql("CREATE USER 'sz_qa'@'%' IDENTIFIED BY 'disposable-ci-only';CREATE DATABASE sz_control3_root CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;CREATE DATABASE sz_control3_nested CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;GRANT ALL ON sz_control3_root.* TO 'sz_qa'@'%';GRANT ALL ON sz_control3_nested.* TO 'sz_qa'@'%';")
+ result=exercise(package,inventory,[('localhost','',doc,'sz_control3_root','direct')],request,fields,tablecount,root,check)
+ def verify(web,db):
+  private=root(web);cs=json.loads((private/'control-state.json').read_text());cb=json.loads((private/'control-baseline.json').read_text())
+  check(db+' fresh control format3 sequence0, 33 tables',tablecount(db)==33 and cs['format']==cb['format']==3 and cs['sequence']==0 and cs['phase']=='ready' and cs['active']==hashlib.sha256((private/'control-baseline.json').read_bytes()).hexdigest())
+  check(db+' exact signed anchor and gateway persisted',(private/'control/ControlAnchor.php').read_bytes()==inner['private/control/ControlAnchor.php'] and (web/'routine-update.php').read_bytes()==inner['web/routine-update.php'])
+ verify(doc,'sz_control3_root')
+ nested=doc/'nested';extract(nested)
+ with tempfile.TemporaryDirectory(prefix='control3-native-ci-') as name:
+  d=Path(name);key=d/'signer.bin'
+  with zipfile.ZipFile(os.environ['SOKNA_QA_FIXTURE_KEYS']) as z:key.write_bytes(z.read('OFFLINE-ONLY/ed25519-secret.key'))
+  key.chmod(0o600);assert key.read_bytes()[:32]==hashlib.sha256(('sokna-zip-disposable-fixture-v1:'+os.environ['GITHUB_SHA']).encode()).digest()
+  for n,b in inner.items():
+   if any(n.startswith('private/'+k+'/') for k in ('core','ui','engine')) and not n.endswith('/'):
+    f=d/n[8:];f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(b)
+  src=im['product_version'];a=src.split('.');target='.'.join(a[:2]+[str(int(a[2])+1)])
+  f=d/'core/Installer.php';b=f.read_bytes();old=("PRODUCT_VERSION='"+src+"'").encode();assert b.count(old)==1;f.write_bytes(b.replace(old,("PRODUCT_VERSION='"+target+"'").encode()))
+  child=d/'child.zip'
+  subprocess.run(['php',str(Path(__file__).parent.parent/'update/build-code.php'),str(d/'core'),'baseline','qa-control-v3-browser','1',str(key),str(child)],env=os.environ|{'SOKNA_COMPONENT_ROOT':str(d)},check=True)
+  child_sha=hashlib.sha256(child.read_bytes()).hexdigest()
+  with sync_playwright() as p:
+   browser=p.chromium.launch(headless=True,args=['--no-sandbox']);ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
+   page=ctx.new_page();page.set_default_timeout(30000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+   url=origin+'/nested/';page.goto(url+'setup.php');expect(page.locator('body')).to_have_attribute('data-ready','1');expect(page.locator('[data-step="2"]')).to_be_visible()
+   cfg=fields('sz_control3_nested');assert tablecount('sz_control3_nested')==0 and not root(nested).exists()
+   for n in ('db_host','db_port','db_name','db_user','db_password'):page.locator(f'[name="{n}"]').fill(cfg[n])
+   page.locator('#db-test').click();expect(page.locator('#db-result')).to_have_class('notice success');assert tablecount('sz_control3_nested')==0
+   page.locator('#next').click()
+   for n in ('brand','admin_user','admin_password'):page.locator(f'[name="{n}"]').fill(cfg[n])
+   page.locator('#next').click();page.locator('#install-submit').click();expect(page.locator('#enter')).to_be_visible(timeout=90000);verify(nested,'sz_control3_nested')
+   def shot(name):
+    page.evaluate('async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));}')
+    assert page.evaluate('document.documentElement.dir==="rtl"&&document.documentElement.scrollWidth<=innerWidth+1')
+    f=report.parent/(name+'.png');page.screenshot(path=str(f),animations='disabled',full_page=True);visual.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+   shot('fresh-installed')
+   page.locator('#enter').click();expect(page.locator('#login')).to_be_visible();page.locator('#username').fill(cfg['admin_user']);page.locator('#password').fill(cfg['admin_password']);page.locator('#login button').click();expect(page.locator('body')).to_have_class(re.compile(r'\bproduct-auth\b'))
+   page.goto(url+'asset.php?name=maintenance.html');expect(page.locator('#routine-link')).to_be_visible();page.locator('#routine-link').click()
+   expect(page.locator('#archive')).to_be_enabled();expect(page.locator('#current')).to_have_text(src);expect(page.locator('#environment')).to_contain_text('PHP 8.3.');expect(page.locator('#historical-bridge')).to_be_hidden()
+   check('actual manager maintenance without bridge or recovery key',page.locator('[name=recovery_key]').count()==0);shot('routine-ready')
+   page.locator('#archive').set_input_files({'name':'invalid.zip','mimeType':'application/zip','buffer':b'invalid archive'});expect(page.locator('#error')).to_be_visible();expect(page.locator('#confirmation')).to_be_hidden()
+   check('invalid archive rejected before confirmation',json.loads((root(nested)/'release-state.json').read_text())['current']=='baseline')
+   posts=[]
+   def observe(req):
+    if req.method=='POST' and req.url==url+'routine-update.php':
+     b=req.post_data_buffer or b'';posts.append((bool(re.search(rb'name="action"\r?\n\r?\nstart\r?\n',b)),b'name="archive"' in b))
+   page.on('request',observe);page.locator('#archive').set_input_files(str(child));expect(page.locator('#start')).to_be_enabled();expect(page.locator('#target')).to_have_text(target);shot('routine-confirm')
+   page.locator('#start').click();expect(page.locator('#status')).to_have_text('نسخه جدید فعال شد و بررسی سلامت موفق بود.',timeout=90000);expect(page.locator('#current')).to_have_text(target);expect(page.locator('#current-release')).to_have_text('qa-control-v3-browser');expect(page.locator('#return-app')).to_be_visible()
+   check('single archive upload, start without second upload',sum(upload for _,upload in posts)==1 and (True,False) in posts)
+   rs=json.loads((root(nested)/'release-state.json').read_text());check('actual signed code update ready and schema preserved',rs['current']=='qa-control-v3-browser' and rs['phase']=='ready' and tablecount('sz_control3_nested')==33);shot('routine-complete')
+   check('no uncaught JavaScript errors',not errors);ctx.close();browser.close()
+ check('nested install and code update preserve parent',tablecount('sz_control3_root')==33 and json.loads((root(doc)/'release-state.json').read_text())['current']=='baseline')
+ check('exact synthetic package bytes unchanged',hashlib.sha256(package.read_bytes()).hexdigest()==inv['package_sha256'])
+except BaseException as exc:
+ error=type(exc).__name__+': '+str(exc)[:500];raise
+finally:
+ report.write_text(json.dumps({'classification':'FRESH_CONTROL_V3_NATIVE_QA_PASS' if error is None else 'FRESH_CONTROL_V3_NATIVE_QA_FAIL','source_commit':os.environ['GITHUB_SHA'],'package_sha256':hashlib.sha256(package.read_bytes()).hexdigest(),'control_profile':'versioned-v3','schema_tables':33,'runtime':identity,'child_sha256':child_sha,'checks':checks,'visual':visual,'error':error,'production_authorized':False},indent=2))
