@@ -21,6 +21,19 @@ GUARD = b'<?php http_response_code(404); exit; __halt_compiler();\n'
 DIFFERENCES = {'private/release-trust.pub', 'private/update-recovery.json'}
 FACTORY_DELTA = {'shared-host/installer/build.py', 'shared-host/installer/package-zip.py'}
 
+# Native QA identity is execution evidence, NOT an independent release decision.
+# Only an independently reviewed decision's exact digest may activate this path.
+V3_COMMIT = '909227defb563291169e295cf458d1a0fbc95d94'
+V3_TREE = '2154c4ee951e27cfe3c6dab2dd6ea3b989ef05d0'
+V3_PINS = {
+    'source-git-tree.txt': '34a72269ad7f08385c77b39da3a7cdaf3be7468ad142221b9229f2521f2f95e9',
+    'v3-native-evidence.zip': '3d1c12aa7ac291ba00fd8a3595a8091db1a83e02d924042985a65c8470bf0e15',
+    'owner-baseline.zip': PINS['owner-baseline.zip'],
+}
+V3_PACKAGE_SHA = '8a8a9c6fd9d52667e026d2c4ae01829c26aa09fdf8860be45657de97902607e7'
+V3_RECEIPT_SHA = '099d6d71310056ee4a992a07bd5491dcb440fb9acc1822bec415d84a79a30ad0'
+V3_DECISION_SHA = None  # Deliberately fail closed pending independent acceptance.
+
 def sha(data): return hashlib.sha256(data).hexdigest()
 def require(ok, message):
     if not ok: raise RuntimeError('private CRM qualification: ' + message)
@@ -53,6 +66,8 @@ def signed_zip(raw):
     return outer,om,inner,im
 
 def qualify(source):
+    if os.environ.get('SOKNA_FACTORY_CONTROL')=='versioned-v3':
+        return qualify_v3(source)
     require(__debug__, 'optimized Python forbidden')
     require(os.environ.get('SOKNA_FACTORY_OFFLINE')=='YES' and not os.environ.get('GITHUB_ACTIONS') and not os.environ.get('GITHUB_SHA') and not os.environ.get('SOKNA_FACTORY_QA_COMMIT'), 'offline owner-only environment')
     require(os.environ.get('SOKNA_FACTORY_PRIVATE_COMMIT')==COMMIT and os.environ.get('SOKNA_FACTORY_SCHEMA')=='allocation-crm-v7' and os.environ.get('SOKNA_FACTORY_CONTROL')=='versioned-v2' and os.environ.get('SOKNA_INSTALLER_FORMAT')=='standalone-v3','explicit qualified profile')
@@ -80,6 +95,34 @@ def qualify(source):
     pk=oi['private/release-trust.pub'];require(sha(base64.b64decode(pk,validate=True))==TRUST and pk.decode()==os.environ.get('SOKNA_UPDATE_PUBLIC_KEY') and pk!=qi['private/release-trust.pub'],'existing owner trust, not synthetic')
     return {'qa':qa,'outer':qo,'inner':qi,'manifest':qm,'owner_pk':pk,'owner_recovery':oi['private/update-recovery.json']}
 
+def qualify_v3(source):
+    require(__debug__, 'optimized Python forbidden')
+    require(os.environ.get('SOKNA_FACTORY_OFFLINE')=='YES' and not any(os.environ.get(n) for n in ('GITHUB_ACTIONS','GITHUB_SHA','SOKNA_FACTORY_QA_COMMIT','SOKNA_FACTORY_LOCAL_QA_COMMIT')), 'offline owner-only environment')
+    require(os.environ.get('SOKNA_FACTORY_PRIVATE_COMMIT')==V3_COMMIT and os.environ.get('SOKNA_FACTORY_SCHEMA')=='allocation-crm-v7' and os.environ.get('SOKNA_FACTORY_CONTROL')=='versioned-v3' and os.environ.get('SOKNA_INSTALLER_FORMAT')=='standalone-v3' and os.environ.get('SOKNA_TRANSPORT_SOURCE_COMMIT',V3_COMMIT)==V3_COMMIT,'explicit V3 source and profile')
+    require(isinstance(V3_DECISION_SHA,str) and re.fullmatch(r'[a-f0-9]{64}',V3_DECISION_SHA), 'independent V3 decision not pinned')
+    path=Path(os.environ['SOKNA_FACTORY_PRIVATE_CRM_DIR']);require(path.is_dir() and not path.is_symlink() and path.stat().st_mode&0o077==0,'private input directory')
+    data={}
+    for n,h in (V3_PINS|{'v3-decision.json':V3_DECISION_SHA}).items():
+        f=path/n;require(f.is_file() and not f.is_symlink(),'missing or linked input '+n)
+        data[n]=f.read_bytes();require(sha(data[n])==h,'pinned independent V3 input '+n)
+    decision=json.loads(data['v3-decision.json'])
+    require(decision=={'classification':'FRESH_CONTROL_V3_EXACT_QA_ACCEPTED_NOT_PRODUCTION','source_commit':V3_COMMIT,'source_tree':V3_TREE,'source_catalog_sha256':V3_PINS['source-git-tree.txt'],'artifact_id':16881609839,'artifact_sha256':V3_PINS['v3-native-evidence.zip'],'receipt_sha256':V3_RECEIPT_SHA,'package_sha256':V3_PACKAGE_SHA,'schema_sha256':SCHEMA,'schema_tables':33,'control_profile':'versioned-v3','production_authorized':False},'exact independent V3 QA decision')
+    source=Path(source).resolve()
+    delta=FACTORY_DELTA|{'shared-host/installer/private_crm_qualification.py'}
+    for line in data['source-git-tree.txt'].decode().splitlines():
+        meta,n=line.split('\t',1);mode,kind,digest=meta.split()
+        require(kind=='blob' and mode in ('100644','100755') and not Path(n).is_absolute() and '..' not in Path(n).parts and re.fullmatch(r'[a-f0-9]{40}',digest),'source inventory entry')
+        if n in delta:continue
+        p=source/n;require(p.is_file() and p.resolve()==p and not p.is_symlink(),'source file '+n)
+        b=p.read_bytes();require(hashlib.sha1(f'blob {len(b)}\0'.encode()+b).hexdigest()==digest,'source mismatch '+n)
+    qa_files=unzip(data['v3-native-evidence.zip']);require(sha(qa_files['setup-v3.zip'])==V3_PACKAGE_SHA and sha(qa_files['receipt.json'])==V3_RECEIPT_SHA,'exact native evidence members')
+    receipt=json.loads(qa_files['receipt.json']);require(receipt['classification']=='FRESH_CONTROL_V3_NATIVE_QA_PASS' and receipt['source_commit']==V3_COMMIT and receipt['package_sha256']==V3_PACKAGE_SHA and receipt['control_profile']=='versioned-v3' and receipt['schema_tables']==33 and receipt['error'] is None and receipt['production_authorized'] is False,'native V3 receipt')
+    qa,qo,qi,qm=signed_zip(qa_files['setup-v3.zip']);_,_,oi,_=signed_zip(data['owner-baseline.zip'])
+    require(qo['source_commit']==qo['transport_source_commit']==V3_COMMIT and qo['schema_sha256']==SCHEMA and qo['schema_tables']==33 and qo['control_profile']==qm['control_profile']=='versioned-v3' and qm['factory_profile']=='disposable-ci-v1' and qm['schema_profile']=='allocation-crm-v7','qualified native V3 product')
+    require(sha(qi['private/core/schema.sql'])==SCHEMA and len(re.findall(rb'^CREATE TABLE ',qi['private/core/schema.sql'],re.M))==33 and json.loads(qi['private/control-state.json'])['format']==3 and json.loads(qi['private/control-baseline.json'])['format']==3,'exact V3 schema and control')
+    pk=oi['private/release-trust.pub'];require(sha(base64.b64decode(pk,validate=True))==TRUST and pk.decode()==os.environ.get('SOKNA_UPDATE_PUBLIC_KEY') and pk!=qi['private/release-trust.pub'],'existing owner trust, not synthetic')
+    return {'qa':qa,'outer':qo,'inner':qi,'manifest':qm,'owner_pk':pk,'owner_recovery':oi['private/update-recovery.json']}
+
 def verify_payload(q, manifest, read):
     m=q['manifest']; require({k:v for k,v in manifest.items() if k not in ('files','status','factory_profile')}=={k:v for k,v in m.items() if k not in ('files','status','factory_profile')},'inner identity')
     require(manifest['factory_profile']=='owner-private-test-v1' and manifest['status']=='PRIVATE_INTEGRATED_TEST_INSTALL_NOT_PRODUCTION','private non-production classification')
@@ -104,7 +147,7 @@ def verify_transport(q,files,manifest):
         # Permit only the exact Persian table-count correction in the four
         # signed presentation files; never permit other transport content drift.
         label_counts={'INSTALL-FA.txt':1,'guide.php':1,'setup-assets/setup.js':2,'setup.php':1}
-        if n in label_counts:
+        if q['manifest']['control_profile']=='versioned-v2' and n in label_counts:
             require(expected.count('۳۱ جدول'.encode())==label_counts[n],'qualified label count '+n)
             expected=expected.replace('۳۱ جدول'.encode(),'۳۳ جدول'.encode())
         require(expected==files[n],'transport content mismatch '+n)

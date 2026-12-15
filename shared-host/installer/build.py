@@ -11,13 +11,13 @@ private_commit=os.environ.get("SOKNA_FACTORY_PRIVATE_COMMIT")
 control_profile=os.environ.get("SOKNA_FACTORY_CONTROL","fixed-v1")
 standalone=os.environ.get("SOKNA_INSTALLER_FORMAT")=="standalone-v3"
 v3=control_profile=="versioned-v3"
-if v3 and not (standalone and qa_commit and os.environ.get("SOKNA_FACTORY_SCHEMA")=="allocation-crm-v7"):raise RuntimeError("V3 requires separate exact qualification; disposable standalone QA only until accepted")
 if local_commit and (not v3 or os.environ.get("GITHUB_ACTIONS")=="true" or os.environ.get("SOKNA_DISPOSABLE_DB")!="YES" or os.environ.get("SOKNA_FACTORY_OFFLINE")):raise RuntimeError("disposable local V3 only")
 private_crm=os.environ.get("SOKNA_FACTORY_SCHEMA")=="allocation-crm-v7" and not qa_commit
 qualification=None
 if private_crm:
  from private_crm_qualification import qualify,verify_payload
  qualification=qualify(Path("."))
+if v3 and not (standalone and os.environ.get("SOKNA_FACTORY_SCHEMA")=="allocation-crm-v7" and (qa_commit or (private_commit and qualification and qualification["manifest"]["control_profile"]=="versioned-v3"))):raise RuntimeError("V3 requires exact independent qualification")
 if private_commit:
  if qa_commit or os.environ.get("GITHUB_ACTIONS")=="true" or not re.fullmatch(r"[0-9a-f]{40}",private_commit) or not os.environ.get("SOKNA_UPDATE_PUBLIC_KEY"):
   raise RuntimeError("private owner test build must stay outside public CI")
@@ -85,7 +85,7 @@ if allocation:
  if not qa_commit:
   if not private_commit or not os.environ.get("SOKNA_FACTORY_OWNER_TOKENS_DIR"):raise RuntimeError("qualified private allocation build required")
   if qualification:
-   decision={"control_profile":"versioned-v2","schema_profile":"allocation-crm-v7"}
+   decision={"control_profile":qualification["manifest"]["control_profile"],"schema_profile":"allocation-crm-v7"}
   else:
    decision=json.loads(Path(os.environ["SOKNA_FACTORY_CONTROL_DECISION" if control_profile=="versioned-v2" else "SOKNA_FACTORY_SEAT_DECISION"]).read_text())
    if decision.get("classification")!=("CONTROL_V2_EXACT_QA_ACCEPTED_NOT_PRODUCTION" if control_profile=="versioned-v2" else "ALLOCATION_V5_EXACT_QA_ACCEPTED_NOT_PRODUCTION") or decision.get("source_commit")!=private_commit or decision.get("production_authorized") is not False or set(decision.get("checks",{}))!={"mysql-8.0","mariadb-10.6","php-8.4"} or set(decision["checks"].values())!={"PASS"} or not re.fullmatch(r"[a-f0-9]{64}",decision.get("zip_sha256","")):raise RuntimeError("allocation exact qualification required")

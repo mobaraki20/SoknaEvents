@@ -37,7 +37,7 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
  m=json.loads(z.read('MANIFEST.json'));assert z.testzip() is None and (m['schema_profile']=='allocation-v5' or standalone and m['schema_profile'] in ('allocation-media-v6','allocation-crm-v7')) and m['control_profile'] in ('versioned-v2','versioned-v3')
  v3=m['control_profile']=='versioned-v3'
  if v3:
-  assert standalone and m['schema_profile']=='allocation-crm-v7' and m['factory_profile'] in ('disposable-ci-v1','disposable-local-v3-v1') and json.loads(z.read('private/control-state.json'))['format']==3 and json.loads(z.read('private/control-baseline.json'))['format']==3
+  assert standalone and m['schema_profile']=='allocation-crm-v7' and m['factory_profile'] in ('disposable-ci-v1','disposable-local-v3-v1','owner-private-test-v1') and json.loads(z.read('private/control-state.json'))['format']==3 and json.loads(z.read('private/control-baseline.json'))['format']==3
   assert z.read('private/control/ControlAnchor.php')==(source/'shared-host/update/ControlAnchorV3.php').read_bytes()
   assert b"define('SOKNA_CONTROL_V3',true)" in z.read('web/bootstrap.php')
  assert set(z.namelist())==set(m['files'])|{'MANIFEST.json'}|{x+'/' for x in m['directories']}
@@ -73,6 +73,7 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
   if m['factory_profile']=='owner-private-test-v1':
    from private_crm_qualification import qualify,verify_payload,verify_transport,require
    qualification=qualify(source)
+   require(qualification['manifest']['control_profile']==m['control_profile'],'independent control profile qualification')
    require(keys.is_file() and not keys.is_symlink() and keys.stat().st_mode&0o077==0,'offline signer permissions')
    verify_payload(qualification,m,z.read)
    require(qualification['owner_pk'].decode()==values['PUBLIC_KEY'],'existing signer trust')
