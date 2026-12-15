@@ -85,12 +85,21 @@ try:
    browser=p.chromium.launch(headless=True,args=['--no-sandbox']);ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
    page=ctx.new_page();page.set_default_timeout(30000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
    url=origin+'/nested/';page.goto(url+'setup.php');expect(page.locator('body')).to_have_attribute('data-ready','1');expect(page.locator('[data-step="2"]')).to_be_visible()
+   expect(page.locator('body')).to_have_attribute('data-schema-tables',str(om['schema_tables']))
    cfg=fields('sz_control3_nested');assert tablecount('sz_control3_nested')==0 and not root(nested).exists()
    for n in ('db_host','db_port','db_name','db_user','db_password'):page.locator(f'[name="{n}"]').fill(cfg[n])
    page.locator('#db-test').click();expect(page.locator('#db-result')).to_have_class('notice success');assert tablecount('sz_control3_nested')==0
    page.locator('#next').click()
    for n in ('brand','admin_user','admin_password'):page.locator(f'[name="{n}"]').fill(cfg[n])
-   page.locator('#next').click();page.locator('#install-submit').click();expect(page.locator('#enter')).to_be_visible(timeout=90000);verify(nested,'sz_control3_nested')
+   page.locator('#next').click()
+   with page.expect_response(lambda r:r.url==url+'setup.php' and r.request.method=='POST' and 'mode=install' in (r.request.post_data or ''),timeout=90000) as response:
+    page.locator('#install-submit').click()
+   response=response.value;answer=response.json()
+   print('Install receipt (redacted): '+json.dumps({'http':response.status,'installed':answer.get('installed'),'tables':answer.get('tables'),'code':answer.get('code'),'db_tables':tablecount('sz_control3_nested')}),flush=True)
+   check('nested browser install response matches exact signed schema',response.ok and answer.get('installed') is True and answer.get('tables')==om['schema_tables'])
+   verify(nested,'sz_control3_nested')
+   expect(page.locator('#enter')).to_be_visible(timeout=90000)
+   check('nested browser accepts verified table count and exposes manager entry',page.locator('#client-error').is_hidden())
    def shot(name):
     page.evaluate('async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));}')
     assert page.evaluate('document.documentElement.dir==="rtl"&&document.documentElement.scrollWidth<=innerWidth+1')
