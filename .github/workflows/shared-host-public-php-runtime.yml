@@ -1,0 +1,51 @@
+name: Public PHP runtime acquisition for private Workspace QA
+on:
+  push:
+    branches: [dev/shared-host-mysql-mariadb-20261203]
+    paths:
+      - '.github/workflows/shared-host-public-php-runtime.yml'
+permissions:
+  contents: read
+jobs:
+  public-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: '8.1'
+            image: 'ubuntu:22.04'
+          - php: '8.3'
+            image: 'ubuntu:24.04'
+    steps:
+      - name: Acquire only signed public distribution packages
+        env:
+          PHP_VERSION: ${{ matrix.php }}
+          BASE_IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/public-php-$PHP_VERSION"
+          mkdir -p "$out"
+          docker pull "$BASE_IMAGE"
+          docker image inspect --format '{{.Id}}' "$BASE_IMAGE" > "$out/IMAGE-ID.txt"
+          docker run --rm --network bridge -e PHP_VERSION -v "$out:/out" "$BASE_IMAGE" bash -euc '
+            case "$PHP_VERSION" in 8.1|8.3) ;; *) exit 2;; esac
+            rm -f /etc/apt/apt.conf.d/docker-clean
+            apt-get update -qq
+            apt-get -y --download-only --no-install-recommends install "php$PHP_VERSION-cli" "php$PHP_VERSION-common" "php$PHP_VERSION-mysql" "php$PHP_VERSION-zip" "php$PHP_VERSION-gd" "php$PHP_VERSION-mbstring" "php$PHP_VERSION-curl" "php$PHP_VERSION-opcache"
+            cp /var/cache/apt/archives/*.deb /out/
+            cd /out
+            for pkg in *.deb; do dpkg-deb -f "$pkg" Package Version Architecture; done > PACKAGES.txt
+            cp /etc/os-release OS-RELEASE.txt
+            sha256sum -- *.deb > SHA256SUMS
+            chmod 644 /out/*
+          '
+          test -s "$out/SHA256SUMS"
+          (cd "$out"; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-php-${{ matrix.php }}-runtime
+          path: ${{ runner.temp }}/public-php-${{ matrix.php }}/
+          if-no-files-found: error
+          retention-days: 7
