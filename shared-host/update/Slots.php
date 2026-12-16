@@ -65,7 +65,7 @@ final class Slots {
   $raw=trim(self::read($this->root.'/release-trust.pub',256));$pk=base64_decode($raw,true);
   if(!is_string($pk)||strlen($pk)!==SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES||base64_encode($pk)!==$raw)self::fail('trust key');return $pk;
  }
- private function manifest(string $raw,string $signature):array{
+ private function manifest(string $raw,string $signature,bool $transportOnly=false):array{
   if(strlen($signature)!==SODIUM_CRYPTO_SIGN_BYTES||!sodium_crypto_sign_verify_detached($signature,$raw,$this->publicKey()))self::fail('signature');
   $m=self::decode($raw);$fields=($m['mode']??null)==='migration'?['format','product','from','release','sequence','schema','mode','files','source_schema','plan','plan_sig']:['format','product','from','release','sequence','schema','mode','files'];if(array_key_exists('components',$m))$fields[]='components';if(array_key_exists('product_version',$m)||array_key_exists('build_id',$m)){array_push($fields,'product_version','build_id');}self::exact($m,$fields);
   if(isset($m['product_version'])||array_key_exists('product_version',$m)){if(!is_string($m['product_version'])||!preg_match('/^[0-9]+\.[0-9]+\.[0-9]+$/D',$m['product_version'])||!is_string($m['build_id'])||!preg_match('/^(?:[a-f0-9]{40}|unbound)$/D',$m['build_id']))self::fail('product identity');}
@@ -80,6 +80,12 @@ final class Slots {
    self::digest($m['source_schema']);if(!is_string($m['plan'])||!is_string($m['plan_sig']))self::fail('migration contract');
    $sig=base64_decode($m['plan_sig'],true);if($sig===false)self::fail('migration signature');
    require_once __DIR__.'/MigrationJournal.php';
+   if($transportOnly){
+    // Read-only transport inspection for an explicitly signed control-first bundle.
+    // Stage/verifySlot never use this path; the admitted candidate must validate the full plan before publication.
+    if(strlen($sig)!==64||!sodium_crypto_sign_verify_detached($sig,$m['plan'],$this->publicKey()))self::fail('migration signature');
+    $this->verifyRescue();return $m;
+   }
    $plan=(new MigrationJournal($this->root))->validatePlan($m['plan'],$sig,$m['source_schema'],$m['schema']);
    if(in_array($plan['format'],[MigrationJournal::PAYMENT_FORMAT,MigrationJournal::DELIVERY_FORMAT,MigrationJournal::VENUE_FORMAT,MigrationJournal::ALLOCATION_FORMAT,MigrationJournal::CRM_FORMAT,MigrationJournal::ADDITIVE_FORMAT,MigrationJournal::EVOLUTION_FORMAT],true))$this->verifyRescue();
    elseif($plan['format']!==MigrationJournal::FORMAT)self::fail('unsupported update');
@@ -195,11 +201,11 @@ final class Slots {
  }
  /** Open and validate the same signed archive contract for preview and staging.
   * No extraction, state change, or high-water consumption in this function. */
- private function archiveContract(ZipArchive $z,array $s,bool $resumeOrphan=false):array{
+ private function archiveContract(ZipArchive $z,array $s,bool $resumeOrphan=false,bool $transportOnly=false):array{
   if($z->numFiles<count(self::CORE_FILES)+2||$z->numFiles>self::MAX_FILES)self::fail('archive file set');
   $raw=$z->getFromName('manifest.json',65537);$sig=$z->getFromName('manifest.sig',65);
   if(!is_string($raw)||strlen($raw)>65536||!is_string($sig))self::fail('manifest');
-  $m=$this->manifest($raw,$sig);
+  $m=$this->manifest($raw,$sig,$transportOnly);
   if($m['from']!==$s['current']||$m['sequence']<=$s['high_water']||($m['mode']==='migration'?$m['source_schema']:$m['schema'])!==$s['schema']||$m['release']==='baseline')self::fail('incompatible source or schema');
   if(isset($m['components'])&&!is_file($this->root.'/baseline-components.json'))self::fail('component loader required');
   if(!isset($m['components'])&&$s['current']!=='baseline'&&isset($this->candidateManifest($s['current'])['components']))self::fail('complete component bundle required');
@@ -244,9 +250,9 @@ final class Slots {
  /** Preflight a future child against the projected state, not a fabricated DB.
   * All bytes and the signed narrow DDL contract use the existing validator.
   * Live DB equality is rechecked by routineInspect immediately before staging. */
- public function inspectPlanned(string $zip,array $projected):array{
+ public function inspectPlanned(string $zip,array $projected,bool $transportOnly=false):array{
   $z=$this->archiveOpen($zip);try{
-   [$m,$raw]=$this->archiveContract($z,$projected);$schema=null;
+   [$m,$raw]=$this->archiveContract($z,$projected,false,$transportOnly);$schema=null;
    foreach($m['files'] as $n=>$r){$v=self::archiveMember($z,'core/'.$n,$r);if($n==='schema.sql')$schema=$v;if($n==='Installer.php'&&isset($m['product_version'])&&self::sourceIdentity($v)!==['product_version'=>$m['product_version'],'build_id'=>$m['build_id']])self::fail('product identity');}
    if(!isset($m['components']))self::fail('routine incompatible');
    foreach($m['components'] as $kind=>$catalog)foreach($catalog as $n=>$r){$v=self::archiveMember($z,$kind.'/'.$n,$r);if($kind==='engine'&&$n==='Control.php'&&(!preg_match('/^ public const ROUTINE_ABI=1;$/m',$v)||($m['mode']==='migration'&&!preg_match('/^ public const ROUTINE_MIGRATION_ABI=1;$/m',$v))))self::fail('routine incompatible');}
@@ -335,6 +341,8 @@ final class CumulativeBundle {
  private const DOMAIN="sokna-events-cumulative-migration-v1\0";
  public const COMBINED_FORMAT='sokna-events-cumulative-v2';
  private const COMBINED_DOMAIN="sokna-events-cumulative-v2\0";
+ public const PRE_CONTROL_FORMAT='sokna-events-cumulative-control-first-v3';
+ private const PRE_CONTROL_DOMAIN="sokna-events-cumulative-control-first-v3\0";
  private const MAX_ARCHIVE=33554432;
  private const MAX_MEMBERS=32;
  private const MAX_MANIFEST=65536;
@@ -405,7 +413,8 @@ final class CumulativeBundle {
    return ['bytes'=>filesize($path),'sha256'=>hash_file('sha256',$path),'manifest_sha256'=>hash('sha256',$raw),'sequence'=>$m['sequence'],'origins'=>$m['origins']];
   }finally{$z->close();}
  }
- public static function manifest(array $target,array $entries,?array $control=null):array{
+ public static function manifest(array $target,array $entries,?array $control=null,bool $controlFirst=false):array{
+  if($controlFirst&&$control===null)self::fail();
   self::exact($target,['release','schema','sequence']);self::id($target['release']);self::hash($target['schema']);self::seq($target['sequence']);
   if($target['release']==='baseline'||count($entries)<1||count($entries)>self::MAX_MEMBERS||!array_is_list($entries))self::fail();$seen=[];$sum=0;
   foreach($entries as $e){if(!is_array($e))self::fail();self::exact($e,['from','release','sequence','source_schema','schema','before','after','manifest_sha256','bytes','sha256']);
@@ -413,7 +422,7 @@ final class CumulativeBundle {
    if(!is_int($e['bytes'])||$e['bytes']<1||($sum+=$e['bytes'])>self::MAX_ARCHIVE||self::seq($e['sequence'])>$target['sequence']||$e['from']===$e['release']||(($e['source_schema']===$e['schema'])!==($e['before']===$e['after'])) )self::fail();if(isset($seen[$e['sha256']])){if($e['source_schema']!==$e['schema'])self::fail();foreach($seen[$e['sha256']] as $prior){if($prior['before']===$e['before']||array_diff_key($prior,['before'=>true,'after'=>true])!==array_diff_key($e,['before'=>true,'after'=>true]))self::fail();}}$seen[$e['sha256']][]=$e;
   }
   $m=['format'=>self::FORMAT,'product'=>'sokna-events','target'=>$target,'packages'=>$entries];
-  if($control!==null){self::exact($control,['bytes','sha256','manifest_sha256','sequence','origins']);self::hash($control['sha256']);self::hash($control['manifest_sha256']);self::seq($control['sequence']);if(!is_int($control['bytes'])||$control['bytes']<1||$control['bytes']>2228224||$sum+$control['bytes']>self::MAX_ARCHIVE||isset($seen[$control['sha256']])||count($entries)>=self::MAX_MEMBERS||!is_array($control['origins'])||!array_is_list($control['origins'])||!$control['origins'])self::fail();$m['format']=self::COMBINED_FORMAT;$m['control']=$control;}
+  if($control!==null){self::exact($control,['bytes','sha256','manifest_sha256','sequence','origins']);self::hash($control['sha256']);self::hash($control['manifest_sha256']);self::seq($control['sequence']);if(!is_int($control['bytes'])||$control['bytes']<1||$control['bytes']>2228224||$sum+$control['bytes']>self::MAX_ARCHIVE||isset($seen[$control['sha256']])||count($entries)>=self::MAX_MEMBERS||!is_array($control['origins'])||!array_is_list($control['origins'])||!$control['origins'])self::fail();$m['format']=$controlFirst?self::PRE_CONTROL_FORMAT:self::COMBINED_FORMAT;$m['control']=$control;}
   return $m;
  }
  /** No guessing engine version: live fingerprint identifies the exact DDL family.
@@ -432,7 +441,7 @@ final class CumulativeBundle {
   }self::fail();
  }
  public static function memberName(string $hash):string{return 'packages/'.self::hash($hash).'.zip';}
- public static function signInput(string $raw):string{$m=self::doc($raw);return ($m['format']===self::COMBINED_FORMAT?self::COMBINED_DOMAIN:self::DOMAIN).$raw;}
+ public static function signInput(string $raw):string{$m=self::doc($raw);return (match($m['format']??null){self::FORMAT=>self::DOMAIN,self::COMBINED_FORMAT=>self::COMBINED_DOMAIN,self::PRE_CONTROL_FORMAT=>self::PRE_CONTROL_DOMAIN,default=>self::fail()}).$raw;}
  /** A selected member remains a normal signed archive. Temporary stream is 0600
   * and automatically removed; caller closes it in finally. Never extract paths. */
  public static function member(ZipArchive $z,array $e){
@@ -447,8 +456,8 @@ final class CumulativeBundle {
   try{
    if($z->numFiles<3||$z->numFiles>self::MAX_MEMBERS+2)self::fail();$actual=[];
    for($i=0;$i<$z->numFiles;$i++){$s=$z->statIndex($i);if(!$s||isset($actual[$s['name']])||!in_array($s['comp_method'],[ZipArchive::CM_STORE,ZipArchive::CM_DEFLATE],true)||!$z->getExternalAttributesIndex($i,$os,$attr)||($os===ZipArchive::OPSYS_UNIX&&(($attr>>16)&0170000)!==0100000))self::fail();$actual[$s['name']]=$s['size'];}
-   $peek=$z->statName('bundle.json');if(!$peek||$peek['size']<1||$peek['size']>self::MAX_MANIFEST)self::fail();$untrusted=self::doc(self::bytes($z,'bundle.json',$peek['size']));$combined=($untrusted['format']??null)===self::COMBINED_FORMAT;
-   [$m,$raw]=self::signed($z,'bundle.json','bundle.sig',$pk,$combined?self::COMBINED_DOMAIN:self::DOMAIN);self::exact($m,$combined?['format','product','target','packages','control']:['format','product','target','packages']);if($m['format']!==($combined?self::COMBINED_FORMAT:self::FORMAT)||$m['product']!=='sokna-events'||!is_array($m['target'])||!is_array($m['packages'])||($combined&&!is_array($m['control'])))self::fail();self::manifest($m['target'],$m['packages'],$m['control']??null);
+   $peek=$z->statName('bundle.json');if(!$peek||$peek['size']<1||$peek['size']>self::MAX_MANIFEST)self::fail();$untrusted=self::doc(self::bytes($z,'bundle.json',$peek['size']));$format=$untrusted['format']??null;$first=$format===self::PRE_CONTROL_FORMAT;$combined=$first||$format===self::COMBINED_FORMAT;
+   [$m,$raw]=self::signed($z,'bundle.json','bundle.sig',$pk,$first?self::PRE_CONTROL_DOMAIN:($combined?self::COMBINED_DOMAIN:self::DOMAIN));self::exact($m,$combined?['format','product','target','packages','control']:['format','product','target','packages']);if($m['format']!==($first?self::PRE_CONTROL_FORMAT:($combined?self::COMBINED_FORMAT:self::FORMAT))||$m['product']!=='sokna-events'||!is_array($m['target'])||!is_array($m['packages'])||($combined&&!is_array($m['control'])))self::fail();self::manifest($m['target'],$m['packages'],$m['control']??null,$first);
    $expected=['bundle.json'=>strlen($raw),'bundle.sig'=>64];foreach($m['packages'] as $e)$expected[self::memberName($e['sha256'])]=$e['bytes'];if($combined)$expected[self::memberName($m['control']['sha256'])]=$m['control']['bytes'];ksort($expected);ksort($actual);if($expected!==$actual)self::fail();
    if($combined){$f=self::member($z,$m['control']);try{if(self::describeControl(stream_get_meta_data($f)['uri'],$pk)!==$m['control'])self::fail();}finally{fclose($f);}}
    foreach($m['packages'] as $e){$f=self::member($z,$e);try{if(self::describe(stream_get_meta_data($f)['uri'],$pk,$e['before'])!==$e)self::fail();}finally{fclose($f);}}
@@ -500,6 +509,11 @@ final class CumulativeRun {
   return ['current'=>$s['current'],'schema'=>$s['schema'],'sequence'=>$s['sequence'],'high_water'=>$s['high_water'],'phase'=>$s['phase'],'candidate'=>$s['candidate'],'fingerprint'=>self::hash($fp)];
  }
  /** Confirm exact path as well as the outer hash, including consumed high-water. */
+ /** The order is authenticated by the outer domain; it is never selected by a request. */
+ public static function controlCheckpoint(array $origin,array $target,array $route,bool $first):array{
+  if($first)return ['release'=>$origin['current'],'schema'=>$origin['schema'],'sequence'=>$origin['sequence'],'high_water'=>$origin['high_water'],'fingerprint'=>$origin['fingerprint']];
+  return $target+['high_water'=>$target['sequence'],'fingerprint'=>$route[count($route)-1]['after']];
+ }
  public static function controlOrigin(string $root,array $control,array $target,string $fp):array{
   $a=new ControlAnchor($root);$s=$a->state();if(($s['format']??null)!==3||$s['phase']!=='ready'||$s['candidate']!==null||$control['sequence']<=$s['high_water'])self::fail();$a->activeDir();
   foreach($control['origins'] as $o)if($o['predecessor']===$s['active']&&$o['schema']===$target['schema']&&$o['release']===$target['release']&&$o['db']===$fp)return ['active'=>$s['active'],'sequence'=>$s['sequence'],'high_water'=>$s['high_water']];self::fail();
@@ -524,12 +538,12 @@ final class CumulativeRun {
   $bytes=file_get_contents($archive,false,null,0,self::MAX_ARCHIVE+1);if(!is_string($bytes)||strlen($bytes)>self::MAX_ARCHIVE||hash('sha256',$bytes)!==$opened['archive_sha256'])self::fail();
   self::atomic($dir.'/archive.zip',$bytes);unset($bytes);
   $r=['format'=>1,'id'=>$id,'archive_sha256'=>$opened['archive_sha256'],'origin'=>$origin,'target'=>$opened['manifest']['target'],'members'=>array_column($route,'sha256'),'started_at'=>time(),'recovery'=>null,'outcome'=>null];
-  if(isset($opened['manifest']['control'])){if($controlOrigin===null||self::controlOrigin($root,$opened['manifest']['control'],$r['target'],$route[count($route)-1]['after'])!==$controlOrigin)self::fail();$r['format']=2;$r['control']=$opened['manifest']['control'];$r['control_origin']=$controlOrigin;}elseif($controlOrigin!==null)self::fail();
+  if(isset($opened['manifest']['control'])){$first=$opened['manifest']['format']===CumulativeBundle::PRE_CONTROL_FORMAT;$checkpoint=self::controlCheckpoint($origin,$r['target'],$route,$first);if($first&&(!defined(ControlAnchor::class.'::COMBINED_PRE_CONTROL_ABI')||ControlAnchor::COMBINED_PRE_CONTROL_ABI!==1))self::fail();if($controlOrigin===null||self::controlOrigin($root,$opened['manifest']['control'],$checkpoint,$checkpoint['fingerprint'])!==$controlOrigin)self::fail();$r['format']=2;$r['control']=$opened['manifest']['control'];$r['control_origin']=$controlOrigin;}elseif($controlOrigin!==null)self::fail();
   // Receipt publication is the commit point. An unreferenced dir after a crash is inert.
   self::save($root,$r);return self::read($root);
  }
- public static function retire(string $root):void{$r=self::read($root);if($r===null)return;if($r['outcome']===null)self::fail();$copy=$r;unset($copy['archive'],$copy['route']);self::atomic(dirname($r['archive']).'/receipt.json',json_encode($copy,JSON_THROW_ON_ERROR));if(!unlink($root.'/'.self::RECEIPT))self::fail();}
- private static function save(string $root,array $r):void{unset($r['archive'],$r['route']);self::atomic($root.'/'.self::RECEIPT,json_encode($r,JSON_THROW_ON_ERROR));}
+ public static function retire(string $root):void{$r=self::read($root);if($r===null)return;if($r['outcome']===null)self::fail();$copy=$r;unset($copy['archive'],$copy['route'],$copy['control_first']);self::atomic(dirname($r['archive']).'/receipt.json',json_encode($copy,JSON_THROW_ON_ERROR));if(!unlink($root.'/'.self::RECEIPT))self::fail();}
+ private static function save(string $root,array $r):void{unset($r['archive'],$r['route'],$r['control_first']);self::atomic($root.'/'.self::RECEIPT,json_encode($r,JSON_THROW_ON_ERROR));}
  private static function receipt(string $root):?array{
   $p=$root.'/'.self::RECEIPT;if(!file_exists($p)&&!is_link($p))return null;self::dir($root);self::file($p,65536);
   $r=json_decode(file_get_contents($p),true,16,JSON_THROW_ON_ERROR);if(!is_array($r))self::fail();self::exact($r,($r['format']??null)===2?['format','id','archive_sha256','origin','target','members','started_at','recovery','outcome','control','control_origin']:['format','id','archive_sha256','origin','target','members','started_at','recovery','outcome']);
@@ -548,10 +562,10 @@ final class CumulativeRun {
   $r=self::receipt($root);if($r===null)return null;
   $dir=$root.'/routine-chain-'.$r['id'];self::dir($dir);$archive=$dir.'/archive.zip';self::file($archive,self::MAX_ARCHIVE);if(hash_file('sha256',$archive)!==$r['archive_sha256'])self::fail();
   $opened=CumulativeBundle::open($archive,self::publicKey($root));if($opened['manifest']['target']!==$r['target']||($opened['manifest']['control']??null)!==($r['control']??null)||($r['format']===2)!==isset($opened['manifest']['control']))self::fail();$route=CumulativeBundle::route($opened['manifest'],$r['origin'],$r['origin']['fingerprint']);if(array_column($route,'sha256')!==$r['members'])self::fail();
-  return $r+['archive'=>$archive,'route'=>$route];
+  return $r+['archive'=>$archive,'route'=>$route]+($opened['manifest']['format']===CumulativeBundle::PRE_CONTROL_FORMAT?['control_first'=>true]:[]);
  }
  public static function finish(string $root,array $r,string $outcome):void{
-  if($r['outcome']!==null||!in_array($outcome,['complete','cancelled'],true))self::fail();$r['outcome']=$outcome;self::save($root,$r);$copy=$r;unset($copy['archive'],$copy['route']);self::atomic(dirname($r['archive']).'/receipt.json',json_encode($copy,JSON_THROW_ON_ERROR));
+  if($r['outcome']!==null||!in_array($outcome,['complete','cancelled'],true))self::fail();$r['outcome']=$outcome;self::save($root,$r);$copy=$r;unset($copy['archive'],$copy['route'],$copy['control_first']);self::atomic(dirname($r['archive']).'/receipt.json',json_encode($copy,JSON_THROW_ON_ERROR));
  }
  /** Return boundary/pending/complete only on exact identity and sequence. A
   * consumed sequence with source still active is never restaged. DDL intent

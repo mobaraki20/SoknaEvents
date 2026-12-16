@@ -7,6 +7,8 @@ use RuntimeException;use Throwable;use PDO;use ZipArchive;
  * with the same runtime lock as application writers; each request loads exactly one slot. */
 final class ControlAnchor {
  public const FORMAT='sokna-events-control-release-v3';
+ // A fresh anchor may admit the authenticated control at the original boundary.
+ public const COMBINED_PRE_CONTROL_ABI=1;
  public const SIGN_DOMAIN="SOKNA-CONTROL-V3\0";
  public const FILES=['Dispatch.php','FixedGate.php','MigrationJournal.php','Slots.php'];
  private const LIMIT=2097152;
@@ -136,7 +138,8 @@ final class ControlAnchor {
  }
  public function advanceCombined(array $chain,string $phase,$lock):void{
   if(!$this->insideRoutine||!is_resource($lock)||!in_array($phase,['control-stage','control-prepare','control-probe'],true))self::fail('control operation');$path=$this->root.'/runtime.lock';clearstatcache(true,$path);$a=fstat($lock);$b=@lstat($path);if(!$a||!$b||is_link($path)||realpath($path)!==$path||$a['dev']!==$b['dev']||$a['ino']!==$b['ino']||($a['mode']&0170077)!==0100000||!flock($lock,LOCK_EX|LOCK_NB))self::fail('maintenance_busy');
-  $r=CumulativeRun::read($this->root);if($r!==$chain||$r['outcome']!==null||!isset($r['control'])||CumulativeRun::controlPhase($this->root,$r)!==$phase)self::fail('routine changed');CumulativeRun::checkPin($r);$s=$this->state();$app=$this->app();$g=$this->guard($app);$last=$r['route'][count($r['route'])-1];if($app['state']['current']!==$r['target']['release']||$app['state']['schema']!==$r['target']['schema']||$app['state']['sequence']!==$r['target']['sequence']||$app['state']['high_water']!==$r['target']['sequence']||$g['db']!==$last['after'])self::fail('control checkpoint');
+  $r=CumulativeRun::read($this->root);if($r!==$chain||$r['outcome']!==null||!isset($r['control'])||CumulativeRun::controlPhase($this->root,$r)!==$phase)self::fail('routine changed');CumulativeRun::checkPin($r);$s=$this->state();$app=$this->app();$g=$this->guard($app);$first=$r['control_first']??false;$checkpoint=$first?CumulativeRun::controlCheckpoint($r['origin'],$r['target'],$r['route'],true):$r['target']+['high_water'=>$r['target']['sequence'],'fingerprint'=>$r['route'][count($r['route'])-1]['after']];if($app['state']['current']!==$checkpoint['release']||$app['state']['schema']!==$checkpoint['schema']||$app['state']['sequence']!==$checkpoint['sequence']||$app['state']['high_water']!==$checkpoint['high_water']||$g['db']!==$checkpoint['fingerprint'])self::fail('control checkpoint');
+  if($first&&$phase==='control-probe'){if(!is_callable([Dispatch::class,'verifyControlFirst']))self::fail('control probe');Dispatch::verifyControlFirst($this->root,$r);}
   if($phase==='control-stage')CumulativeRun::withMember($r['archive'],$r['control'],fn($path)=>$this->executeControl($phase,$s,$app,$path));else $this->executeControl($phase,$s,$app,null);
  }
  private function executeControl(string $action,array $s,array $app,?string $archive):void{

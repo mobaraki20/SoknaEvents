@@ -2,13 +2,15 @@
 import hashlib,http.client,json,os,re,ssl,subprocess,sys,time,urllib.parse,zipfile
 from pathlib import Path
 from test_standalone_v3 import exercise
+from control_first_qa import fixture,project
 from private_crm_qualification import signed_zip, TRUST
 from playwright.sync_api import sync_playwright,expect
 import base64,tempfile
 assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
 package,inventory,mount,report=map(lambda x:Path(x).resolve(),sys.argv[1:]); port=int(os.environ['SOKNA_LS_PORT']);dbcontainer='sokna-ls-db';doc=mount/'html';checks=[];identity={}
 def docker(*args):return subprocess.check_output(['docker',*args],text=True).strip()
-def sql(q):return docker('exec',dbcontainer,'mariadb','-uroot','-pdisposable-root-only','-N','-B','-e',q)
+engine=os.environ['SOKNA_LS_DB_ENGINE'];assert engine in ('mysql','mariadb')
+def sql(q):return docker('exec',dbcontainer,engine,'-uroot','-pdisposable-root-only','-N','-B','-e',q)
 def browser_admission_fixture(db,cfg,event):
  # Deliberately open only the disposable browser event's test window after closed-state checks.
  assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
@@ -78,9 +80,6 @@ try:
     f=d/n[8:];f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(b)
   src=im['product_version'];a=src.split('.');target='.'.join(a[:2]+[str(int(a[2])+1)])
   f=d/'core/Installer.php';b=f.read_bytes();old=("PRODUCT_VERSION='"+src+"'").encode();assert b.count(old)==1;f.write_bytes(b.replace(old,("PRODUCT_VERSION='"+target+"'").encode()))
-  child=d/'child.zip'
-  subprocess.run(['php',str(Path(__file__).parent.parent/'update/build-code.php'),str(d/'core'),'baseline','qa-control-v3-browser','1',str(key),str(child)],env=os.environ|{'SOKNA_COMPONENT_ROOT':str(d)},check=True)
-  child_sha=hashlib.sha256(child.read_bytes()).hexdigest()
   with sync_playwright() as p:
    browser=p.chromium.launch(headless=True,args=['--no-sandbox']);ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':900})
    page=ctx.new_page();page.set_default_timeout(30000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
@@ -109,26 +108,38 @@ try:
    page.goto(url+'asset.php?name=maintenance.html');expect(page.locator('#routine-link')).to_be_visible();page.locator('#routine-link').click()
    expect(page.locator('#archive')).to_be_enabled();expect(page.locator('#current')).to_have_text(src);expect(page.locator('#environment')).to_contain_text('PHP 8.3.');expect(page.locator('#historical-bridge')).to_be_hidden()
    check('actual manager maintenance without bridge or recovery key',page.locator('[name=recovery_key]').count()==0);shot('routine-ready')
+   # A real business transaction in the installed app (disposable native fixture).
+   fx=Path(__file__).parent.parent/'update/test-control-v2-fixture.php'
+   subprocess.run(['docker','cp',str(fx),'sokna-ls-web:/tmp/control-first-business.php'],check=True)
+   seed=json.loads(docker('exec','-e','GITHUB_ACTIONS=true','-e','SOKNA_DISPOSABLE_DB=YES','sokna-ls-web','/usr/local/lsws/lsphp83/bin/php','/tmp/control-first-business.php','ga','/var/www/vhosts/localhost/'+root(nested).name))
+   check('real installed reservation, cash payment and issued ticket',bool(seed['reservation']) and int(sql('SELECT COUNT(*) FROM sz_control3_nested.tickets'))>0)
+   original=project(sql,'sz_control3_nested');initial=(root(nested)/'release-state.json').read_bytes()
+   child,standalone,finalfp,fingerprint,originfp=fixture(d,key,inner,root(nested),sql,check,engine,os.environ['SOKNA_LS_DB_PORT'],'sz_control3_nested')
+   child_sha=hashlib.sha256(child.read_bytes()).hexdigest()
+   page.locator('#archive').set_input_files(str(standalone));expect(page.locator('#error')).to_be_visible();expect(page.locator('#confirmation')).to_be_hidden()
+   check('initial control rejects unknown grammar without modifying source',(root(nested)/'release-state.json').read_bytes()==initial and fingerprint('sz_control3_nested')==originfp and not (root(nested)/'routine-cumulative.json').exists())
    page.locator('#archive').set_input_files({'name':'invalid.zip','mimeType':'application/zip','buffer':b'invalid archive'});expect(page.locator('#error')).to_be_visible();expect(page.locator('#confirmation')).to_be_hidden()
    check('invalid archive rejected before confirmation',json.loads((root(nested)/'release-state.json').read_text())['current']=='baseline')
    # DevTools/Playwright can omit the file-backed portions of multipart bodies.
    # Observe the actual native fetch FormData before serialization, WITHOUT replacing
    # the payload or the response. Independently bind the bytes at the real server.
    page.evaluate("""()=>{const native=window.fetch;const records=[];window.__qaRoutinePosts=records;
-    window.fetch=function(input,opts){if(opts?.method==='POST'&&new URL(input,location.href).pathname.endsWith('/routine-update.php')&&opts.body instanceof FormData){const form=opts.body,files=form.getAll('archive');records.push({action:form.get('action'),archive_count:files.length,archive_size:files.length===1&&files[0] instanceof File?files[0].size:null,keys:Array.from(form.keys()).sort()});}return native.apply(this,arguments);};}""")
+    window.fetch=function(input,opts){if(opts?.method==='POST'&&new URL(input,location.href).pathname.endsWith('/routine-update.php')&&opts.body instanceof FormData){const form=opts.body,files=form.getAll('archive');records.push({action:form.get('action'),phase:form.get('phase'),archive_count:files.length,archive_size:files.length===1&&files[0] instanceof File?files[0].size:null,keys:Array.from(form.keys()).sort()});}return native.apply(this,arguments);};}""")
    page.locator('#archive').set_input_files(str(child));expect(page.locator('#start')).to_be_enabled();expect(page.locator('#target')).to_have_text(target);shot('routine-confirm')
    preview=root(nested)/'routine-preview.zip';meta=json.loads((root(nested)/'routine-preview.json').read_text())
    check('actual browser inspect stored byte-exact archive once',preview.is_file() and hashlib.sha256(preview.read_bytes()).hexdigest()==child_sha==meta['archive_sha256'])
-   page.locator('#start').click();expect(page.locator('#status')).to_have_text('نسخه جدید فعال شد و بررسی سلامت موفق بود.',timeout=90000);expect(page.locator('#current')).to_have_text(target);expect(page.locator('#current-release')).to_have_text('qa-control-v3-browser');expect(page.locator('#return-app')).to_be_visible()
+   page.locator('#start').click();expect(page.locator('#status')).to_have_text('نسخه جدید فعال شد و بررسی سلامت موفق بود.',timeout=90000);expect(page.locator('#current')).to_have_text(target);expect(page.locator('#current-release')).to_have_text('qa-control-first-2');expect(page.locator('#return-app')).to_be_visible()
    posts=page.evaluate('window.__qaRoutinePosts');print('Browser native FormData receipt (no credentials or file bytes): '+json.dumps(posts),flush=True)
    uploads=[x for x in posts if x['archive_count']];starts=[x for x in posts if x['action']=='start']
    check('single archive upload, start without second upload',len(uploads)==len(starts)==1 and uploads[0]['action']=='inspect' and uploads[0]['archive_count']==1 and uploads[0]['archive_size']==child.stat().st_size and starts[0]['archive_count']==0 and starts[0]['keys']==['action','archive_sha256','confirmed','release'])
    check('server discarded preview only after confirmed admission',not preview.exists() and not (root(nested)/'routine-preview.json').exists())
-   rs=json.loads((root(nested)/'release-state.json').read_text());check('actual signed code update ready and schema preserved',rs['current']=='qa-control-v3-browser' and rs['phase']=='ready' and tablecount('sz_control3_nested')==33);shot('routine-complete')
+   rs=json.loads((root(nested)/'release-state.json').read_text());check('actual control-first two-migration update ready',rs['current']=='qa-control-first-2' and rs['phase']=='ready' and tablecount('sz_control3_nested')==35 and fingerprint('sz_control3_nested')==finalfp and json.loads((root(nested)/'control-state.json').read_text())['sequence']==1)
+   next_phases=[x['phase'] for x in posts if x['action']=='next'];check('control stage prepare and probe precede all migration actions',next_phases[:3]==['control-stage','control-prepare','control-probe'] and 'chain-stage-0' in next_phases and 'chain-stage-1' in next_phases)
+   check('all original durable business rows preserved',project(sql,'sz_control3_nested')==original);shot('routine-complete')
    check('no uncaught JavaScript errors',not errors);ctx.close();browser.close()
  check('nested install and code update preserve parent',tablecount('sz_control3_root')==33 and json.loads((root(doc)/'release-state.json').read_text())['current']=='baseline')
  check('exact synthetic package bytes unchanged',hashlib.sha256(package.read_bytes()).hexdigest()==inv['package_sha256'])
 except BaseException as exc:
  error=type(exc).__name__+': '+str(exc)[:500];raise
 finally:
- report.write_text(json.dumps({'classification':'FRESH_CONTROL_V3_NATIVE_QA_PASS' if error is None else 'FRESH_CONTROL_V3_NATIVE_QA_FAIL','source_commit':os.environ['GITHUB_SHA'],'package_sha256':hashlib.sha256(package.read_bytes()).hexdigest(),'control_profile':'versioned-v3','schema_tables':33,'runtime':identity,'child_sha256':child_sha,'checks':checks,'visual':visual,'error':error,'production_authorized':False},indent=2))
+ report.write_text(json.dumps({'classification':'FRESH_CONTROL_V3_NATIVE_QA_PASS' if error is None else 'FRESH_CONTROL_V3_NATIVE_QA_FAIL','source_commit':os.environ['GITHUB_SHA'],'package_sha256':hashlib.sha256(package.read_bytes()).hexdigest(),'control_profile':'versioned-v3','schema_tables':33,'runtime':identity,'engine':engine,'child_sha256':child_sha,'checks':checks,'visual':visual,'error':error,'production_authorized':False},indent=2))

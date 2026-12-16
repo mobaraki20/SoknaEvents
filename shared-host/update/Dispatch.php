@@ -286,7 +286,14 @@ SOKNA_RESCUE_GATEWAY;
   $pos=self::chainPosition($chain,$s,$j,$cfg);$kind=$pos['kind'];$i=$pos['index'];$n=count($chain['route']);
   $view['job']=['id'=>$chain['id'],'from'=>$chain['origin']['current'],'release'=>$chain['target']['release'],'started_at'=>$chain['started_at']];$view['chain_total']=$n;$view['chain_done']=$i??0;$view['can_select']=false;
   if(isset($chain['control']))$view['chain_total']++;
-  if($kind==='complete'&&$verifiedAvailable&&isset($chain['control'])){
+  $first=$chain['control_first']??false;
+  if($first){
+   $phase=CumulativeRun::controlPhase($root,$chain);
+   if($phase==='complete')$view['chain_done']++;
+   elseif($kind!=='boundary'||$i!==0||!$verifiedAvailable||$phase==='blocked'){$view['state']=$view['phase']='recovery_required';$view['can_cancel']=false;return $view;}
+   else{if($phase!=='control-stage'||$chain['recovery']!==null)CumulativeRun::checkPin($chain);$view['state']=$phase==='control-probe'?'probing':'staged';$view['phase']=$phase;$view['mode']='code-only';$view['can_cancel']=false;$view['migration_done']=$view['migration_total']=0;return $view;}
+  }
+  if(!$first&&$kind==='complete'&&$verifiedAvailable&&isset($chain['control'])){
    CumulativeRun::checkPin($chain);$phase=CumulativeRun::controlPhase($root,$chain);
    if($phase==='blocked'){$view['state']=$view['phase']='recovery_required';$view['can_cancel']=false;return $view;}
    if($phase!=='complete'){$view['state']=$phase==='control-probe'?'probing':'staged';$view['phase']=$phase;$view['mode']='code-only';$view['can_cancel']=false;$view['migration_done']=$view['migration_total']=0;return $view;}
@@ -295,37 +302,55 @@ SOKNA_RESCUE_GATEWAY;
    CumulativeRun::checkPin($chain);CumulativeRun::finish($root,$chain,'complete');$view['application_available']=true;$view['state']=$view['phase']='complete';$view['can_cancel']=false;$view['can_select']=true;return $view;
   }
   if($kind==='boundary'&&$verifiedAvailable){
-   if($i>0)CumulativeRun::checkPin($chain);$e=$chain['route'][$i];$view['state']='staged';$view['phase']='chain-stage-'.$i;$view['mode']=$e['schema']===$e['source_schema']?'code-only':'migration';$view['can_cancel']=$i===0;$view['migration_done']=0;$view['migration_total']=0;return $view;
+   if($i>0)CumulativeRun::checkPin($chain);$e=$chain['route'][$i];$view['state']='staged';$view['phase']='chain-stage-'.$i;$view['mode']=$e['schema']===$e['source_schema']?'code-only':'migration';$view['can_cancel']=!$first&&$i===0;$view['migration_done']=0;$view['migration_total']=0;return $view;
   }
   if($kind==='child'&&$progress!==null&&$child===CumulativeRun::childReceipt($chain,$chain['route'][$i])){
-   $view['phase']='chain-'.$i.'-'.$progress['phase'];$view['can_cancel']=$i===0&&$progress['can_cancel'];return $view;
+   $view['phase']='chain-'.$i.'-'.$progress['phase'];$view['can_cancel']=!$first&&$i===0&&$progress['can_cancel'];return $view;
   }
   // A crash after a confirmed rollback can be observed without restaging a
   // consumed sequence. A later-child rollback is not full-chain success.
-  if($kind==='blocked'&&$j===null&&$s['phase']==='ready'&&($child['rollback_pending']??false)===true&&$s['current']===$chain['origin']['current']&&$s['schema']===$chain['origin']['schema']&&$s['sequence']===$chain['origin']['sequence']&&$s['high_water']===$chain['route'][0]['sequence']&&array_diff_key($child,['rollback_pending'=>true])===CumulativeRun::childReceipt($chain,$chain['route'][0])){
+  if(!$first&&$kind==='blocked'&&$j===null&&$s['phase']==='ready'&&($child['rollback_pending']??false)===true&&$s['current']===$chain['origin']['current']&&$s['schema']===$chain['origin']['schema']&&$s['sequence']===$chain['origin']['sequence']&&$s['high_water']===$chain['route'][0]['sequence']&&array_diff_key($child,['rollback_pending'=>true])===CumulativeRun::childReceipt($chain,$chain['route'][0])){
    if($verifiedAvailable){CumulativeRun::finish($root,$chain,'cancelled');$view['application_available']=true;$view['state']=$view['phase']='not_applied';$view['can_cancel']=false;$view['can_select']=true;return $view;}
   }
   $view['state']=$view['phase']='recovery_required';$view['application_available']=false;$view['can_cancel']=false;return $view;
  }
- private static function chainPreview(string $root,Slots $slots,string $archive,array $s,array $cfg):array{
-  $opened=CumulativeBundle::open($archive,CumulativeRun::publicKey($root));$p=self::routineDb($cfg);$origin=CumulativeRun::origin($s,MigrationJournal::fingerprint($p));$route=CumulativeBundle::route($opened['manifest'],$origin,$origin['fingerprint']);if(!$route)throw new RuntimeException('routine incompatible');
+ private static function validateRoute(string $root,Slots $slots,string $archive,array $s,array $cfg,array $route,bool $transportOnly=false):array{
+  $p=self::routineDb($cfg);
   // First child gets the exact existing live inspection. All subsequent
   // members receive full byte/PHP/plan preflight against projected identity,
   // with additive schema contract checked against the preceding signed schema.
-  $first=CumulativeRun::withMember($archive,$route[0],fn($path)=>self::routineInspect($root,$slots,$path));
+  $first=$transportOnly?null:CumulativeRun::withMember($archive,$route[0],fn($path)=>self::routineInspect($root,$slots,$path));
+  if($transportOnly)self::routineSource($root,$slots,$s);
   $current=file_get_contents($slots->activeCore().'/schema.sql');$projected=$s;$last=null;
   foreach($route as $e){
-   $v=CumulativeRun::withMember($archive,$e,fn($path)=>$slots->inspectPlanned($path,$projected));$m=$v['manifest'];
-   if($v['manifest_sha256']!==$e['manifest_sha256'])throw new RuntimeException('routine incompatible');
-   if($m['mode']==='migration'){$plan=(new MigrationJournal($root))->validatePlan($m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema']);if(defined(MigrationJournal::class.'::EVOLUTION_FORMAT')&&$plan['format']===MigrationJournal::EVOLUTION_FORMAT)\SoknaEvents\Install\Installer::assertEvolutionMigration($current,$v['schema'],$p,$plan['steps']);else \SoknaEvents\Install\Installer::assertAdditiveMigration($current,$v['schema'],$p,$plan['steps']);}
-   elseif($v['schema']!==$current)throw new RuntimeException('routine incompatible');
+   $v=CumulativeRun::withMember($archive,$e,fn($path)=>$slots->inspectPlanned($path,$projected,$transportOnly));$m=$v['manifest'];
+   if($v['manifest_sha256']!==$e['manifest_sha256']||!is_string($m['product_version']??null)||!is_string($m['build_id']??null))throw new RuntimeException('routine incompatible');
+   if($m['mode']==='migration'&&!$transportOnly){$plan=(new MigrationJournal($root))->validatePlan($m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema']);if(defined(MigrationJournal::class.'::EVOLUTION_FORMAT')&&$plan['format']===MigrationJournal::EVOLUTION_FORMAT)\SoknaEvents\Install\Installer::assertEvolutionMigration($current,$v['schema'],$p,$plan['steps']);else \SoknaEvents\Install\Installer::assertAdditiveMigration($current,$v['schema'],$p,$plan['steps']);}
+   elseif($m['mode']==='code-only'&&$v['schema']!==$current)throw new RuntimeException('routine incompatible');
+   if($first===null)$first=['from'=>$m['from'],'sequence'=>$m['sequence'],'schema'=>$m['schema'],'components'=>true,'routine_abi'=>true,'migration_abi'=>$m['mode']==='migration'];
    $current=$v['schema'];$last=$m;$projected['current']=$e['release'];$projected['schema']=$e['schema'];$projected['sequence']=$projected['high_water']=$e['sequence'];
   }
-  $target=$opened['manifest']['target'];$control=$opened['manifest']['control']??null;$controlOrigin=$control===null?null:CumulativeRun::controlOrigin($root,$control,$target,$route[count($route)-1]['after']);$preview=$first;$preview['release']=CumulativeRun::confirmation($origin,$route,$target,$control,$controlOrigin);$preview['archive_sha256']=$opened['archive_sha256'];$preview['identity']=['product_version'=>$last['product_version'],'build_id'=>$last['build_id']];$preview['chain_total']=count($route)+($control!==null?1:0);$preview['control_included']=$control!==null;$preview['target_release']=$target['release'];$preview['mode']=count(array_filter($route,fn($e)=>$e['schema']!==$e['source_schema']))?'migration':'code-only';
+  return [$first,$last];
+ }
+ private static function chainPreview(string $root,Slots $slots,string $archive,array $s,array $cfg):array{
+  $opened=CumulativeBundle::open($archive,CumulativeRun::publicKey($root));$p=self::routineDb($cfg);$origin=CumulativeRun::origin($s,MigrationJournal::fingerprint($p));$route=CumulativeBundle::route($opened['manifest'],$origin,$origin['fingerprint']);if(!$route)throw new RuntimeException('routine incompatible');
+  $first=$opened['manifest']['format']===CumulativeBundle::PRE_CONTROL_FORMAT;
+  if($first&&(!defined(ControlAnchor::class.'::COMBINED_PRE_CONTROL_ABI')||ControlAnchor::COMBINED_PRE_CONTROL_ABI!==1))throw new RuntimeException('routine incompatible');
+  [$preview,$last]=self::validateRoute($root,$slots,$archive,$s,$cfg,$route,$first);
+  $target=$opened['manifest']['target'];$control=$opened['manifest']['control']??null;$checkpoint=CumulativeRun::controlCheckpoint($origin,$target,$route,$first);$controlOrigin=$control===null?null:CumulativeRun::controlOrigin($root,$control,$checkpoint,$checkpoint['fingerprint']);if($first)$preview['control_first']=true;$preview['release']=CumulativeRun::confirmation($origin,$route,$target,$control,$controlOrigin);$preview['archive_sha256']=$opened['archive_sha256'];$preview['identity']=['product_version'=>$last['product_version'],'build_id'=>$last['build_id']];$preview['chain_total']=count($route)+($control!==null?1:0);$preview['control_included']=$control!==null;$preview['target_release']=$target['release'];$preview['mode']=count(array_filter($route,fn($e)=>$e['schema']!==$e['source_schema']))?'migration':'code-only';
   return [$preview,$opened,$origin,$route,$controlOrigin];
  }
- private static function routineInspect(string $root,Slots $slots,string $archive,bool $resumeOrphan=false):array{
-  $s=$slots->state();$parts=$slots->components($s['current'],$s['schema']);if(!$parts||!preg_match('/^ public const ROUTINE_ABI=1;$/m',file_get_contents($parts['engine'].'/Control.php')))throw new RuntimeException('routine unavailable');
+ /** Called by the immutable anchor during the admitted candidate probe, before
+  * publishing the control or executing any product migration. The old control
+  * has verified signatures/transport; the new control now verifies full semantics. */
+ public static function verifyControlFirst(string $root,array $chain):void{
+  if(($chain['control_first']??false)!==true||$chain['outcome']!==null||CumulativeRun::read($root)!==$chain)throw new RuntimeException('routine changed');
+  CumulativeRun::checkPin($chain);$slots=new Slots($root);$s=$slots->state();$cfg=self::routineConfig($root,$s,true);$p=self::routineDb($cfg);
+  if(CumulativeRun::origin($s,MigrationJournal::fingerprint($p))!==$chain['origin'])throw new RuntimeException('routine changed');
+  self::validateRoute($root,$slots,$chain['archive'],$s,$cfg,$chain['route']);
+ }
+ private static function routineSource(string $root,Slots $slots,array $s):array{
+  $parts=$slots->components($s['current'],$s['schema']);if(!$parts||!preg_match('/^ public const ROUTINE_ABI=1;$/m',file_get_contents($parts['engine'].'/Control.php')))throw new RuntimeException('routine unavailable');
   // Preflight is read-only and runs only in the inspect/start request. Never load the
   // current runtime in a request that probes the candidate.
   $core=$slots->activeCore();require_once $core.'/TransactionCore.php';require_once $core.'/Installer.php';require_once $core.'/Maintenance.php';
@@ -333,6 +358,10 @@ SOKNA_RESCUE_GATEWAY;
   if(PHP_VERSION_ID<80300||in_array(false,\SoknaEvents\Install\Installer::requirements(),true))throw new RuntimeException('routine requirements');
   \SoknaEvents\Install\Installer::installedConnection($cfg,$core.'/schema.sql');
   \SoknaEvents\Recovery\Maintenance::privateDir($root.'/backups');\SoknaEvents\Recovery\Maintenance::privateDir($root.'/releases');
+  return [$cfg,$parts];
+ }
+ private static function routineInspect(string $root,Slots $slots,string $archive,bool $resumeOrphan=false):array{
+  [$cfg,$parts]=self::routineSource($root,$slots,$slots->state());
   $r=$slots->inspect($archive,static function(array $m,string $target)use($root,$cfg,$parts):array{
    if(!preg_match('/^ public const ROUTINE_MIGRATION_ABI=1;$/m',file_get_contents($parts['engine'].'/Control.php')))throw new RuntimeException('routine incompatible');
    if(!defined('SOKNA_FIXED_CONTROL'))define('SOKNA_FIXED_CONTROL',__DIR__);
@@ -340,6 +369,9 @@ SOKNA_RESCUE_GATEWAY;
   },$resumeOrphan);
   if(!$r['components']||!$r['routine_abi']||!is_string($r['identity']['product_version']??null)||!is_string($r['identity']['build_id']??null)||($r['mode']==='migration'&&(!$r['migration_abi']||$r['migration']===null)))throw new RuntimeException('routine incompatible');
   return $r;
+ }
+ private static function pinChain(string $root,Slots $slots,array $cfg,array $chain):array{
+  $core=$slots->activeCore();require_once $core.'/TransactionCore.php';require_once $core.'/Installer.php';require_once $core.'/BackupWorker.php';[$pdo]=\SoknaEvents\Install\Installer::installedConnection($cfg,$core.'/schema.sql');$point=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($pdo,$root,$cfg);CumulativeRun::pin($root,$chain,$point['receipt']);return CumulativeRun::read($root);
  }
  private static function routine(string $root,string $action,?string $archive,Slots $slots,FixedGate $gate,?ControlAnchor $anchor):array{
   $lock=Slots::runtimeLock($root,true);
@@ -365,14 +397,17 @@ SOKNA_RESCUE_GATEWAY;
    if($activeChain){
     $pos=self::chainPosition($chain,$s,$j,$cfg);$chainIndex=$pos['index'];$view=self::routineStatus($root,$slots,$gate,$csrf);
     if($view['state']==='recovery_required'||in_array($view['state'],['complete','not_applied'],true)||($_POST['job']??null)!==$chain['id']||($_POST['phase']??null)!==$view['phase'])throw new RuntimeException('routine changed');
-    if($pos['kind']==='complete'&&isset($chain['control'])){
-     if($action!=='routine-next'||$anchor===null)throw new RuntimeException('database recovery required');CumulativeRun::checkPin($chain);$phase=CumulativeRun::controlPhase($root,$chain);if($phase!==$view['phase'])throw new RuntimeException('routine changed');
+    $first=$chain['control_first']??false;
+    if(isset($chain['control'])&&((!$first&&$pos['kind']==='complete')||($first&&$pos['kind']==='boundary'&&$chainIndex===0&&str_starts_with($view['phase'],'control-')))){
+     if($action!=='routine-next'||$anchor===null)throw new RuntimeException('database recovery required');
+     if($first&&$chain['recovery']===null){if($view['phase']!=='control-stage')throw new RuntimeException('cumulative receipt');$chain=self::pinChain($root,$slots,$cfg,$chain);}
+     CumulativeRun::checkPin($chain);$phase=CumulativeRun::controlPhase($root,$chain);if($phase!==$view['phase'])throw new RuntimeException('routine changed');
      $anchor->advanceCombined($chain,$phase,$lock);return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
     }
     if($pos['kind']==='boundary'){
-     if($action==='routine-cancel'){if($chainIndex!==0)throw new RuntimeException('database recovery required');CumulativeRun::finish($root,$chain,'cancelled');return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
+     if($action==='routine-cancel'){if($first||$chainIndex!==0)throw new RuntimeException('database recovery required');CumulativeRun::finish($root,$chain,'cancelled');return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];}
      if($chain['recovery']===null){
-      if($chainIndex!==0)throw new RuntimeException('cumulative receipt');$core=$slots->activeCore();require_once $core.'/TransactionCore.php';require_once $core.'/Installer.php';require_once $core.'/BackupWorker.php';[$pdo]=\SoknaEvents\Install\Installer::installedConnection($cfg,$core.'/schema.sql');$point=\SoknaEvents\Recovery\BackupWorker::recoveryPoint($pdo,$root,$cfg);CumulativeRun::pin($root,$chain,$point['receipt']);$chain=CumulativeRun::read($root);
+      if($chainIndex!==0)throw new RuntimeException('cumulative receipt');$chain=self::pinChain($root,$slots,$cfg,$chain);
      }
      CumulativeRun::checkPin($chain);$e=$chain['route'][$chainIndex];
      CumulativeRun::withMember($chain['archive'],$e,function($path)use($root,$slots,$chain,$e){
@@ -381,7 +416,7 @@ SOKNA_RESCUE_GATEWAY;
      });return ['routine'=>self::routineStatus($root,$slots,$gate,$csrf)];
     }
     if($pos['kind']!=='child'||$progress===null||$r!==CumulativeRun::childReceipt($chain,$chain['route'][$chainIndex]))throw new RuntimeException('routine changed');
-    if($action==='routine-cancel'&&($chainIndex!==0||!$view['can_cancel']))throw new RuntimeException('database recovery required');
+    if($action==='routine-cancel'&&($first||$chainIndex!==0||!$view['can_cancel']))throw new RuntimeException('database recovery required');
     if($action==='routine-next'){
      CumulativeRun::checkPin($chain);
     }
@@ -444,7 +479,7 @@ function uncertain(message){state=null;preview=null;clearFile();versions(null,nu
 async function loginRequired(){clearTimeout(timer);uncertain('');show('reauth',true);tag('ورود مدیر');text('status','برای ادامه، ورود مدیر لازم است.');loginCsrf=null;try{const challenge=await call('login-challenge');loginCsrf=challenge.csrf;err('');$('login-user').focus();}catch(e){err(e.message);$('emergency').open=true;}buttons();}
 async function read(){if(busy)return;clearTimeout(timer);busy=true;buttons();try{const s=await call(null);failures=0;preview=null;clearFile();render(s);}catch(e){if(e.code===401||e.code===403){await loginRequired();}else{uncertain(e.message);if(++failures<=8)timer=setTimeout(read,2500);}}finally{busy=false;buttons();if(state)schedule();}}
 async function advance(){if(busy||!pending(state))return;const job=state.job?.id,phase=state.phase;if(!job||!phase)return;busy=true;buttons();try{render(await call('next',{job,phase}));failures=0;ambiguous=0;}catch(e){ambiguous++;if(ambiguous>=3||[400,401,403].includes(e.code))paused=true;uncertain('نتیجه آخرین درخواست مشخص نیست؛ ابتدا وضعیت ثبت‌شده بررسی می‌شود.');timer=setTimeout(read,1800);}finally{busy=false;buttons();if(state)schedule();}}
-input.addEventListener('change',async()=>{if(busy||!state?.can_select)return;preview=null;file=input.files[0]||null;text('archive-name',file?.name||'فایلی انتخاب نشده است.');show('confirmation',false);err('');versions(state,null);if(!file)return;if(environmentBlocked(state)){err('ابتدا پیش‌نیازهای محیط را برطرف کنید.');clearFile();return;}if(state?.environment&&file.size>state.environment.max_archive_bytes){err('حجم این بسته بیشتر از سقف مؤثر دریافت فایل در هاست است.');clearFile();return;}busy=true;buttons();tag('در حال بررسی');text('status','در حال بررسی امضا، نسخه و فایل‌های بسته…');try{const s=await call('inspect',{},file);preview=s.preview;render(s);tag('بسته تأیید شد','good');text('status','بسته برای نصب آماده است.');text('verified',preview.mode==='migration'?'امضا، نسخه مبدأ و طرح تغییر ساختار تأیید شد. تعداد مراحل دیتابیس: '+Number(preview.migration.steps).toLocaleString('fa-IR'):'امضا، نسخه مبدأ و بررسی اولیه محیط تأیید شد.');}catch(e){err(e.message);tag('بسته تأیید نشد','bad');text('status','بسته تأیید نشد.');clearFile();}finally{busy=false;buttons();}});
+input.addEventListener('change',async()=>{if(busy||!state?.can_select)return;preview=null;file=input.files[0]||null;text('archive-name',file?.name||'فایلی انتخاب نشده است.');show('confirmation',false);err('');versions(state,null);if(!file)return;if(environmentBlocked(state)){err('ابتدا پیش‌نیازهای محیط را برطرف کنید.');clearFile();return;}if(state?.environment&&file.size>state.environment.max_archive_bytes){err('حجم این بسته بیشتر از سقف مؤثر دریافت فایل در هاست است.');clearFile();return;}busy=true;buttons();tag('در حال بررسی');text('status','در حال بررسی امضا، نسخه و فایل‌های بسته…');try{const s=await call('inspect',{},file);preview=s.preview;render(s);tag('بسته تأیید شد','good');text('status','بسته برای نصب آماده است.');text('verified',preview.control_first?'امضا، فایل‌ها و مسیر ارتقا تأیید شد. پیش از فعال‌سازی کنترل و تغییر دیتابیس، پشتیبان مستقل ثبت و قرارداد کامل مهاجرت با کنترل جدید آزموده می‌شود.':preview.mode==='migration'?'امضا، نسخه مبدأ و طرح تغییر ساختار تأیید شد. تعداد مراحل دیتابیس: '+Number(preview.migration.steps).toLocaleString('fa-IR'):'امضا، نسخه مبدأ و بررسی اولیه محیط تأیید شد.');}catch(e){err(e.message);tag('بسته تأیید نشد','bad');text('status','بسته تأیید نشد.');clearFile();}finally{busy=false;buttons();}});
 start.addEventListener('click',async()=>{if(busy||!preview||!file)return;paused=false;ambiguous=0;failures=0;busy=true;buttons();tag('در حال آماده‌سازی');text('status','در حال ثبت و آماده‌سازی بسته…');try{const s=await call('start',{confirmed:'yes',archive_sha256:preview.archive_sha256,release:preview.release},preview.upload_stored?null:file);preview=null;clearFile();selectAnother=false;render(s);}catch(e){uncertain('نتیجه آغاز عملیات هنوز تأیید نشده است. وضعیت واقعی دوباره بررسی می‌شود.');timer=setTimeout(read,1800);}finally{busy=false;buttons();if(state)schedule();}});
 cancel.addEventListener('click',async()=>{if(busy||!state?.job||!state.can_cancel)return;clearTimeout(timer);busy=true;buttons();try{render(await call('cancel',{job:state.job.id,phase:state.phase}));}catch(e){uncertain('نتیجه انصراف هنوز مشخص نیست. وضعیت دوباره بررسی می‌شود.');timer=setTimeout(read,1800);}finally{busy=false;buttons();}});
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();if(busy||!loginCsrf)return;busy=true;buttons();err('');const password=$('login-password');try{const s=await call('login',{username:$('login-user').value,password:password.value});paused=false;ambiguous=0;failures=0;render(s);}catch(e){err(e.message);password.focus();}finally{password.value='';busy=false;buttons();if(state)schedule();}});
