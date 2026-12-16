@@ -27,8 +27,11 @@ if($op==='future-inspect'){
  require $root.'/rescue/TicketKeyring.php';require $root.'/rescue/BusinessSnapshot.php';$schema=file_get_contents($argv[3]);$work=$argv[4];$plain=$work.'/portable.zip';
  \SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($argv[5],$plain,$argv[6]);
  $d=\SoknaEvents\Recovery\BusinessSnapshot::inspectRescue($plain,$schema,'shared-host-first-use-qa1');
- try{\SoknaEvents\Recovery\BusinessSnapshot::inspect($plain,$schema,'shared-host-first-use-qa1');$ordinary=false;}catch(Throwable){$ordinary=true;}
+ $local=file_get_contents($root.'/core/schema.sql');
+ if(!is_string($local)||hash('sha256',$local)===hash('sha256',$schema))throw new RuntimeException('fixture schema identity');
+ try{\SoknaEvents\Recovery\BusinessSnapshot::inspect($plain,$local,'shared-host-first-use-qa1');$ordinary=false;}catch(Throwable){$ordinary=true;}
+ $matching=\SoknaEvents\Recovery\BusinessSnapshot::inspect($plain,$schema,'shared-host-first-use-qa1')===$d;
  $z=new ZipArchive();if($z->open($plain,ZipArchive::RDONLY)!==true)throw new RuntimeException('fixture');$rows=$z->getFromName('db/qa_control_extension.rows');$z->close();
- output(['tables'=>count($d['tables']),'rows'=>json_decode(trim($rows),true),'ordinary_restore_rejected'=>$ordinary]);
+ output(['tables'=>count($d['tables']),'rows'=>json_decode(trim($rows),true),'ordinary_restore_rejected'=>$ordinary,'matching_contract_accepted'=>$matching]);
 }
 require __DIR__.'/../seating/fixed-upgrade-fixture.php';

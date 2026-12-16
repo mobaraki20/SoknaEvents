@@ -140,7 +140,10 @@ final class BusinessSnapshot {
   preg_match_all('/^CREATE TABLE ([a-z_][a-z0-9_]{0,62}) \(/m',$schema,$m);$tables=$m[1];$catalog=array_keys($d['tables']);
   if(count($tables)<1||count($tables)>256||count($tables)!==count(array_unique($tables)))self::fail('portable catalog');
   $actual=$catalog;sort($actual);sort($tables);if($actual!==$tables)self::fail('portable catalog');
-  [$localFormat,$localCatalog]=self::catalog($schema);if($localFormat==='sokna-events-business-portable-v1')return self::inspectContract($path,$schema,$release,$localFormat,$localCatalog);
+  // A future schema may require a newer restore core. Preserve the independent
+  // transport path even when this version cannot interpret that schema.
+  try{[$localFormat,$localCatalog]=self::catalog($schema);}catch(RuntimeException){$localFormat=null;$localCatalog=[];}
+  if($localFormat==='sokna-events-business-portable-v1')return self::inspectContract($path,$schema,$release,$localFormat,$localCatalog);
   // Existing catalogs remain under the already accepted semantic contract.
   try{[, $known]=self::knownCatalog($schema);}catch(RuntimeException){$known=[];}sort($known);if($known===$tables)self::fail('portable catalog');
   return self::inspectContract($path,$schema,$release,'sokna-events-business-portable-v1',$catalog);

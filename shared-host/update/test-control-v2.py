@@ -115,11 +115,9 @@ with tempfile.TemporaryDirectory(prefix='sokna-control-v2-') as td:
  # feature or unsigned migration is shipped. Future restore code needs its own review.
  future=w/'future-core';shutil.copytree(target/'core',future)
  f=future/'schema.sql';f.write_bytes(f.read_bytes()+b'\nCREATE TABLE qa_control_extension (id INT NOT NULL PRIMARY KEY, label VARCHAR(40) NOT NULL) ENGINE=InnoDB;\n')
- f=future/'BusinessSnapshot.php';v=f.read_text();a="  if($allocation)return [self::ALLOCATION_FORMAT,";assert a in v
- v=v.replace(a,"  if($allocation&&str_contains($schema,'CREATE TABLE qa_control_extension ('))return ['sokna-events-business-portable-v1',[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating','seat_allocations','qa_control_extension']];\n"+a,1)
- a=' private static function validateBusiness(PDO $p,string $format):void{';assert a in v;v=v.replace(a,a+"\n  if($format==='sokna-events-business-portable-v1')$format=self::ALLOCATION_FORMAT;",1);f.write_text(v)
+ # The actual core now captures trusted additive schemas; do not mock its catalog.
  check('actual synthetic future catalog captured with matching core contract',call('future-capture',restore31,future)['tables']==32)
  portable=w/'portable.skb';check('immutable rescue transports authenticated future catalog',call('v2-rescue',restore31,recovery,password,'control',portable)['schema']==sha((future/'schema.sql').read_bytes()))
- inspect=w/'future-inspect';inspect.mkdir(mode=0o700);v=call('future-inspect',restore31,future/'schema.sql',inspect,portable,password);check('portable rescue retains actual future row without authorizing old core restore',v=={'tables':32,'rows':['MQ==','U3ludGhldGljIGZ1dHVyZSB0YWJsZQ=='],'ordinary_restore_rejected':True})
+ inspect=w/'future-inspect';inspect.mkdir(mode=0o700);v=call('future-inspect',restore31,future/'schema.sql',inspect,portable,password);check('portable rescue retains future row; ordinary inspect rejects mismatched schema and accepts matching contract',v=={'tables':32,'rows':['MQ==','U3ludGhldGljIGZ1dHVyZSB0YWJsZQ=='],'ordinary_restore_rejected':True,'matching_contract_accepted':True})
  check('trust anchor and original fixed files never replaced',all(sha((root/n).read_bytes())==v for n,v in immutable.items()))
  output.write_text(json.dumps({'source_commit':os.environ.get('GITHUB_SHA'),'run_id':os.environ.get('GITHUB_RUN_ID'),'run_attempt':os.environ.get('GITHUB_RUN_ATTEMPT'),'php_version':php('-r','echo PHP_VERSION;'),'zip28_sha256':sha(source28.read_bytes()),'zip31_sha256':sha(source31.read_bytes()),'checks':checks,'passed':len(checks),'production_authorized':False,'synthetic_only':True},indent=2));print('CONTROL_V2_PASS',len(checks),flush=True)
