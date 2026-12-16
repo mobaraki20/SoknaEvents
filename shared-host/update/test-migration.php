@@ -50,4 +50,21 @@ $lock=Slots::runtimeLock($root2,true);try{
  reject(fn()=>$j2->step($bad,$r2,$s2),'migration requires reconciliation','ambiguous DDL never retried automatically');
  reject(fn()=>(new Slots($root2))->rollback(),'database recovery required','failed migration cannot blindly roll back code');
 }finally{flock($lock,LOCK_UN);fclose($lock);}
+// Extend the real dual-engine migration boundary fixture only with the new
+// signed additive format. The existing financial row is the FK parent.
+$ddl='CREATE TABLE qa_annotations (id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, ledger_id INT NOT NULL, memo VARCHAR(160) NOT NULL, FOREIGN KEY(ledger_id) REFERENCES qa_ledger(id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin';
+$newBefore=M::fingerprint($ref);check('additive table starts at matching engine fingerprint',M::fingerprint($a)===$newBefore);
+$ref->exec($ddl);$newAfter=M::fingerprint($ref);
+$newPlan=['format'=>M::ADDITIVE_FORMAT,'product'=>'sokna-events','from'=>$to,'to'=>hash('sha256','target contract extension'),'steps'=>[['before'=>$newBefore,'after'=>$newAfter,'sql'=>$ddl]]];
+$nr=json_encode($newPlan,JSON_THROW_ON_ERROR);$ns=sodium_crypto_sign_detached($nr,$sk);[$root3,$receipt3]=workspace($pk);$j3=new M($root3);
+foreach(['DROP TABLE qa_ledger','ALTER TABLE qa_ledger DROP COLUMN amount','ALTER TABLE qa_ledger MODIFY COLUMN amount VARCHAR(10) NOT NULL','CREATE TABLE qa_copy AS SELECT * FROM qa_ledger','ALTER TABLE qa_ledger ADD INDEX idx_amount (amount)'] as $forbidden){
+ $denied=$newPlan;$denied['steps'][0]['sql']=$forbidden;$dr=json_encode($denied,JSON_THROW_ON_ERROR);
+ reject(fn()=>$j3->validatePlan($dr,sodium_crypto_sign_detached($dr,$sk),$newPlan['from'],$newPlan['to']),'unsupported DDL','new signed format rejects '.$forbidden);
+}
+$lock=Slots::runtimeLock($root3,true);
+try{$j3->start($a,$nr,$ns,$newPlan['from'],$newPlan['to'],$receipt3);$step=$j3->step($a,$nr,$ns);}finally{flock($lock,LOCK_UN);fclose($lock);}
+check('new table and FK actual engine fingerprint equals signed target',$step['phase']==='schema_complete'&&M::fingerprint($a)===$newAfter);
+$a->exec("INSERT INTO qa_annotations VALUES('00000000-0000-4000-8000-000000000001',1,'preserved')");
+$orphanRejected=false;try{$a->exec("INSERT INTO qa_annotations VALUES('00000000-0000-4000-8000-000000000002',2,'orphan')");}catch(PDOException $e){$orphanRejected=$e->getCode()==='23000';}
+check('actual FK enforces parent identity and original financial data remains',$orphanRejected&&(int)$a->query('SELECT amount FROM qa_ledger WHERE id=1')->fetchColumn()===250000&&(int)$a->query('SELECT COUNT(*) FROM qa_annotations')->fetchColumn()===1);
 sodium_memzero($sk);echo "MIGRATION_BOUNDARY_QA_PASS; NO PRODUCTION MIGRATION\n";
