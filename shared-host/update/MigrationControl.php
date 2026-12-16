@@ -36,6 +36,8 @@ final class MigrationControl {
    \SoknaEvents\Install\Installer::assertVenueMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
   }elseif($plan['format']===MigrationJournal::ALLOCATION_FORMAT){
    \SoknaEvents\Install\Installer::assertAllocationMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
+  }elseif(defined(MigrationJournal::class.'::EVOLUTION_FORMAT')&&$plan['format']===MigrationJournal::EVOLUTION_FORMAT){
+   \SoknaEvents\Install\Installer::assertEvolutionMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
   }elseif($routine||$plan['format']===MigrationJournal::FORMAT||(defined(MigrationJournal::class.'::ADDITIVE_FORMAT')&&$plan['format']===MigrationJournal::ADDITIVE_FORMAT)||(defined(MigrationJournal::class.'::CRM_FORMAT')&&$plan['format']===MigrationJournal::CRM_FORMAT)){
    \SoknaEvents\Install\Installer::assertAdditiveMigration($sourceSchema,$targetSchema,$p,$plan['steps']);
   }

@@ -317,7 +317,7 @@ SOKNA_RESCUE_GATEWAY;
   foreach($route as $e){
    $v=CumulativeRun::withMember($archive,$e,fn($path)=>$slots->inspectPlanned($path,$projected));$m=$v['manifest'];
    if($v['manifest_sha256']!==$e['manifest_sha256'])throw new RuntimeException('routine incompatible');
-   if($m['mode']==='migration'){$plan=(new MigrationJournal($root))->validatePlan($m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema']);\SoknaEvents\Install\Installer::assertAdditiveMigration($current,$v['schema'],$p,$plan['steps']);}
+   if($m['mode']==='migration'){$plan=(new MigrationJournal($root))->validatePlan($m['plan'],base64_decode($m['plan_sig'],true),$m['source_schema'],$m['schema']);if(defined(MigrationJournal::class.'::EVOLUTION_FORMAT')&&$plan['format']===MigrationJournal::EVOLUTION_FORMAT)\SoknaEvents\Install\Installer::assertEvolutionMigration($current,$v['schema'],$p,$plan['steps']);else \SoknaEvents\Install\Installer::assertAdditiveMigration($current,$v['schema'],$p,$plan['steps']);}
    elseif($v['schema']!==$current)throw new RuntimeException('routine incompatible');
    $current=$v['schema'];$last=$m;$projected['current']=$e['release'];$projected['schema']=$e['schema'];$projected['sequence']=$projected['high_water']=$e['sequence'];
   }

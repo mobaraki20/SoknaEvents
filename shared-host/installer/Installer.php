@@ -119,6 +119,13 @@ final class Installer {
   $engine=self::databaseEngine($p);
   if(self::candidateEngine($source)!==self::candidateEngine($target)||self::statements($target,$engine)!==[...self::statements($source,$engine),...array_column($steps,'sql')])throw new RuntimeException('additive schema contract');
  }
+ /** Exact evolution target omits retired extension table declarations rather
+  * than replaying their creation and deletion during fresh restore. */
+ public static function assertEvolutionMigration(string $source,string $target,PDO $p,array $steps):void{
+  $engine=self::databaseEngine($p);if(self::candidateEngine($source)!==self::candidateEngine($target))throw new RuntimeException('evolution schema contract');$expected=self::statements($source,$engine);
+  foreach($steps as $step){$sql=$step['sql'];if(preg_match('/^DROP TABLE (ext_[a-z_]{1,58})$/D',$sql,$m)){$t=$m[1];$created=0;$keep=[];foreach($expected as $v){if(str_starts_with($v,'CREATE TABLE '.$t.' (')){$created++;continue;}if(str_starts_with($v,'ALTER TABLE '.$t.' '))continue;if(preg_match('/\bREFERENCES '.$t.'\s*\(/i',$v))throw new RuntimeException('evolution schema contract');$keep[]=$v;}if($created!==1)throw new RuntimeException('evolution schema contract');$expected=$keep;}else $expected[]=$sql;}
+  if(self::statements($target,$engine)!==$expected)throw new RuntimeException('evolution schema contract');
+ }
  /** A verified release may connect during a journaled migration, before all target tables exist. */
  public static function connectSchema(array $b,string $schema,string $expected):PDO{
   if(!preg_match('/^[a-f0-9]{64}$/D',$expected)||!hash_equals($expected,hash('sha256',$schema)))throw new RuntimeException('schema mismatch');

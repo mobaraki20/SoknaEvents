@@ -50,3 +50,5 @@ jobs:
         run: |
           docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE sokna_migration_ref; CREATE DATABASE sokna_migration_bad; GRANT ALL ON sokna_migration_ref.* TO 'events_qa'@'%'; GRANT ALL ON sokna_migration_bad.* TO 'events_qa'@'%';"
           php8.3 shared-host/update/test-migration.php
+          docker exec "$DB_CONTAINER" mysql -uroot -pdisposable-root-only -e "CREATE DATABASE evolution_actual; CREATE DATABASE evolution_ref; CREATE DATABASE evolution_fresh; GRANT ALL ON evolution_actual.* TO 'events_qa'@'%'; GRANT ALL ON evolution_ref.* TO 'events_qa'@'%'; GRANT ALL ON evolution_fresh.* TO 'events_qa'@'%';"
+          php8.3 shared-host/update/test-extension-evolution.php

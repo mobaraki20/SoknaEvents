@@ -9,6 +9,7 @@ final class MigrationJournal {
  public const FORMAT='sokna-events-migration-plan-v1';
  // A new explicitly bounded additive format; the old signed v1 grammar is unchanged.
  public const ADDITIVE_FORMAT='sokna-events-additive-schema-v8';
+ public const EVOLUTION_FORMAT='sokna-events-extension-evolution-v9';
  public const PAYMENT_FORMAT='sokna-events-payment-migration-v2';
  public const DELIVERY_FORMAT='sokna-events-delivery-migration-v3';
  public const VENUE_FORMAT='sokna-events-venue-planning-migration-v4';
@@ -219,12 +220,67 @@ SQL
   $pattern='/^CREATE TABLE '.$id.' \(id CHAR\(36\) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY(?:, '.$column.'){1,16}(?:, '.$fk.'){0,4}\) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin$/D';
   return preg_match($pattern,$sql)===1;
  }
+ /** Versioned evolution is restricted to explicitly reserved extension tables.
+  * Protected business tables retain their previously reviewed contracts. */
+ private static function evolutionShape(string $sql):array{
+  $t='ext_[a-z_]{1,58}';$c='[a-z_][a-z0-9_]{0,62}';
+  if(preg_match('/^CREATE TABLE ('.$t.') /D',$sql,$a)&&self::additiveTable($sql))return ['create',$a[1],null];
+  if(preg_match('/^DROP TABLE ('.$t.')$/D',$sql,$a))return ['drop_table',$a[1],null];
+  if(preg_match('/^ALTER TABLE ('.$t.') DROP COLUMN ('.$c.')$/D',$sql,$a)&&$a[2]!=='id')return ['drop_column',$a[1],$a[2]];
+  if(preg_match('/^ALTER TABLE ('.$t.') MODIFY COLUMN ('.$c.') (INT|BIGINT|VARCHAR\([1-9][0-9]{0,2}\)) (NULL|NOT NULL)$/D',$sql,$a)&&$a[2]!=='id')return ['modify',$a[1],$a[2],$a[3],$a[4]];
+  if(preg_match('/^ALTER TABLE ('.$t.') (?:ADD INDEX idx_[a-z_]{1,58} \('.$c.'(?:, '.$c.'){0,3}\)|DROP INDEX idx_[a-z_]{1,58}|ADD CONSTRAINT fk_[a-z_]{1,58} FOREIGN KEY\('.$c.'\) REFERENCES [a-z_]{1,63}\(id\)|DROP FOREIGN KEY fk_[a-z_]{1,58})$/D',$sql,$a))return ['relation',$a[1],null];
+  throw new RuntimeException('unsupported DDL');
+ }
+ private static function evolutionTransfers(array $step,array $shape):array{
+  $keys=array_keys($step);sort($keys);if($keys!==['after','before','sql','transfers'])throw new RuntimeException('migration step');
+  $r=$step['transfers'];if(!is_array($r)||!array_is_list($r)||count($r)>4||($r&&!in_array($shape[0],['drop_table','drop_column'],true)))throw new RuntimeException('migration transfer');$seen=[];
+  foreach($r as $v){if(!is_array($v)||array_keys($v)!==['table','columns']||!is_string($v['table'])||!preg_match('/^ext_[a-z_]{1,58}$/D',$v['table'])||$v['table']===$shape[1]||isset($seen[$v['table']])||!is_array($v['columns'])||array_is_list($v['columns'])||count($v['columns'])<2||count($v['columns'])>17||($v['columns']['id']??null)!=='id')throw new RuntimeException('migration transfer');$seen[$v['table']]=true;
+   foreach($v['columns'] as $a=>$b)if(!is_string($a)||!is_string($b)||!preg_match('/^[a-z_][a-z0-9_]{0,62}$/D',$a)||!preg_match('/^[a-z_][a-z0-9_]{0,62}$/D',$b))throw new RuntimeException('migration transfer');
+   if(count(array_unique($v['columns']))!==count($v['columns']))throw new RuntimeException('migration transfer');
+  }return $r;
+ }
+ private static function evolutionColumns(PDO $p,string $table):array{
+  $q=$p->prepare('SELECT COLUMN_NAME,COLUMN_TYPE,DATA_TYPE,CHARACTER_MAXIMUM_LENGTH,COLLATION_NAME,IS_NULLABLE,EXTRA,COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? ORDER BY ORDINAL_POSITION');$q->execute([$table]);$cols=[];
+  foreach($q->fetchAll(PDO::FETCH_ASSOC) as $r){$n=$r['COLUMN_NAME'];if(!preg_match('/^[a-z_][a-z0-9_]{0,62}$/D',$n)||$r['EXTRA']!=='')throw new RuntimeException('migration data contract');$cols[$n]=$r;}
+  $q=$p->prepare("SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME='PRIMARY' ORDER BY SEQ_IN_INDEX");$q->execute([$table]);if($q->fetchAll(PDO::FETCH_COLUMN)!==['id']||($cols['id']['DATA_TYPE']??null)!=='char'||(int)$cols['id']['CHARACTER_MAXIMUM_LENGTH']!==36||$cols['id']['COLLATION_NAME']!=='ascii_bin')throw new RuntimeException('migration data contract');return $cols;
+ }
+ private static function qi(string $n):string{if(!preg_match('/^[a-z_][a-z0-9_]{0,62}$/D',$n))throw new RuntimeException('migration data contract');return '`'.$n.'`';}
+ private static function evolutionDigest(PDO $p,string $table,array $columns):string{
+  $ctx=hash_init('sha256');$count=0;$bytes=0;$buffered=$p->getAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY);$p->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY,false);
+  try{$q=$p->query('SELECT '.implode(',',array_map([self::class,'qi'],$columns)).' FROM '.self::qi($table).' ORDER BY id');try{while(($r=$q->fetch(PDO::FETCH_NUM))!==false){$line=json_encode(array_map(fn($v)=>$v===null?null:base64_encode((string)$v),$r),JSON_THROW_ON_ERROR)."\n";$bytes+=strlen($line);if(++$count>50000||$bytes>67108864)throw new RuntimeException('migration data limit');hash_update($ctx,$line);}}finally{$q->closeCursor();}}finally{$p->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY,$buffered);}return hash_final($ctx);
+ }
+ /** Preflight the actual data before writing intent. No destructive operation
+  * is allowed unless the data is absent or every removed value is mapped. */
+ private static function evolutionBefore(PDO $p,array $step,array $shape):array{
+  [$op,$table,$col]=$shape;$transfers=self::evolutionTransfers($step,$shape);$meta=$p->query('SELECT @@foreign_key_checks,@@unique_checks,@@sql_mode')->fetch(PDO::FETCH_NUM);
+  if((int)$meta[0]!==1||(int)$meta[1]!==1||!preg_match('/(?:^|,)(?:STRICT_TRANS_TABLES|STRICT_ALL_TABLES)(?:,|$)/',$meta[2]))throw new RuntimeException('migration data contract');
+  if($op==='create')return [[],null];$cols=self::evolutionColumns($p,$table);$names=array_keys($cols);if($col!==null&&!isset($cols[$col]))throw new RuntimeException('migration data contract');
+  if($op==='modify'){$r=$cols[$col];$new=$shape[3];$old=$r['DATA_TYPE'];$ok=($old==='int'&&in_array($new,['INT','BIGINT'],true)||$old==='bigint'&&$new==='BIGINT'||$old==='varchar'&&preg_match('/^VARCHAR\(([0-9]+)\)$/D',$new,$a)&&(int)$a[1]>=(int)$r['CHARACTER_MAXIMUM_LENGTH']);if(!$ok||str_contains($r['COLUMN_TYPE'],'unsigned')||$r['COLUMN_DEFAULT']!==null&&$r['COLUMN_DEFAULT']!=='NULL')throw new RuntimeException('migration data contract');if($shape[4]==='NOT NULL'&&$p->query('SELECT 1 FROM '.self::qi($table).' WHERE '.self::qi($col).' IS NULL LIMIT 1')->fetchColumn()!==false)throw new RuntimeException('migration data contract');}
+  if($op==='drop_table'){$q=$p->prepare('SELECT 1 FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_NAME=? AND TABLE_NAME<>? LIMIT 1');$q->execute([$table,$table]);if($q->fetchColumn()!==false)throw new RuntimeException('migration relation dependency');}
+  if($op==='relation'&&preg_match('/ DROP INDEX (idx_[a-z_]{1,58})$/D',$step['sql'],$a)){$q=$p->prepare('SELECT NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME=?');$q->execute([$table,$a[1]]);$v=$q->fetchAll(PDO::FETCH_COLUMN);if(!$v||array_filter($v,fn($x)=>(int)$x!==1))throw new RuntimeException('migration index contract');}
+  $need=$op==='drop_table'?$names:($op==='drop_column'?['id',$col]:[]);$covered=[];
+  foreach($transfers as $v){$target=self::evolutionColumns($p,$v['table']);foreach($v['columns'] as $a=>$b){if(!in_array($a,$need,true)||!isset($target[$b]))throw new RuntimeException('migration transfer');$covered[$a]=true;}
+   if($p->query('SELECT 1 FROM '.self::qi($table).' s INNER JOIN '.self::qi($v['table']).' d ON d.id=s.id LIMIT 1')->fetchColumn()!==false)throw new RuntimeException('migration transfer collision');}
+  if($need){$nonempty=$p->query('SELECT 1 FROM '.self::qi($table).($op==='drop_column'?' WHERE '.self::qi($col).' IS NOT NULL':'').' LIMIT 1')->fetchColumn()!==false;if(($nonempty||$transfers)&&array_diff($need,array_keys($covered)))throw new RuntimeException('migration data would be lost');}
+  $keep=$op==='drop_table'?[]:array_values(array_diff($names,$op==='drop_column'?[$col]:[]));
+  $digest=self::evolutionDigest($p,$table,$keep?:$names);return [$keep,$keep?$digest:null];
+ }
+ /** Copy explicit projections with no overwrite, then compare every byte
+  * in a transaction. The existing ddl_intent fence covers the copy/DDL gap. */
+ private static function evolutionCopy(PDO $p,array $step,array $shape):void{
+  $r=self::evolutionTransfers($step,$shape);if(!$r)return;$src=self::qi($shape[1]);$p->beginTransaction();try{
+   foreach($r as $v){$dst=self::qi($v['table']);$sc=array_keys($v['columns']);$dc=array_values($v['columns']);$p->exec('INSERT INTO '.$dst.' ('.implode(',',array_map([self::class,'qi'],$dc)).') SELECT '.implode(',',array_map([self::class,'qi'],$sc)).' FROM '.$src);
+    $tests=[];foreach($v['columns'] as $a=>$b)$tests[]='(CAST(s.'.self::qi($a).' AS BINARY) <=> CAST(d.'.self::qi($b).' AS BINARY))';
+    if($p->query('SELECT 1 FROM '.$src.' s LEFT JOIN '.$dst.' d ON d.id=s.id WHERE d.id IS NULL OR NOT ('.implode(' AND ',$tests).') LIMIT 1')->fetchColumn()!==false)throw new RuntimeException('migration transfer mismatch');
+   }$p->commit();
+  }catch(Throwable $e){if($p->inTransaction())$p->rollBack();throw $e;}
+ }
  public function validatePlan(string $raw,string $sig,string $from,string $to):array{
   if(strlen($raw)>65536||strlen($sig)!==64)throw new RuntimeException('migration signature');
   $key=$this->root.'/release-trust.pub';if(!is_file($key)||is_link($key)||filesize($key)>256)throw new RuntimeException('migration trust');
   $pk=base64_decode(trim(file_get_contents($key)),true);if(!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,$raw,$pk))throw new RuntimeException('migration signature');
   $m=json_decode($raw,true,16,JSON_THROW_ON_ERROR);
-  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT,self::CRM_FORMAT,self::ADDITIVE_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
+  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT,self::CRM_FORMAT,self::ADDITIVE_FORMAT,self::EVOLUTION_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
   $payment=$m['format']===self::PAYMENT_FORMAT;
   $delivery=$m['format']===self::DELIVERY_FORMAT;$venue=$m['format']===self::VENUE_FORMAT;$allocation=$m['format']===self::ALLOCATION_FORMAT;
   $crm=$m['format']===self::CRM_FORMAT;
@@ -245,6 +301,8 @@ SQL
     if($index===0){
      if($step['sql']!=="ALTER TABLE payment_entries MODIFY COLUMN method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method IN('cash','card_to_card','pos','online'))"&&!preg_match("/^ALTER TABLE payment_entries DROP CHECK \x60[A-Za-z0-9_]{1,64}\x60, ADD CONSTRAINT sokna_payment_method CHECK\(method IN\('cash','card_to_card','pos','online'\)\)$/D",$step['sql']))throw new RuntimeException('unsupported DDL');
     }elseif($step['sql']!==self::PAYMENT_TABLES[$index-1])throw new RuntimeException('unsupported DDL');
+   }elseif($m['format']===self::EVOLUTION_FORMAT){
+    self::evolutionTransfers($step,self::evolutionShape($step['sql']));
    }elseif($m['format']===self::ADDITIVE_FORMAT&&self::additiveTable($step['sql'])){
     // New table only; the signed schema contract is checked by the engine.
    }else{
@@ -276,10 +334,14 @@ SQL
   if(!is_file($path)||is_link($path)||hash_file('sha256',$path)!==$recovery['sha256'])throw new RuntimeException('recovery point');
   if($m['format']===self::PAYMENT_FORMAT&&$i===0&&$step['sql']!==self::paymentStatements($p)[0])throw new RuntimeException('payment source constraint');
   if($p->inTransaction())throw new RuntimeException('active transaction');
+  $shape=$m['format']===self::EVOLUTION_FORMAT?self::evolutionShape($step['sql']):null;
+  [$keep,$digest]=$shape===null?[[],null]:self::evolutionBefore($p,$step,$shape);
   $s['phase']='ddl_intent';$this->save($s);
+  if($shape!==null)self::evolutionCopy($p,$step,$shape);
   // MySQL/MariaDB DDL auto-commits. A crash or error here leaves ddl_intent.
   $p->exec($step['sql']);
   if(self::fingerprint($p)!==$step['after'])throw new RuntimeException('unexpected schema after DDL');
+  if($shape!==null&&$keep&&self::evolutionDigest($p,$shape[1],$keep)!==$digest)throw new RuntimeException('migration data mismatch');
   $s['fingerprint']=$step['after'];$s['next']=$i+1;$s['phase']=$s['next']===count($m['steps'])?'schema_complete':'checkpoint';$this->save($s);
   return $s;
  }
