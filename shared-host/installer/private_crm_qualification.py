@@ -136,7 +136,7 @@ CONTROL_FIRST_ENGINE = {
     'mysql': {'artifact_id':17058782672,'artifact_sha256':'6fa987a800540d2e12f2079380b80a20ae9d755b9f605e6ef252783c39999cf2','receipt_sha256':'905b41319de1b0be189eb599682ece2a0b70f5216918f18a7744182e49fcd3fb'},
     'mariadb': {'artifact_id':17058812818,'artifact_sha256':'9a4ecf862cafeb76ca8485d78f0ef0164d3118ddff455aed01d8ab951051fcf0','receipt_sha256':'4864b9f42933cd8db9eed84294cae13aba47defdfdb8a1c9e091bc1e7f9511c2'},
 }
-CONTROL_FIRST_DECISION_SHA = None  # Await independently issued exact decision.
+CONTROL_FIRST_DECISION_SHA = '3e2328f7e01f7b6e515742c3e74c958d9e3b244bceef266a71d1dd8f7c8982d5'  # Independently accepted exact QA bytes, not production authority.
 CONTROL_FIRST_CHECKS = {
     'initial control rejects unknown grammar without modifying source',
     'single archive upload, start without second upload',
