@@ -15,7 +15,7 @@ final class BusinessSnapshot {
  public const CRM_FORMAT='sokna-events-business-crm-v7';
  /** Only two explicitly reviewed catalogs. The schema must be the trusted local contract,
   * never the schema supplied by the uploaded archive. */
- private static function catalog(string $schema):array{
+ private static function knownCatalog(string $schema):array{
   $a=preg_match('/^CREATE TABLE payment_intents \(/m',$schema)===1;
   $b=preg_match('/^CREATE TABLE payment_observations \(/m',$schema)===1;
   $sms=preg_match('/^CREATE TABLE ticket_sms_attempts \(/m',$schema)===1;
@@ -30,6 +30,20 @@ final class BusinessSnapshot {
   if($v)return [self::VENUE_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating']];
   if($sms)return [self::DELIVERY_FORMAT,[...self::TABLES,'payment_intents','payment_observations','ticket_sms_attempts']];
   return $a?[self::PAYMENT_FORMAT,[...self::TABLES,'payment_intents','payment_observations']]:[self::FORMAT,self::TABLES];
+ }
+ /** Existing format semantics stay intact. Additional tables are derived only
+  * from the local signed schema and appended in creation/dependency order.
+  * Removing a required business table is not a generic portable migration. */
+ private static function catalog(string $schema):array{
+  [$semantic,$known]=self::knownCatalog($schema);
+  preg_match_all('/^CREATE TABLE ([a-z_][a-z0-9_]{0,62}) \(/m',$schema,$m);$names=$m[1];
+  if(!$names||count($names)>256||count($names)!==count(array_unique($names))||array_diff($known,$names))self::fail('schema mismatch');
+  $extra=array_values(array_diff($names,$known));
+  if(!$extra)return [$semantic,$known,$semantic];
+  // New additive tables must follow the established dependency catalog. No
+  // archive-provided table name or arbitrary restore order is trusted.
+  if(array_slice($names,-count($extra))!==$extra)self::fail('schema mismatch');
+  return ['sokna-events-business-portable-v1',[...$known,...$extra],$semantic];
  }
  private const VOLATILE=['iam_reauth_window','login_windows'];
  private const LIMIT=1073741824;
@@ -62,7 +76,7 @@ final class BusinessSnapshot {
   if(!$z->addFile($path,$name)||!$z->setCompressionName($name,ZipArchive::CM_STORE))self::fail('archive write');
  }
  public static function capture(PDO $p,string $media,array $keys,string $schema,string $release,string $work,string $password,?array $productIdentity=null):array{
-  self::root($work);self::root($media);[$format,$catalog]=self::catalog($schema);self::inventory($p,$catalog);new TicketKeyring($keys,'initial');
+  self::root($work);self::root($media);[$format,$catalog,$semantic]=self::catalog($schema);self::inventory($p,$catalog);new TicketKeyring($keys,'initial');
   if(count(scandir($work))!==2)self::fail('workspace not empty');
   $zip=$work.'/payload.zip';$sealed=$work.'/backup.skb';$z=new ZipArchive();$mask=umask(0077);try{$opened=$z->open($zip,ZipArchive::CREATE|ZipArchive::EXCL);}finally{umask($mask);}
   if($opened!==true)self::fail('archive write');
@@ -71,7 +85,7 @@ final class BusinessSnapshot {
    // Conservative lower bound: capture before establishing the database read view.
    $snapshotStarted=gmdate('c');
    $p->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');$p->beginTransaction();
-   self::validateBusiness($p,$format);
+   self::validateBusiness($p,$semantic);
    foreach($catalog as $t){
     $cols=self::columns($p,$t);$path=$work.'/'.$t.'.rows';$f=self::openNew($path);$temps[]=$path;$count=0;$bytes=0;
     try{
@@ -126,8 +140,9 @@ final class BusinessSnapshot {
   preg_match_all('/^CREATE TABLE ([a-z_][a-z0-9_]{0,62}) \(/m',$schema,$m);$tables=$m[1];$catalog=array_keys($d['tables']);
   if(count($tables)<1||count($tables)>256||count($tables)!==count(array_unique($tables)))self::fail('portable catalog');
   $actual=$catalog;sort($actual);sort($tables);if($actual!==$tables)self::fail('portable catalog');
+  [$localFormat,$localCatalog]=self::catalog($schema);if($localFormat==='sokna-events-business-portable-v1')return self::inspectContract($path,$schema,$release,$localFormat,$localCatalog);
   // Existing catalogs remain under the already accepted semantic contract.
-  try{[, $known]=self::catalog($schema);}catch(RuntimeException){$known=[];}sort($known);if($known===$tables)self::fail('portable catalog');
+  try{[, $known]=self::knownCatalog($schema);}catch(RuntimeException){$known=[];}sort($known);if($known===$tables)self::fail('portable catalog');
   return self::inspectContract($path,$schema,$release,'sokna-events-business-portable-v1',$catalog);
  }
  private static function inspectContract(string $path,string $schema,string $release,string $format,array $catalog):array{
@@ -227,7 +242,7 @@ final class BusinessSnapshot {
   * Publication and config creation are a separate operation. */
  public static function restoreEmpty(PDO $p,string $media,string $path,string $schema,string $release):array{
   self::root($media);if(count(scandir($media))!==2)self::fail('destination not empty');
-  [$format,$catalog]=self::catalog($schema);$d=self::inspect($path,$schema,$release);self::inventory($p,$catalog);
+  [$format,$catalog,$semantic]=self::catalog($schema);$d=self::inspect($path,$schema,$release);self::inventory($p,$catalog);
   foreach($catalog as $t){if($d['tables'][$t]['columns']!==self::columns($p,$t))self::fail('schema mismatch');if((int)$p->query('SELECT COUNT(*) FROM '.$t)->fetchColumn()!==0)self::fail('destination not empty');}
   $z=self::archive($path);$created=[];$p->beginTransaction();
   try{
@@ -252,7 +267,7 @@ final class BusinessSnapshot {
    // A refund must belong to its own original receipt and cannot exceed it.
    if((int)$p->query("SELECT COUNT(*) FROM refunds f JOIN payment_entries original ON original.id=f.receipt_entry_id JOIN payment_entries returned ON returned.id=f.refund_entry_id WHERE original.kind<>'receipt' OR returned.kind<>'refund' OR original.reservation_id<>returned.reservation_id OR returned.amount_irr<>f.amount_irr OR returned.source_key<>f.idempotency_key")->fetchColumn()!==0)self::fail('refund linkage mismatch');
    if((int)$p->query("SELECT COUNT(*) FROM payment_entries original WHERE original.kind='receipt' AND original.amount_irr<(SELECT COALESCE(SUM(f.amount_irr),0) FROM refunds f WHERE f.receipt_entry_id=original.id)")->fetchColumn()!==0)self::fail('refund balance mismatch');
-   self::validateBusiness($p,$format);
+   self::validateBusiness($p,$semantic);
    // Reserved disabled audit principal is not a login/session identity.
    // Preserve only that exact verified principal; rotate all human accounts.
    $p->exec("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id<>'00000000-0000-4000-8000-ffffffffffff'");

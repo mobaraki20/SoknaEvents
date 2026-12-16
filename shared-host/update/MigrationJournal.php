@@ -7,6 +7,8 @@ use PDO;use RuntimeException;use Throwable;
  * Once any DDL is attempted, automatic code rollback is forbidden. */
 final class MigrationJournal {
  public const FORMAT='sokna-events-migration-plan-v1';
+ // A new explicitly bounded additive format; the old signed v1 grammar is unchanged.
+ public const ADDITIVE_FORMAT='sokna-events-additive-schema-v8';
  public const PAYMENT_FORMAT='sokna-events-payment-migration-v2';
  public const DELIVERY_FORMAT='sokna-events-delivery-migration-v3';
  public const VENUE_FORMAT='sokna-events-venue-planning-migration-v4';
@@ -206,12 +208,23 @@ SQL
   if(!preg_match('/^[A-Za-z0-9_]{1,64}$/D',$name)||$name==='sokna_payment_method')throw new RuntimeException('payment source constraint');
   return ["ALTER TABLE payment_entries DROP CHECK \x60$name\x60, ADD CONSTRAINT sokna_payment_method CHECK(method IN('cash','card_to_card','pos','online'))",...self::PAYMENT_TABLES];
  }
+ /** Single new extension table, explicit types and optional single-column
+  * foreign keys. No expressions, DML, destructive DDL, comments or SQL scripts.
+  * The engine separately proves the exact appended target schema and every fingerprint. */
+ private static function additiveTable(string $sql):bool{
+  $id='[a-z_][a-z_]{0,62}';
+  $type='(?:CHAR\(36\) CHARACTER SET ascii COLLATE ascii_bin|VARCHAR\([1-9][0-9]{0,2}\)|INT|BIGINT|DATETIME\(6\))';
+  $column=$id.' '.$type.' (?:NOT NULL|NULL)';
+  $fk='FOREIGN KEY\('.$id.'\) REFERENCES '.$id.'\('.$id.'\)';
+  $pattern='/^CREATE TABLE '.$id.' \(id CHAR\(36\) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY(?:, '.$column.'){1,16}(?:, '.$fk.'){0,4}\) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin$/D';
+  return preg_match($pattern,$sql)===1;
+ }
  public function validatePlan(string $raw,string $sig,string $from,string $to):array{
   if(strlen($raw)>65536||strlen($sig)!==64)throw new RuntimeException('migration signature');
   $key=$this->root.'/release-trust.pub';if(!is_file($key)||is_link($key)||filesize($key)>256)throw new RuntimeException('migration trust');
   $pk=base64_decode(trim(file_get_contents($key)),true);if(!is_string($pk)||strlen($pk)!==32||!sodium_crypto_sign_verify_detached($sig,$raw,$pk))throw new RuntimeException('migration signature');
   $m=json_decode($raw,true,16,JSON_THROW_ON_ERROR);
-  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT,self::CRM_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
+  if(!is_array($m)||!in_array($m['format']??null,[self::FORMAT,self::PAYMENT_FORMAT,self::DELIVERY_FORMAT,self::VENUE_FORMAT,self::ALLOCATION_FORMAT,self::CRM_FORMAT,self::ADDITIVE_FORMAT],true)||($m['product']??null)!=='sokna-events'||($m['from']??null)!==$from||($m['to']??null)!==$to||$from===$to||!self::digest($from)||!self::digest($to)||!is_array($m['steps']??null)||!array_is_list($m['steps'])||count($m['steps'])<1||count($m['steps'])>32)throw new RuntimeException('migration contract');
   $payment=$m['format']===self::PAYMENT_FORMAT;
   $delivery=$m['format']===self::DELIVERY_FORMAT;$venue=$m['format']===self::VENUE_FORMAT;$allocation=$m['format']===self::ALLOCATION_FORMAT;
   $crm=$m['format']===self::CRM_FORMAT;
@@ -232,6 +245,8 @@ SQL
     if($index===0){
      if($step['sql']!=="ALTER TABLE payment_entries MODIFY COLUMN method VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL CHECK(method IN('cash','card_to_card','pos','online'))"&&!preg_match("/^ALTER TABLE payment_entries DROP CHECK \x60[A-Za-z0-9_]{1,64}\x60, ADD CONSTRAINT sokna_payment_method CHECK\(method IN\('cash','card_to_card','pos','online'\)\)$/D",$step['sql']))throw new RuntimeException('unsupported DDL');
     }elseif($step['sql']!==self::PAYMENT_TABLES[$index-1])throw new RuntimeException('unsupported DDL');
+   }elseif($m['format']===self::ADDITIVE_FORMAT&&self::additiveTable($step['sql'])){
+    // New table only; the signed schema contract is checked by the engine.
    }else{
    if(!preg_match('/^ALTER TABLE [a-z_][a-z0-9_]* ADD COLUMN [a-z_][a-z0-9_]* (?:INT|BIGINT|VARCHAR\([1-9][0-9]{0,2}\)) NULL$/D',$step['sql'])||str_contains($step['sql'],';'))throw new RuntimeException('unsupported DDL');
    }
