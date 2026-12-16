@@ -41,15 +41,62 @@ def fixture(d,key,inner,root,sql,check,engine,db_port,db):
     return bundle,children[0],fingerprint(shadow),fingerprint,origin_fp
 
 
-def project(sql,db):
+def project(sql,db,extensions=False,restore=False):
     # Hash only actual durable row values, not credentials or rows in the receipt.
     tables=sql(f"SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='{db}' ORDER BY TABLE_NAME").splitlines()
     result={}
     for t in tables:
-        if t in ('login_windows','iam_reauth_window') or t.startswith('ext_'):continue
+        if t in ('login_windows','iam_reauth_window') or (not extensions and t.startswith('ext_')):continue
         assert t.replace('_','').isalnum()
         cols=sql(f"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='{db}' AND TABLE_NAME='{t}' AND EXTRA NOT LIKE '%GENERATED%' ORDER BY ORDINAL_POSITION").splitlines()
         assert all(c.replace('_','').isalnum() for c in cols)
+        if restore and t=='users':cols=[c for c in cols if c!='auth_epoch']
         expr=','.join(f"IF(`{c}` IS NULL,'NULL',CONCAT('V:',HEX(CAST(`{c}` AS BINARY))))" for c in cols)
         rows=sorted(sql(f'SELECT {expr} FROM `{db}`.`{t}`').splitlines());result[t]={'rows':len(rows),'sha256':sha('\n'.join(rows).encode())}
     return result
+
+def reduce_fixture(d,key,sql,check,fingerprint,engine):
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    db='sz_control3_nested';shadow='sz_control3_plan';source=(d/'core/schema.sql').read_bytes()
+    sql("INSERT INTO "+db+".ext_first VALUES('00000000-0000-4000-8000-000000000001','retained annotation')")
+    before=fingerprint(shadow);check('reduction source exact engine fingerprint',fingerprint(db)==before)
+    target=b'\n'.join(x for x in source.splitlines() if not x.startswith(b'CREATE TABLE ext_first '))+b'\n'
+    ddl='DROP TABLE ext_first';sql('USE '+shadow+';'+ddl);after=fingerprint(shadow)
+    plan={'format':FORMAT,'product':'sokna-events','from':sha(source),'to':sha(target),'steps':[{'before':before,'after':after,'sql':ddl,'transfers':[{'table':'ext_second','columns':{'id':'id','memo':'memo'}}]}]}
+    p=d/'reduce-plan.json';p.write_text(json.dumps(plan,separators=(',',':')));(d/'core/schema.sql').write_bytes(target)
+    out=d/'reduce.zip';subprocess.run(['php8.3',str(UPDATE/'build-code.php'),str(d/'core'),'qa-control-first-2','qa-control-first-reduced','3',str(key),str(out),str(p)],env=os.environ|{'SOKNA_COMPONENT_ROOT':str(d)},check=True)
+    return out,after,target
+
+
+def recovery_roundtrip(d,root,sql,check,engine,fingerprint,target,fixture_key_zip):
+    import secrets,zipfile
+    assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
+    db='sz_control3_nested';dest='sz_control3_restore';assert root.name.startswith('sokna-events-private-')
+    # The existing independent emergency/export and restore primitives run in
+    # the actual disposable LSAPI PHP 8.3 environment, in separate processes.
+    # No key or backup is added to the artifact.
+    with zipfile.ZipFile(fixture_key_zip) as z:recovery=z.read('update-recovery-key.txt').decode()
+    assert recovery==hashlib.sha256(('sokna-events-disposable-ci-v1:recovery:'+os.environ['GITHUB_SHA']).encode()).hexdigest()
+    password=secrets.token_urlsafe(32)+'Aa1!';container='sokna-ls-web';rootpath='/var/www/vhosts/localhost/'+root.name;work='/tmp/sokna-control-first-recovery'
+    def docker(*a,**kw):return subprocess.check_output(['docker',*map(str,a)],**kw)
+    docker('exec',container,'mkdir','-m','700',work)
+    guard="if(PHP_SAPI!=='cli'||getenv('SOKNA_DISPOSABLE_DB')!=='YES'||getenv('GITHUB_ACTIONS')!=='true')throw new RuntimeException('fixture only');"
+    def invoke(name,code,payload):
+        f=d/name;f.write_text('<?php declare(strict_types=1);'+guard+code)
+        docker('cp',f,container+':'+work+'/'+name)
+        return json.loads(docker('exec','-i','-e','GITHUB_ACTIONS=true','-e','SOKNA_DISPOSABLE_DB=YES',container,'/usr/local/lsws/lsphp83/bin/php',work+'/'+name,rootpath,work,input=json.dumps(payload).encode()))
+    try:
+        exp=r'''$root=$argv[1];$work=$argv[2];$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);require $root.'/control/ControlAnchor.php';$cfg=json_decode(file_get_contents($root.'/config.json'),true);$a=new \SoknaEvents\Update\ControlAnchor($root);$a->authorize($v['recovery'],$cfg['origin'],$cfg['prefix']);require $root.'/control/EmergencyExport.php';$x=\SoknaEvents\Update\EmergencyExport::export($root,$v['password'],'post-migration');if(!copy($x['path'],$work.'/backup.skb'))throw new RuntimeException('fixture export');chmod($work.'/backup.skb',0600);\SoknaEvents\Recovery\Maintenance::clean($x['work']);echo json_encode(['schema'=>$x['schema'],'source_sha256'=>$x['source_sha256'],'sha256'=>$x['sha256']]);'''
+        pin=json.loads((root/'post-migration-recovery.json').read_text());ex=invoke('export.php',exp,{'recovery':recovery,'password':password});check('independent encrypted export binds exact reduced schema and recovery pin',ex['schema']==sha(target) and ex['source_sha256']==pin['recovery']['sha256'])
+        marker='-- SOKNA_ENGINE_'+engine.upper()+': ';selected='\n'.join(x.removeprefix(marker) if x.startswith(marker) else x for x in target.decode().splitlines() if not x.startswith('-- SOKNA_ENGINE_') or x.startswith(marker))
+        sql("CREATE DATABASE "+dest+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;GRANT ALL ON "+dest+".* TO 'sz_qa'@'%';USE "+dest+";\n"+selected)
+        check('empty independent restore schema fingerprint matches actual reduced source',fingerprint(dest)==fingerprint(db))
+        restore=r'''$root=$argv[1];$work=$argv[2];$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);require $root.'/control/ControlAnchor.php';$a=new \SoknaEvents\Update\ControlAnchor($root);require $a->activeDir().'/Slots.php';$slots=new \SoknaEvents\Update\Slots($root);$core=$slots->activeCore();require $core.'/TransactionCore.php';require $core.'/Installer.php';require $core.'/Maintenance.php';$cfg=json_decode(file_get_contents($root.'/config.json'),true);$schema=file_get_contents($core.'/schema.sql');$cfg['db']['db_name']='sz_control3_restore';$p=\SoknaEvents\Install\Installer::connectSchema($cfg['db'],$schema,hash('sha256',$schema));mkdir($work.'/media',0700);\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($work.'/backup.skb',$work.'/plain.zip',$v['password']);$keys=\SoknaEvents\Recovery\BusinessSnapshot::restoreEmpty($p,$work.'/media',$work.'/plain.zip',$schema,$cfg['release']);echo json_encode(['keyring_equal'=>$keys===$cfg['keys'],'schema'=>hash('sha256',$schema)]);'''
+        rr=invoke('restore.php',restore,{'password':password});check('actual independent restore retains ticket keyring and exact schema',rr['keyring_equal'] and rr['schema']==sha(target))
+        check('all durable original and transferred rows match independent restore',project(sql,db,extensions=True,restore=True)==project(sql,dest,extensions=True,restore=True))
+        def epochs(n):return dict(x.split('\t') for x in sql(f'SELECT id,auth_epoch FROM `{n}`.users ORDER BY id').splitlines())
+        a,b=epochs(db),epochs(dest);check('all user identities retained with exact deliberate epoch rotation',a.keys()==b.keys() and all(int(b[k])==int(a[k])+(0 if k=='00000000-0000-4000-8000-ffffffffffff' else 1) for k in a))
+        check('volatile session and reauth windows empty at independent destination',all(int(sql(f'SELECT COUNT(*) FROM `{dest}`.`{t}`'))==0 for t in ('login_windows','iam_reauth_window')))
+        return ex
+    finally:
+        docker('exec',container,'rm','-rf',work)

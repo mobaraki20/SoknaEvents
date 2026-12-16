@@ -2,7 +2,7 @@
 import hashlib,http.client,json,os,re,ssl,subprocess,sys,time,urllib.parse,zipfile
 from pathlib import Path
 from test_standalone_v3 import exercise
-from control_first_qa import fixture,project
+from control_first_qa import fixture,project,reduce_fixture,recovery_roundtrip
 from private_crm_qualification import signed_zip, TRUST
 from playwright.sync_api import sync_playwright,expect
 import base64,tempfile
@@ -44,7 +44,7 @@ def request(host,path,fields=None,extra=None,jsonbody=None,files=None):
  try:c.request('POST' if body is not None else 'GET',path,body=body,headers=headers);r=c.getresponse();return r.status,r.read(),r.headers
  finally:c.close()
 
-result=None;error=None;visual=[];child_sha=None
+result=None;error=None;visual=[];child_sha=None;reduction_sha=None;recovery_evidence=None
 try:
  raw=package.read_bytes();inv=json.loads(inventory.read_text());_,om,inner,im=signed_zip(raw)
  assert hashlib.sha256(raw).hexdigest()==inv['package_sha256'] and inv['source_commit']==om['source_commit']==im['source_commit']==os.environ['GITHUB_SHA']
@@ -136,10 +136,20 @@ try:
    rs=json.loads((root(nested)/'release-state.json').read_text());check('actual control-first two-migration update ready',rs['current']=='qa-control-first-2' and rs['phase']=='ready' and tablecount('sz_control3_nested')==35 and fingerprint('sz_control3_nested')==finalfp and json.loads((root(nested)/'control-state.json').read_text())['sequence']==1)
    next_phases=[x['phase'] for x in posts if x['action']=='next'];check('control stage prepare and probe precede all migration actions',next_phases[:3]==['control-stage','control-prepare','control-probe'] and 'chain-stage-0' in next_phases and 'chain-stage-1' in next_phases)
    check('all original durable business rows preserved',project(sql,'sz_control3_nested')==original);shot('routine-complete')
+   # A distinct future migration: actually transfer a populated extension
+   # table, reduce the schema, and restore the target encrypted backup.
+   reduced,after,target_schema=reduce_fixture(d,key,sql,check,fingerprint,engine);reduction_sha=hashlib.sha256(reduced.read_bytes()).hexdigest()
+   page.evaluate('window.__qaRoutinePosts.length=0');page.locator('#archive').set_input_files(str(reduced));expect(page.locator('#start')).to_be_enabled()
+   check('reduction preview bound to exact bytes',hashlib.sha256((root(nested)/'routine-preview.zip').read_bytes()).hexdigest()==reduction_sha)
+   page.locator('#start').click();expect(page.locator('#status')).to_have_text('نسخه جدید فعال شد و بررسی سلامت موفق بود.',timeout=90000);expect(page.locator('#current-release')).to_have_text('qa-control-first-reduced')
+   posts2=page.evaluate('window.__qaRoutinePosts');check('reduction uses one upload and one confirmation',len([x for x in posts2 if x['archive_count']])==1 and len([x for x in posts2 if x['action']=='start' and x['archive_count']==0])==1)
+   check('actual table count reduced and transferred value exact',tablecount('sz_control3_nested')==34 and fingerprint('sz_control3_nested')==after and sql("SELECT memo FROM sz_control3_nested.ext_second WHERE id='00000000-0000-4000-8000-000000000001'")=='retained annotation' and not (root(nested)/'migration-journal.json').exists())
+   check('reduction preserves all durable business rows',project(sql,'sz_control3_nested')==original)
+   recovery_evidence=recovery_roundtrip(d,root(nested),sql,check,engine,fingerprint,target_schema,os.environ['SOKNA_QA_FIXTURE_KEYS']);shot('routine-reduced')
    check('no uncaught JavaScript errors',not errors);ctx.close();browser.close()
  check('nested install and code update preserve parent',tablecount('sz_control3_root')==33 and json.loads((root(doc)/'release-state.json').read_text())['current']=='baseline')
  check('exact synthetic package bytes unchanged',hashlib.sha256(package.read_bytes()).hexdigest()==inv['package_sha256'])
 except BaseException as exc:
  error=type(exc).__name__+': '+str(exc)[:500];raise
 finally:
- report.write_text(json.dumps({'classification':'FRESH_CONTROL_V3_NATIVE_QA_PASS' if error is None else 'FRESH_CONTROL_V3_NATIVE_QA_FAIL','source_commit':os.environ['GITHUB_SHA'],'package_sha256':hashlib.sha256(package.read_bytes()).hexdigest(),'control_profile':'versioned-v3','schema_tables':33,'runtime':identity,'engine':engine,'child_sha256':child_sha,'checks':checks,'visual':visual,'error':error,'production_authorized':False},indent=2))
+ report.write_text(json.dumps({'classification':'FRESH_CONTROL_V3_NATIVE_QA_PASS' if error is None else 'FRESH_CONTROL_V3_NATIVE_QA_FAIL','source_commit':os.environ['GITHUB_SHA'],'package_sha256':hashlib.sha256(package.read_bytes()).hexdigest(),'control_profile':'versioned-v3','schema_tables':33,'runtime':identity,'engine':engine,'child_sha256':child_sha,'reduction_sha256':reduction_sha,'recovery_evidence':recovery_evidence,'checks':checks,'visual':visual,'error':error,'production_authorized':False},indent=2))
