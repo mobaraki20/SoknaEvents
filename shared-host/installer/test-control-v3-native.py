@@ -139,7 +139,7 @@ try:
    # A distinct future migration: actually transfer a populated extension
    # table, reduce the schema, and restore the target encrypted backup.
    reduced,after,target_schema=reduce_fixture(d,key,sql,check,fingerprint,engine);reduction_sha=hashlib.sha256(reduced.read_bytes()).hexdigest()
-   page.evaluate('window.__qaRoutinePosts.length=0');page.locator('#archive').set_input_files(str(reduced));expect(page.locator('#start')).to_be_enabled()
+   page.locator('#another').click();expect(page.locator('#archive')).to_be_visible();page.evaluate('window.__qaRoutinePosts.length=0');page.locator('#archive').set_input_files(str(reduced));expect(page.locator('#confirmation')).to_be_visible();expect(page.locator('#start')).to_be_enabled()
    check('reduction preview bound to exact bytes',hashlib.sha256((root(nested)/'routine-preview.zip').read_bytes()).hexdigest()==reduction_sha)
    page.locator('#start').click();expect(page.locator('#status')).to_have_text('نسخه جدید فعال شد و بررسی سلامت موفق بود.',timeout=90000);expect(page.locator('#current-release')).to_have_text('qa-control-first-reduced')
    posts2=page.evaluate('window.__qaRoutinePosts');check('reduction uses one upload and one confirmation',len([x for x in posts2 if x['archive_count']])==1 and len([x for x in posts2 if x['action']=='start' and x['archive_count']==0])==1)
