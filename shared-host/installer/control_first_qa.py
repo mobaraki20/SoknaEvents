@@ -7,6 +7,21 @@ HERE=Path(__file__).resolve().parent
 UPDATE=HERE.parent/'update'
 FORMAT='sokna-events-extension-evolution-v10-fixture'
 
+SESSION_DDL="SET NAMES utf8mb4 COLLATE utf8mb4_bin; SET SESSION sql_mode='STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO'; "
+def install_schema(d,schema,port,db,engine):
+    assert db in ('sz_control3_plan','sz_control3_restore') and engine in ('mysql','mariadb')
+    php=r'''$dir=$argv[1];require $dir.'/TransactionCore.php';require $dir.'/Installer.php';$schema=stream_get_contents(STDIN);$p=\SoknaEvents\Install\Installer::connectSchema(['db_host'=>'127.0.0.1','db_port'=>$argv[2],'db_name'=>$argv[3],'db_user'=>'sz_qa','db_password'=>'disposable-ci-only'],$schema,hash('sha256',$schema));$method=new ReflectionMethod(\SoknaEvents\Install\Installer::class,'statements');foreach($method->invoke(null,$schema,$argv[4]) as $sql)$p->exec($sql);'''
+    subprocess.run(['php8.3','-r',php,str(d/'core'),str(port),db,engine],input=schema,check=True)
+
+def diagnose_schema(sql,a,b):
+    import difflib,re
+    tables=lambda n:sql(f"SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='{n}' ORDER BY TABLE_NAME").splitlines()
+    print('schema catalog differences',sorted(set(tables(a))^set(tables(b))),flush=True)
+    for t in sorted(set(tables(a))&set(tables(b))):
+        x=re.sub(r' AUTO_INCREMENT=[0-9]+(?= |$)','',sql(f'SHOW CREATE TABLE `{a}`.`{t}`'))
+        y=re.sub(r' AUTO_INCREMENT=[0-9]+(?= |$)','',sql(f'SHOW CREATE TABLE `{b}`.`{t}`'))
+        if x!=y:print('DDL difference '+t+' '+repr(list(difflib.unified_diff(x.split('\\n'),y.split('\\n')))[:20]),flush=True)
+
 def sha(b):return hashlib.sha256(b).hexdigest()
 def fixture(d,key,inner,root,sql,check,engine,db_port,db):
     assert os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('SOKNA_DISPOSABLE_DB')=='YES'
@@ -16,12 +31,13 @@ def fixture(d,key,inner,root,sql,check,engine,db_port,db):
     source=(d/'core/schema.sql').read_bytes(); assert source==inner['private/core/schema.sql']
     shadow='sz_control3_plan'
     sql("CREATE DATABASE "+shadow+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;GRANT ALL ON "+shadow+".* TO 'sz_qa'@'%';")
-    marker='-- SOKNA_ENGINE_'+engine.upper()+': '
-    selected='\n'.join(x.removeprefix(marker) if x.startswith(marker) else x for x in source.decode().splitlines() if not x.startswith('-- SOKNA_ENGINE_') or x.startswith(marker))
-    sql('USE '+shadow+';\n'+selected)
+    install_schema(d,source,db_port,shadow,engine)
     fp_code=r'''require $argv[1];$p=new PDO('mysql:host=127.0.0.1;port='.$argv[2].';dbname='.$argv[3],'sz_qa','disposable-ci-only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);echo \SoknaEvents\Update\MigrationJournal::fingerprint($p);'''
     def fingerprint(name):return run('php8.3','-r',fp_code,UPDATE/'MigrationJournal.php',db_port,name).decode()
-    origin_fp=fingerprint(db);check('factory shadow exact source fingerprint',fingerprint(shadow)==origin_fp)
+    origin_fp=fingerprint(db)
+    if fingerprint(shadow)!=origin_fp:
+        diagnose_schema(sql,db,shadow)
+    check('factory shadow exact source fingerprint',fingerprint(shadow)==origin_fp)
     core=d/'core';candidate=d/'candidate-control';candidate.mkdir()
     for n in ('Dispatch.php','FixedGate.php','MigrationJournal.php','Slots.php'):(candidate/n).write_bytes(inner['private/control/'+n])
     j=candidate/'MigrationJournal.php';raw=j.read_text();assert raw.count('sokna-events-extension-evolution-v9')==1;j.write_text(raw.replace('sokna-events-extension-evolution-v9',FORMAT))
@@ -30,7 +46,7 @@ def fixture(d,key,inner,root,sql,check,engine,db_port,db):
     children=[];prior='baseline';schema=source
     for i,table in enumerate(('ext_first','ext_second'),1):
         ddl=f'CREATE TABLE {table} (id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, memo VARCHAR(40) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin'
-        target=schema.rstrip()+b'\n\n'+ddl.encode()+b';\n';before=fingerprint(shadow);sql('USE '+shadow+';'+ddl);after=fingerprint(shadow)
+        target=schema.rstrip()+b'\n\n'+ddl.encode()+b';\n';before=fingerprint(shadow);sql('USE '+shadow+';'+SESSION_DDL+ddl);after=fingerprint(shadow)
         plan={'format':FORMAT,'product':'sokna-events','from':sha(schema),'to':sha(target),'steps':[{'before':before,'after':after,'sql':ddl,'transfers':[]}]}
         p=d/f'plan{i}.json';p.write_text(json.dumps(plan,separators=(',',':')));(core/'schema.sql').write_bytes(target)
         rel=f'qa-control-first-{i}';child=d/f'child{i}.zip';run('php8.3',UPDATE/'build-code.php',core,prior,rel,str(i),key,child,p,env=os.environ|{'SOKNA_COMPONENT_ROOT':str(d)});children.append(child);prior=rel;schema=target
@@ -61,7 +77,7 @@ def reduce_fixture(d,key,sql,check,fingerprint,engine):
     sql("INSERT INTO "+db+".ext_first VALUES('00000000-0000-4000-8000-000000000001','retained annotation')")
     before=fingerprint(shadow);check('reduction source exact engine fingerprint',fingerprint(db)==before)
     target=b'\n'.join(x for x in source.splitlines() if not x.startswith(b'CREATE TABLE ext_first '))+b'\n'
-    ddl='DROP TABLE ext_first';sql('USE '+shadow+';'+ddl);after=fingerprint(shadow)
+    ddl='DROP TABLE ext_first';sql('USE '+shadow+';'+SESSION_DDL+ddl);after=fingerprint(shadow)
     plan={'format':FORMAT,'product':'sokna-events','from':sha(source),'to':sha(target),'steps':[{'before':before,'after':after,'sql':ddl,'transfers':[{'table':'ext_second','columns':{'id':'id','memo':'memo'}}]}]}
     p=d/'reduce-plan.json';p.write_text(json.dumps(plan,separators=(',',':')));(d/'core/schema.sql').write_bytes(target)
     out=d/'reduce.zip';subprocess.run(['php8.3',str(UPDATE/'build-code.php'),str(d/'core'),'qa-control-first-2','qa-control-first-reduced','3',str(key),str(out),str(p)],env=os.environ|{'SOKNA_COMPONENT_ROOT':str(d)},check=True)
@@ -88,8 +104,8 @@ def recovery_roundtrip(d,root,sql,check,engine,fingerprint,target,fixture_key_zi
     try:
         exp=r'''$root=$argv[1];$work=$argv[2];$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);require $root.'/control/ControlAnchor.php';$cfg=json_decode(file_get_contents($root.'/config.json'),true);$a=new \SoknaEvents\Update\ControlAnchor($root);$a->authorize($v['recovery'],$cfg['origin'],$cfg['prefix']);require $root.'/control/EmergencyExport.php';$x=\SoknaEvents\Update\EmergencyExport::export($root,$v['password'],'post-migration');if(!copy($x['path'],$work.'/backup.skb'))throw new RuntimeException('fixture export');chmod($work.'/backup.skb',0600);\SoknaEvents\Recovery\Maintenance::clean($x['work']);echo json_encode(['schema'=>$x['schema'],'source_sha256'=>$x['source_sha256'],'sha256'=>$x['sha256']]);'''
         pin=json.loads((root/'post-migration-recovery.json').read_text());ex=invoke('export.php',exp,{'recovery':recovery,'password':password});check('independent encrypted export binds exact reduced schema and recovery pin',ex['schema']==sha(target) and ex['source_sha256']==pin['recovery']['sha256'])
-        marker='-- SOKNA_ENGINE_'+engine.upper()+': ';selected='\n'.join(x.removeprefix(marker) if x.startswith(marker) else x for x in target.decode().splitlines() if not x.startswith('-- SOKNA_ENGINE_') or x.startswith(marker))
-        sql("CREATE DATABASE "+dest+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;GRANT ALL ON "+dest+".* TO 'sz_qa'@'%';USE "+dest+";\n"+selected)
+        sql("CREATE DATABASE "+dest+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;GRANT ALL ON "+dest+".* TO 'sz_qa'@'%';")
+        install_schema(d,target,os.environ['SOKNA_LS_DB_PORT'],dest,engine)
         check('empty independent restore schema fingerprint matches actual reduced source',fingerprint(dest)==fingerprint(db))
         restore=r'''$root=$argv[1];$work=$argv[2];$v=json_decode(stream_get_contents(STDIN),true,4,JSON_THROW_ON_ERROR);require $root.'/control/ControlAnchor.php';$a=new \SoknaEvents\Update\ControlAnchor($root);require $a->activeDir().'/Slots.php';$slots=new \SoknaEvents\Update\Slots($root);$core=$slots->activeCore();require $core.'/TransactionCore.php';require $core.'/Installer.php';require $core.'/Maintenance.php';$cfg=json_decode(file_get_contents($root.'/config.json'),true);$schema=file_get_contents($core.'/schema.sql');$cfg['db']['db_name']='sz_control3_restore';$p=\SoknaEvents\Install\Installer::connectSchema($cfg['db'],$schema,hash('sha256',$schema));mkdir($work.'/media',0700);\SoknaEvents\Recovery\maintenance_secure_backup_decrypt_file($work.'/backup.skb',$work.'/plain.zip',$v['password']);$keys=\SoknaEvents\Recovery\BusinessSnapshot::restoreEmpty($p,$work.'/media',$work.'/plain.zip',$schema,$cfg['release']);echo json_encode(['keyring_equal'=>$keys===$cfg['keys'],'schema'=>hash('sha256',$schema)]);'''
         rr=invoke('restore.php',restore,{'password':password});check('actual independent restore retains ticket keyring and exact schema',rr['keyring_equal'] and rr['schema']==sha(target))
