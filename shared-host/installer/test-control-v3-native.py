@@ -109,7 +109,7 @@ try:
    expect(page.locator('#archive')).to_be_enabled();expect(page.locator('#current')).to_have_text(src);expect(page.locator('#environment')).to_contain_text('PHP 8.3.');expect(page.locator('#historical-bridge')).to_be_hidden()
    check('actual manager maintenance without bridge or recovery key',page.locator('[name=recovery_key]').count()==0);shot('routine-ready')
    # A real business transaction in the installed app (disposable native fixture).
-   fx=Path(__file__).parent.parent/'update/test-control-v2-fixture.php'
+   fx=Path(__file__).parent.parent/'seating/fixed-upgrade-fixture.php'
    subprocess.run(['docker','cp',str(fx),'sokna-ls-web:/tmp/control-first-business.php'],check=True)
    seed=json.loads(docker('exec','-e','GITHUB_ACTIONS=true','-e','SOKNA_DISPOSABLE_DB=YES','sokna-ls-web','/usr/local/lsws/lsphp83/bin/php','/tmp/control-first-business.php','ga','/var/www/vhosts/localhost/'+root(nested).name))
    check('real installed reservation, cash payment and issued ticket',bool(seed['reservation']) and int(sql('SELECT COUNT(*) FROM sz_control3_nested.tickets'))>0)
