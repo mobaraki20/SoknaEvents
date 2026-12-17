@@ -108,7 +108,7 @@ try:
    page.goto(url+'asset.php?name=maintenance.html');expect(page.locator('#routine-link')).to_be_visible();page.locator('#routine-link').click()
    expect(page.locator('#archive')).to_be_enabled();expect(page.locator('#current')).to_have_text(src);expect(page.locator('#environment')).to_contain_text('PHP 8.3.');expect(page.locator('#historical-bridge')).to_be_hidden()
    check('actual manager maintenance without bridge or recovery key',page.locator('[name=recovery_key]').count()==0);shot('routine-ready')
-   check('ordinary manager sees selected maintenance control identity',page.locator('#control-version').is_visible())
+   check('ordinary manager sees selected maintenance control identity',page.locator('#control-version').is_visible() and 'نسل کنترل 3، توالی 0' in page.locator('#control-version').inner_text())
    # An ordinary manager visit is sufficient for the due private backup worker.
    assert ctx.request.get(url+'api.php?route=session').ok
    worker=root(nested)/'backup-worker.json'
@@ -164,7 +164,7 @@ try:
    origins=d/'origins2.json';origins.write_text(json.dumps([{'predecessor':st['active'],'schema':app['schema'],'release':app['current'],'db':fingerprint('sz_control3_nested')}],separators=(',',':')))
    standalone_control=d/'standalone-control.zip';subprocess.run(['php8.3',str(Path(__file__).parent.parent/'update/build-control.php'),'--protocol-v3',str(control),'2',str(origins),str(key),str(standalone_control)],check=True)
    page.goto(url+'update.php?rescue=1');expect(page.locator('#control-zip')).to_be_visible();page.locator('#control-zip').set_input_files(str(standalone_control));page.locator('#control-confirm').click()
-   expect(page.locator('#rescue-state')).to_contain_text('کنترل 3 / 2',timeout=90000);check('standalone control automatically selects signed successor',json.loads((private/'control-state.json').read_text())['sequence']==2)
+   expect(page.locator('#rescue-state')).to_contain_text('نسل کنترل 3، توالی 2',timeout=90000);check('standalone control automatically selects signed successor',json.loads((private/'control-state.json').read_text())['sequence']==2)
    page.goto(url+'update.php');expect(page.locator('h1')).to_have_text('نگهداری مستقل آزمایشی');shot('independent-engine-updated')
    active=private/'control-releases'/json.loads((private/'control-state.json').read_text())['active'];(active/'Dispatch.php').write_bytes(b'<?php // disposable deliberate corruption')
    page.goto(url+'update.php');expect(page.locator('#rescue-state')).to_contain_text('نامعتبر');shot('independent-fallback')
@@ -174,7 +174,7 @@ try:
    page.locator('[name=mode]').select_option('control');page.locator('[name=backup_password]').fill('Synthetic archive password 1405!')
    with page.expect_download(timeout=90000) as downloaded:page.get_by_role('button',name='دریافت فایل رمزنگاری‌شده').click()
    check('actual encrypted emergency download with broken control',downloaded.value.path().stat().st_size>1000)
-   page.goto(url+'update.php?rescue=1');expect(page.locator('#control-rollback')).to_be_visible();page.once('dialog',lambda dialog:dialog.accept());page.locator('#control-rollback').click();expect(page.locator('#rescue-state')).to_contain_text('کنترل 3 / 1',timeout=90000)
+   page.goto(url+'update.php?rescue=1');expect(page.locator('#control-rollback')).to_be_visible();page.once('dialog',lambda dialog:dialog.accept());page.locator('#control-rollback').click();expect(page.locator('#rescue-state')).to_contain_text('نسل کنترل 3، توالی 1',timeout=90000)
    state=json.loads((private/'control-state.json').read_text());check('compatible control rollback preserves high water and durable data',state['sequence']==1 and state['high_water']==2 and project(sql,'sz_control3_nested')==original)
    check('no uncaught JavaScript errors',not errors);ctx.close();browser.close()
  check('nested install and code update preserve parent',tablecount('sz_control3_root')==33 and json.loads((root(doc)/'release-state.json').read_text())['current']=='baseline')
