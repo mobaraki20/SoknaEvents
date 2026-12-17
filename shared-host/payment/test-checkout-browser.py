@@ -497,7 +497,7 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      try:
       qp.add_init_script("""Object.defineProperty(window,'BarcodeDetector',{configurable:true,value:class{static async getSupportedFormats(){return ['qr_code']}detect(){window.__pamNativeCalls=(window.__pamNativeCalls||0)+1;return new Promise(resolve=>setTimeout(()=>resolve([{rawValue:'f'.repeat(64)}]),2200));}}});""")
       qp.goto(base+"/staff.html");expect(qp.locator("#event")).to_be_visible(timeout=15000);qp.locator("#event").select_option(manager["event"])
-      qp.locator("#scan-alternatives summary").click()
+      qp.locator("#scan-alternatives > summary").click()
       qp.locator("#qr-image").set_input_files({"name":"issued-qr.png","mimeType":"image/png","buffer":qr_png})
       expect(qp.locator("#result")).to_be_visible(timeout=15000);expect(qp.locator("#ticket-status")).to_have_text("معتبر")
       expect(qp.locator("#guest")).to_contain_text("مهمان آزمایش")
