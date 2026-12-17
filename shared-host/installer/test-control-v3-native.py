@@ -73,7 +73,7 @@ try:
  nested=doc/'nested';extract(nested)
  with tempfile.TemporaryDirectory(prefix='control3-native-ci-') as name:
   d=Path(name);key=d/'signer.bin'
-  with zipfile.ZipFile(os.environ['SOKNA_QA_FIXTURE_KEYS']) as z:key.write_bytes(z.read('OFFLINE-ONLY/ed25519-secret.key'))
+  with zipfile.ZipFile(os.environ['SOKNA_QA_FIXTURE_KEYS']) as z:key.write_bytes(z.read('OFFLINE-ONLY/ed25519-secret.key'));recovery=z.read('update-recovery-key.txt').decode()
   key.chmod(0o600);assert key.read_bytes()[:32]==hashlib.sha256(('sokna-zip-disposable-fixture-v1:'+os.environ['GITHUB_SHA']).encode()).digest()
   for n,b in inner.items():
    if any(n.startswith('private/'+k+'/') for k in ('core','ui','engine')) and not n.endswith('/'):
@@ -108,6 +108,18 @@ try:
    page.goto(url+'asset.php?name=maintenance.html');expect(page.locator('#routine-link')).to_be_visible();page.locator('#routine-link').click()
    expect(page.locator('#archive')).to_be_enabled();expect(page.locator('#current')).to_have_text(src);expect(page.locator('#environment')).to_contain_text('PHP 8.3.');expect(page.locator('#historical-bridge')).to_be_hidden()
    check('actual manager maintenance without bridge or recovery key',page.locator('[name=recovery_key]').count()==0);shot('routine-ready')
+   check('ordinary manager sees selected maintenance control identity',page.locator('#control-version').is_visible())
+   # An ordinary manager visit is sufficient for the due private backup worker.
+   assert ctx.request.get(url+'api.php?route=session').ok
+   worker=root(nested)/'backup-worker.json'
+   for _ in range(90):
+    if worker.is_file() and json.loads(worker.read_text()).get('status') in ('completed','not_due'):break
+    time.sleep(1)
+   check('authenticated request triggers automatic verified backup',worker.is_file() and json.loads(worker.read_text()).get('status') in ('completed','not_due') and bool(list((root(nested)/'backups').glob('*.skb'))))
+   check('ordinary manager cookie cannot authorize independent maintenance',ctx.request.get(url+'update.php?status=1').status==401)
+   page.goto(url+'update.php');expect(page.locator('[name=recovery_key]')).to_be_visible();shot('independent-login')
+   page.locator('[name=recovery_key]').fill(recovery);page.locator('form button').click();expect(page.locator('#archive')).to_be_enabled();expect(page.locator('#control-version')).to_be_visible()
+   check('independent one-time login grants actual automatic routine',page.locator('[name=recovery_key]').count()==0);shot('independent-ready')
    # A real business transaction in the installed app (disposable native fixture).
    fx=Path(__file__).parent.parent/'seating/fixed-upgrade-fixture.php'
    subprocess.run(['docker','cp',str(fx),'sokna-ls-web:/tmp/control-first-business.php'],check=True)
@@ -124,7 +136,7 @@ try:
    # Observe the actual native fetch FormData before serialization, WITHOUT replacing
    # the payload or the response. Independently bind the bytes at the real server.
    page.evaluate("""()=>{const native=window.fetch;const records=[];window.__qaRoutinePosts=records;
-    window.fetch=function(input,opts){if(opts?.method==='POST'&&new URL(input,location.href).pathname.endsWith('/routine-update.php')&&opts.body instanceof FormData){const form=opts.body,files=form.getAll('archive');records.push({action:form.get('action'),phase:form.get('phase'),archive_count:files.length,archive_size:files.length===1&&files[0] instanceof File?files[0].size:null,keys:Array.from(form.keys()).sort()});}return native.apply(this,arguments);};}""")
+    window.fetch=function(input,opts){if(opts?.method==='POST'&&new URL(input,location.href).pathname.endsWith('/update.php')&&opts.body instanceof FormData){const form=opts.body,files=form.getAll('archive');records.push({action:form.get('action'),phase:form.get('phase'),archive_count:files.length,archive_size:files.length===1&&files[0] instanceof File?files[0].size:null,keys:Array.from(form.keys()).sort()});}return native.apply(this,arguments);};}""")
    page.locator('#archive').set_input_files(str(child));expect(page.locator('#start')).to_be_enabled();expect(page.locator('#target')).to_have_text(target);shot('routine-confirm')
    preview=root(nested)/'routine-preview.zip';meta=json.loads((root(nested)/'routine-preview.json').read_text())
    check('actual browser inspect stored byte-exact archive once',preview.is_file() and hashlib.sha256(preview.read_bytes()).hexdigest()==child_sha==meta['archive_sha256'])
@@ -146,6 +158,24 @@ try:
    check('actual table count reduced and transferred value exact',tablecount('sz_control3_nested')==34 and fingerprint('sz_control3_nested')==after and sql("SELECT memo FROM sz_control3_nested.ext_second WHERE id='00000000-0000-4000-8000-000000000001'")=='retained annotation' and not (root(nested)/'migration-journal.json').exists())
    check('reduction preserves all durable business rows',project(sql,'sz_control3_nested')==original)
    recovery_evidence=recovery_roundtrip(d,root(nested),sql,check,engine,fingerprint,target_schema,os.environ['SOKNA_QA_FIXTURE_KEYS']);shot('routine-reduced')
+   # The same independent session also supports signed standalone control and fixed fallback.
+   private=root(nested);st=json.loads((private/'control-state.json').read_text());app=json.loads((private/'release-state.json').read_text());control=d/'candidate-control'
+   dispatch=control/'Dispatch.php';dispatch.write_text(dispatch.read_text().replace('نگهداری مستقل','نگهداری مستقل آزمایشی'))
+   origins=d/'origins2.json';origins.write_text(json.dumps([{'predecessor':st['active'],'schema':app['schema'],'release':app['current'],'db':fingerprint('sz_control3_nested')}],separators=(',',':')))
+   standalone_control=d/'standalone-control.zip';subprocess.run(['php8.3',str(Path(__file__).parent.parent/'update/build-control.php'),'--protocol-v3',str(control),'2',str(origins),str(key),str(standalone_control)],check=True)
+   page.goto(url+'update.php?rescue=1');expect(page.locator('#control-zip')).to_be_visible();page.locator('#control-zip').set_input_files(str(standalone_control));page.locator('#control-confirm').click()
+   expect(page.locator('#rescue-state')).to_contain_text('کنترل 3 / 2',timeout=90000);check('standalone control automatically selects signed successor',json.loads((private/'control-state.json').read_text())['sequence']==2)
+   page.goto(url+'update.php');expect(page.locator('h1')).to_have_text('نگهداری مستقل آزمایشی');shot('independent-engine-updated')
+   active=private/'control-releases'/json.loads((private/'control-state.json').read_text())['active'];(active/'Dispatch.php').write_bytes(b'<?php // disposable deliberate corruption')
+   page.goto(url+'update.php');expect(page.locator('#rescue-state')).to_contain_text('نامعتبر');shot('independent-fallback')
+   with page.expect_download() as downloaded:page.get_by_role('button',name='دریافت گزارش پالایش‌شده پشتیبانی').click()
+   support=json.loads(downloaded.value.path().read_bytes());check('independent support report safe during control corruption',support['control']['control_files_verified'] is False and support['database']['reachable'] is True and not any(x in json.dumps(support) for x in (recovery,'disposable-ci-only',str(private))))
+   page.goto(url+'emergency.php');expect(page.locator('[name=csrf]')).to_be_attached();check('emergency export reuses independent session',page.locator('[name=recovery_key]').count()==0)
+   page.locator('[name=mode]').select_option('control');page.locator('[name=backup_password]').fill('Synthetic archive password 1405!')
+   with page.expect_download(timeout=90000) as downloaded:page.get_by_role('button',name='دریافت فایل رمزنگاری‌شده').click()
+   check('actual encrypted emergency download with broken control',downloaded.value.path().stat().st_size>1000)
+   page.goto(url+'update.php?rescue=1');expect(page.locator('#control-rollback')).to_be_visible();page.once('dialog',lambda dialog:dialog.accept());page.locator('#control-rollback').click();expect(page.locator('#rescue-state')).to_contain_text('کنترل 3 / 1',timeout=90000)
+   state=json.loads((private/'control-state.json').read_text());check('compatible control rollback preserves high water and durable data',state['sequence']==1 and state['high_water']==2 and project(sql,'sz_control3_nested')==original)
    check('no uncaught JavaScript errors',not errors);ctx.close();browser.close()
  check('nested install and code update preserve parent',tablecount('sz_control3_root')==33 and json.loads((root(doc)/'release-state.json').read_text())['current']=='baseline')
  check('exact synthetic package bytes unchanged',hashlib.sha256(package.read_bytes()).hexdigest()==inv['package_sha256'])

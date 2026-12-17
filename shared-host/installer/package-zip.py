@@ -59,7 +59,7 @@ with zipfile.ZipFile(io.BytesIO(inner)) as z:
    key=f'SOKNA_INSTALL_MODULE_{i:02d}'
    probe_ht+=(f'<IfModule {name}>\n SetEnv {key} 2\n</IfModule>\n<IfModule !{name}>\n SetEnv {key} 1\n</IfModule>\n').encode()
   probe_ht+=b'</IfModule>\n'
- identity=z.read('private/core/Installer.php').decode();versions=re.findall(r"^ public const PRODUCT_VERSION='([0-9]+\.[0-9]+\.[0-9]+)';$",identity,re.M);builds=re.findall(r"^ public const BUILD_ID='([a-f0-9]{40}|unbound)';",identity,re.M)
+ rescue_session_abi=v3 and b'RESCUE_SESSION_ABI=1' in z.read('private/control/Dispatch.php');identity=z.read('private/core/Installer.php').decode();versions=re.findall(r"^ public const PRODUCT_VERSION='([0-9]+\.[0-9]+\.[0-9]+)';$",identity,re.M);builds=re.findall(r"^ public const BUILD_ID='([a-f0-9]{40}|unbound)';",identity,re.M)
  product_version=m.get('product_version');build_id=m.get('build_id')
  if product_version is None:
   assert not versions and not builds and build_id is None,'unversioned payload must remain historical'
@@ -169,6 +169,15 @@ if standalone and schema_tables==33:
   assert files[n].count('۳۱ جدول'.encode())==count
   files[n]=files[n].replace('۳۱ جدول'.encode(),'۳۳ جدول'.encode())
 if v3:
+ # The fresh Control V3 guide describes the actual independent session and
+ # request-driven backup. Older signed source revisions remain unchanged.
+ if rescue_session_abi:
+  old='کلید مستقل نگهداری برای مسیر update.php و نجات اضطراری و رمز مستقل آرشیو فقط هنگام پشتیبان‌گیری/بازیابی به کار می‌روند؛ پیش‌نیاز نصب اولیه نیستند.'
+  new='به‌روزرسانی عادی: یک ZIP و یک تأیید در مدیریت. در update.php یک بار کلید مستقل نگهداری را برای نشست کوتاه‌مدت وارد کنید؛ مراحل فنی خودکارند. پشتیبان خودکار هنگام مراجعه مدیر در موعد مقرر بررسی می‌شود؛ بدون درخواست یا زمان‌بندی میزبان اجرا نمی‌شود. نسخه رمزگذاری‌شده را خارج از هاست نگه دارید.'
+  assert files['INSTALL-FA.txt'].count(old.encode())==1;files['INSTALL-FA.txt']=files['INSTALL-FA.txt'].replace(old.encode(),new.encode())
+  old='برای سامانه نصب‌شده از مسیر به‌روزرسانی نسل دوم و بسته امضاشده سازگار استفاده کنید، نه ZIP نصب اولیه. ابتدا نسخه و وضعیت سلامت را بررسی و نسخه پشتیبان مستقل تهیه کنید.'
+  new='در مدیریت، یک ZIP امضاشده سازگار انتخاب و نصب را تأیید کنید؛ مراحل فنی و نقطه بازگشت خودکارند. برای نگهداری مستقل به update.php بروید و فقط یک بار در هر نشست کوتاه‌مدت کلید نجات را وارد کنید. گزارش پالایش‌شده، تعمیر سازگار و پشتیبان اضطراری همان‌جا در دسترس‌اند. پشتیبان محلی در موعد مقرر هنگام مراجعه مدیر بررسی می‌شود؛ بدون درخواست یا زمان‌بندی میزبان اجرا نمی‌شود.'
+  assert files['guide.php'].count(old.encode())==1;files['guide.php']=files['guide.php'].replace(old.encode(),new.encode()).replace(b'Control V2</span>',b'Control V3</span>')
  a=b"define('SZ_SCHEMA_TABLES',$tables);";assert files['setup.php'].count(a)==1
  files['setup.php']=files['setup.php'].replace(a,b"if(($m['control_profile']??null)!=='versioned-v3')throw new RuntimeException('invalid_package');define('SZ_CONTROL_PROFILE','versioned-v3');"+a)
 # Pin fallback error-screen styles without depending on Sodium or reading unsigned metadata.

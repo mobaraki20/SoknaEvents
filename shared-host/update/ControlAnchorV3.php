@@ -117,6 +117,82 @@ final class ControlAnchor {
   $cfg=$this->cfg();if(($cfg['origin']??null)!==$origin||($cfg['prefix']??null)!==$prefix)self::fail('control unavailable');$gate=self::json(self::read($this->root.'/update-recovery.json',1024));if(preg_match('/^[a-f0-9]{64}$/D',$token)&&is_string($gate['sha256']??null)&&hash_equals($gate['sha256'],hash('sha256',$token)))return;
   $h=self::lock($this->root,'update-attempts',true);try{$raw=stream_get_contents($h,1024);$a=json_decode($raw?:'{}',true);$now=time();$start=$a['start']??0;$n=$a['n']??0;if(!is_int($start)||!is_int($n)||$start>$now||$now-$start>=300){$start=$now;$n=0;}if($n>=5)self::fail('rate limited');rewind($h);ftruncate($h,0);fwrite($h,json_encode(['start'=>$start,'n'=>$n+1],JSON_THROW_ON_ERROR));fflush($h);}finally{fclose($h);}self::fail('unauthorized');
  }
+ /** A short independent session wraps the existing 256-bit gate, not the
+  * application account. No recovery key, DB credential or reusable verifier
+  * is sent to the browser. The immutable anchor can authenticate even if the
+  * selected control or application is corrupt. */
+ private ?string $rescueCsrfValue=null;
+ private function rescueRoute():array{
+  [$origin,$prefix]=\sokna_route();$cfg=$this->cfg();$entry=basename($_SERVER['SCRIPT_FILENAME']??'');
+  if(!in_array($entry,['update.php','emergency.php'],true)||($_SERVER['SCRIPT_NAME']??'')!==$prefix.'/'.$entry||realpath($_SERVER['SCRIPT_FILENAME']??'')!==($_SERVER['SCRIPT_FILENAME']??'')||($cfg['origin']??null)!==$origin||($cfg['prefix']??null)!==$prefix)self::fail('control unavailable');
+  return [$origin,$prefix];
+ }
+ private function rescueOpen(bool $login):array{
+  [$origin,$prefix]=$this->rescueRoute();$dir=$this->root.'/rescue-sessions';$name=($prefix===''?'__Host-':'__Secure-').'sokna-rescue-'.substr(hash('sha256',$origin.$prefix),0,20);
+  if(!$login&&!is_string($_COOKIE[$name]??null))self::fail('unauthorized');
+  if($login&&!file_exists($dir)&&!is_link($dir)){if(!@mkdir($dir,0700)&&!is_dir($dir))self::fail('session unavailable');}
+  self::dir($dir);if(session_status()!==PHP_SESSION_NONE)self::fail('session unavailable');
+  foreach(['session.save_handler'=>'files','session.use_strict_mode'=>'1','session.use_only_cookies'=>'1','session.use_trans_sid'=>'0','session.gc_maxlifetime'=>'3600'] as $k=>$v){if((string)ini_get($k)!==$v&&ini_set($k,$v)===false)self::fail('session unavailable');if((string)ini_get($k)!==$v)self::fail('session unavailable');}
+  session_save_path($dir);session_name($name);session_cache_limiter('');
+  if(!session_set_cookie_params(['lifetime'=>0,'path'=>$prefix.'/','domain'=>'','secure'=>true,'httponly'=>true,'samesite'=>'Strict'])||!session_start())self::fail('session unavailable');
+  return [$origin,$prefix,$name];
+ }
+ private function rescueVerifier():string{return hash('sha256',self::read($this->root.'/update-recovery.json',1024));}
+ public function rescueLogin(#[\SensitiveParameter] string $key):void{
+  [$origin,$prefix]=$this->rescueRoute();if(($_SERVER['REQUEST_METHOD']??'')!=='POST'||($_SERVER['HTTP_ORIGIN']??'')!==$origin)self::fail('origin');
+  $this->authorize($key,$origin,$prefix);$this->rescueOpen(true);
+  try{if(!session_regenerate_id(true))self::fail('session unavailable');$now=time();$_SESSION=['format'=>1,'issued'=>$now,'last'=>$now,'csrf'=>bin2hex(random_bytes(32)),'verifier'=>$this->rescueVerifier()];}finally{session_write_close();}
+ }
+ public function rescueSession(?string $presented=null,bool $mutation=false,bool $logout=false):string{
+  [$origin,$prefix]=$this->rescueRoute();if($mutation&&(($_SERVER['REQUEST_METHOD']??'')!=='POST'||($_SERVER['HTTP_ORIGIN']??'')!==$origin))self::fail('origin');
+  [,, $name]=$this->rescueOpen(false);try{$s=$_SESSION;$now=time();$csrf=$s['csrf']??null;
+   if(($s['format']??null)!==1||!is_int($s['issued']??null)||!is_int($s['last']??null)||$s['issued']>$s['last']||$s['last']>$now||$now-$s['last']>=900||$now-$s['issued']>=3600||!is_string($csrf)||!preg_match('/^[a-f0-9]{64}$/D',$csrf)||!is_string($s['verifier']??null)||!hash_equals($this->rescueVerifier(),$s['verifier'])){$_SESSION=[];session_destroy();self::fail('unauthorized');}
+   if($mutation&&(!is_string($presented)||!hash_equals($csrf,$presented)))self::fail('csrf');
+   if($logout){$_SESSION=[];session_destroy();setcookie($name,'',['expires'=>1,'path'=>$prefix.'/','domain'=>'','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);}else $_SESSION['last']=$now;
+   return $csrf;
+  }finally{if(session_status()===PHP_SESSION_ACTIVE)session_write_close();}
+ }
+ public function rescueCsrf():?string{return $this->rescueCsrfValue;}
+ public function rescueRoutine(string $action,?string $archive=null):array{
+  if(!in_array($action,['status','inspect','start','next','cancel'],true)||basename($_SERVER['SCRIPT_FILENAME']??'')!=='update.php')self::fail('request');
+  $this->rescueCsrfValue=$this->rescueSession($_SERVER['HTTP_X_CSRF_TOKEN']??null,$action!=='status');
+  if(!defined('SOKNA_INDEPENDENT_ROUTINE'))define('SOKNA_INDEPENDENT_ROUTINE',1);
+  try{return $this->run('routine-'.$action,$archive);}finally{$this->rescueCsrfValue=null;}
+ }
+ /** This is a fixed, bounded fallback. It exposes no raw exception, credential,
+  * host path, customer data or raw JSON. A report never performs repair. */
+ public function rescueReport(bool $full=true):array{
+  $this->rescueSession();$report=['format'=>'sokna-events-support-v1','generated_at'=>gmdate('c'),'php'=>PHP_VERSION,'sapi'=>PHP_SAPI,'extensions'=>[],'limits'=>[],'disk_free_bytes'=>null,'control'=>null,'product'=>null,'database'=>['reachable'=>false,'fingerprint'=>null,'contract_verified'=>false],'backup'=>['worker_status'=>'unknown','last_run_at'=>null,'latest_compatible'=>null,'scope'=>'local; offsite requires separate verified export']];
+  foreach(['pdo_mysql','sodium','session','fileinfo','gd','mbstring','openssl','zip','curl'] as $e)$report['extensions'][$e]=extension_loaded($e);
+  foreach(['upload_max_filesize','post_max_size','memory_limit','max_execution_time','max_input_time'] as $k){$v=(string)ini_get($k);$report['limits'][$k]=preg_match('/^-?[0-9]+[KMG]?$/iD',$v)?$v:null;}
+  $free=@disk_free_space($this->root);if($free!==false)$report['disk_free_bytes']=(int)$free;
+  $cfg=$this->cfg();$s=$this->state();$ok=false;try{$ok=$this->verify($s['active'])['sequence']===$s['sequence'];}catch(\Throwable){}
+  $c=['control_protocol'=>3,'control_sequence'=>$s['sequence'],'control_high_water'=>$s['high_water'],'control_phase'=>$s['phase'],'control_active'=>$s['active'],'control_previous'=>$s['previous'],'control_candidate'=>$s['candidate'],'control_files_verified'=>$ok,'control_recovery_recorded'=>$s['recovery']!==null];$report['control']=$c;
+  $a=['phase'=>'unknown','current'=>null,'previous'=>null,'candidate'=>null,'migration_phase'=>null,'migration_next'=>null,'recovery_recorded'=>false,'current_files_verified'=>false];
+  try{$raw=$this->appStatus();foreach(['current','previous','candidate'] as $k){if($raw[$k]!==null)self::id($raw[$k]);$a[$k]=$raw[$k];}if(!in_array($raw['phase'],['ready','staged','probing','migration_pending','recovery_required'],true))self::fail('control state');$a['phase']=$raw['phase'];if(in_array($raw['migration_phase'],['checkpoint','ddl_intent','schema_complete'],true))$a['migration_phase']=$raw['migration_phase'];if(is_int($raw['migration_next'])&&$raw['migration_next']>=0)$a['migration_next']=$raw['migration_next'];$a['recovery_recorded']=$raw['recovery_recorded']===true;}catch(\Throwable){$a=['phase'=>'unknown','current'=>null,'previous'=>null,'candidate'=>null,'migration_phase'=>null,'migration_next'=>null,'recovery_recorded'=>false,'current_files_verified'=>false];}
+  $report['product']=$a;$report['chain_pending']=true;$report['last_chain_result']='unknown';try{$f=$this->root.'/routine-cumulative.json';$r=(!file_exists($f)&&!is_link($f))?null:self::json(self::read($f,65536));$report['chain_pending']=$r!==null&&($r['outcome']??null)===null;$report['last_chain_result']=$r===null?'none':(in_array($r['outcome']??null,['complete','cancelled'],true)?$r['outcome']:'pending');}catch(\Throwable){}
+  $report['product']['schema']=preg_match('/^[a-f0-9]{64}$/D',$cfg['schema']??'')?$cfg['schema']:null;
+  try{$pdo=$this->db($cfg);$report['database']['reachable']=true;$report['database']['fingerprint']=$this->fingerprint($pdo);}catch(\Throwable){}
+  if($c['control_files_verified']&&$c['control_phase']==='ready')try{
+   $dir=$this->activeDir();require_once $dir.'/Slots.php';require_once $dir.'/FixedGate.php';$g=(new FixedGate($this->root))->status();
+   $report['product']['current_files_verified']=$g['current_files_verified'];
+   foreach(['current_identity','candidate_identity','previous_identity'] as $n){$v=$g[$n]??null;if(is_array($v))$report['product'][$n]=array_intersect_key($v,array_flip(['product_version','build_id']));}
+   if($g['current_files_verified']&&$g['phase']==='ready'){$core=(new Slots($this->root))->activeCore();require_once $core.'/TransactionCore.php';require_once $core.'/Installer.php';\SoknaEvents\Install\Installer::installedConnection($cfg,$core.'/schema.sql');$report['database']['contract_verified']=true;}
+  }catch(\Throwable){}
+  try{$w=self::json(self::read($this->root.'/backup-worker.json',16384));if(in_array($w['status']??null,['running','interrupted','busy','failed','not_due','completed'],true))$report['backup']['worker_status']=$w['status'];if(is_int($w['last_run_at']??null)&&$w['last_run_at']<=time())$report['backup']['last_run_at']=$w['last_run_at'];}catch(\Throwable){}
+  if(!$full)return $report;
+  try{$store=$this->root.'/backups';self::dir($store);$v=self::json(self::read($this->root.'/backup-vault.json',1024));if(!is_string($v['id']??null)||!preg_match('/^[a-f0-9]{64}$/D',$v['id'])||!is_string($v['password']??null)||hash('sha256',$v['password'])!==$v['id'])self::fail('backup vault');$rows=[];$count=0;foreach(new \DirectoryIterator($store) as $entry){if(++$count>4096)self::fail('backup inventory limit');$n=$entry->getFilename();if(!preg_match('/^sokna-backup-[a-f0-9]{32}\.skb\.json$/D',$n))continue;try{$r=self::json(self::read($store.'/'.$n,16384));if(($r['kind']??null)==='automatic'&&($r['verified']??null)===true&&($r['vault_id']??null)===$v['id']&&($r['schema']??null)===$cfg['schema']&&($r['name']??null)===substr($n,0,-5)&&is_int($r['created_at']??null)&&$r['created_at']<=time()&&preg_match('/^[a-f0-9]{64}$/D',$r['sha256']??''))$rows[]=$r;}catch(\Throwable){}}
+   usort($rows,fn($a,$b)=>$b['created_at']<=>$a['created_at']);foreach(array_slice($rows,0,3) as $r){$f=$store.'/'.$r['name'];if(is_file($f)&&!is_link($f)&&realpath($f)===$f&&(fileperms($f)&0077)===0&&filesize($f)===($r['bytes']??null)&&hash_file('sha256',$f)===$r['sha256']){$report['backup']['latest_compatible']=['created_at'=>$r['created_at'],'bytes'=>$r['bytes'],'sha256'=>$r['sha256'],'archive_hash_verified'=>true];break;}}
+  }catch(\Throwable){}
+  return $report;
+ }
+ /** A fallback control step can only act on the exact observed checkpoint.
+  * Both the existing anchor lock and runtime lock remain authoritative. */
+ public function rescueControl(string $action,?string $archive,array $expected):array{
+  if(!in_array($action,['control-stage','control-prepare','control-probe','control-rollback','control-abort','rollback'],true))self::fail('request');
+  $this->rescueSession($_SERVER['HTTP_X_CSRF_TOKEN']??null,true);
+  return $this->run($action,$archive,$expected);
+ }
  public function status():array{
   $s=$this->state();$ok=false;try{$ok=$this->verify($s['active'])['sequence']===$s['sequence'];}catch(Throwable){}
   $app=$this->appStatus();$cfg=$this->cfg();
@@ -151,16 +227,17 @@ final class ControlAnchor {
      // No active-slot classes were loaded in this request. A signed but faulty candidate
      // cannot be published merely by having a syntactically valid manifest.
      require_once $v['dir'].'/Dispatch.php';foreach(['Dispatch.php'=>Dispatch::class,'FixedGate.php'=>FixedGate::class,'Slots.php'=>Slots::class,'MigrationJournal.php'=>MigrationJournal::class] as $file=>$class){if(!class_exists($class,false)||(new \ReflectionClass($class))->getFileName()!==$v['dir'].'/'.$file)self::fail('control probe');}
-     if(!is_callable([Dispatch::class,'run']))self::fail('control probe');$health=(new FixedGate($this->root))->status();if(($health['current_files_verified']??null)!==true||($health['current']??null)!==$app['state']['current']||($health['migration_phase']??null)!==null)self::fail('control probe');
+     if(!is_callable([Dispatch::class,'run'])||!defined(Dispatch::class.'::RESCUE_SESSION_ABI')||Dispatch::RESCUE_SESSION_ABI!==1||!is_callable([Dispatch::class,'routinePage']))self::fail('control probe');$health=(new FixedGate($this->root))->status();if(($health['current_files_verified']??null)!==true||($health['current']??null)!==$app['state']['current']||($health['migration_phase']??null)!==null)self::fail('control probe');
      [$p,$core,$pay,$seats]=$this->loadApp($v['dir'],$app);if(MigrationJournal::fingerprint($p)!==$s['guard']['db'])self::fail('control fingerprint ABI');$g=new \SoknaEvents\SharedHost\TransactionCore($p,$pay,$seats);$p->exec('SET TRANSACTION READ ONLY');$p->beginTransaction();try{if(!isset($g->publishedBrand()['display_name'])||!is_array($g->publishedEvents())||(int)$p->query('SELECT COUNT(*) FROM users')->fetchColumn()<1)self::fail('control probe');$p->rollBack();}finally{if($p->inTransaction())$p->rollBack();}
      if($this->guard($this->app())!==$s['guard'])self::fail('control checkpoint');$s['previous']=$s['active'];$s['active']=$s['candidate'];$s['sequence']=$v['sequence'];$s['candidate']=null;$s['phase']='ready';$this->save($s);$this->prune($s);
     }else self::fail('invalid action');
  }
  /** One authenticated invocation per fresh PHP request. Normal app dispatch is serialized
   * with control selection; the existing Dispatch acquires its own runtime lock. */
- public function run(string $action,?string $archive=null):array{
+ public function run(string $action,?string $archive=null,?array $expectedRescue=null):array{
   $serial=self::lock($this->root,'control-anchor.lock',true);
   try{
+   if($expectedRescue!==null){$s=$this->state();$a=$this->appStatus();$expected=['control_phase'=>$s['phase'],'control_active'=>$s['active'],'control_candidate'=>$s['candidate'],'control_high_water'=>$s['high_water'],'current'=>$a['current'],'phase'=>$a['phase'],'candidate'=>$a['candidate']];if($expected!==$expectedRescue)self::fail('routine changed');}
    if(!str_starts_with($action,'control-')){
     if($action==='status'&&$this->state()['phase']!=='ready')return $this->appStatus()+$this->status();
     $routine=str_starts_with($action,'routine-');$dir=$routine?$this->routineDir():$this->activeDir();
@@ -168,7 +245,7 @@ final class ControlAnchor {
     // two sets of PHP classes). Its routine path still authenticates manager,
     // CSRF, exact receipt and real phase before it can call advanceCombined.
     if($action==='routine-next'&&($_POST['phase']??null)==='control-probe'){$r=$this->pendingCombined();$s=$this->state();if($r===null||($r['id']??null)!==($_POST['job']??null)||$s['phase']!=='prepared'||($r['control']['manifest_sha256']??null)!==$s['candidate']||($r['control_origin']['active']??null)!==$s['active'])self::fail('routine changed');$dir=$this->candidate($s,$this->app())['dir'];}
-    require_once $dir.'/Dispatch.php';$this->insideRoutine=$action==='routine-next';try{return Dispatch::run($this->root,$action,$archive,$this)+$this->status();}finally{$this->insideRoutine=false;}
+    require_once $dir.'/Dispatch.php';$this->insideRoutine=$action==='routine-next';try{$result=Dispatch::run($this->root,$action,$archive,$this);$status=$this->status();if(isset($result['routine']))$result['routine']['control']=['protocol'=>$status['control_protocol'],'sequence'=>$status['control_sequence'],'verified'=>$status['control_files_verified']];return $result+$status;}finally{$this->insideRoutine=false;}
    }
    $lock=self::runtimeLock($this->root,true);
    try{

@@ -51,7 +51,7 @@ final class BackupWorker {
   try{$vault=self::vault($root,false);foreach($rows as $r)if($r['kind']==='automatic'&&($r['schema']??null)===$schema&&($r['vault_id']??null)===$vault['id']){$available=true;break;}}catch(RuntimeException){}
   if(!$available)$s['worker_active']=false;
   $post=null;try{$post=self::postMigrationReceipt($root,$cfg,false);}catch(RuntimeException){}
-  return $s+['post_migration_export_available'=>$post!==null,'post_migration_created_at'=>$post['created_at']??null,'worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>$available,'last_portable'=>$portable,'offsite_confirmation'=>$offsite];
+  return $s+['request_trigger_available'=>defined('SOKNA_REQUEST_BACKUP')&&SOKNA_REQUEST_BACKUP===1,'post_migration_export_available'=>$post!==null,'post_migration_created_at'=>$post['created_at']??null,'worker_status'=>$worker['status']??'unknown','count'=>count($rows),'automatic_export_available'=>$available,'last_portable'=>$portable,'offsite_confirmation'=>$offsite];
  }
  /** A killed process cannot execute catch/finally. A durable running marker
   * is interrupted only when its private worker lock is demonstrably free.
@@ -89,8 +89,9 @@ final class BackupWorker {
    Maintenance::privateDir($work);$st=lstat($work);
    if(!$st||($st['mode']&0170000)!==0040000||(string)$st['dev']!==$m['device']||(string)$st['ino']!==$m['inode']||(string)$st['uid']!==$m['owner'])throw new RuntimeException('worker scratch identity');
    $tables=[...BusinessSnapshot::TABLES,'payment_intents','payment_observations','ticket_sms_attempts','venue_layouts','event_seating','seat_allocations','contact_profiles','contact_reservations'];
+   $schema=file_get_contents(__DIR__.'/schema.sql');if(!is_string($schema))throw new RuntimeException('worker scratch schema');preg_match_all('/^CREATE TABLE (ext_[a-z0-9_]{1,58}) \(/m',$schema,$m);$tables=array_values(array_unique([...$tables,...$m[1]]));if(count($tables)>256)throw new RuntimeException('worker scratch entries');
    $allowed=['payload.zip','backup.skb','verify.zip','keys.json',...array_map(fn($t)=>$t.'.rows',$tables)];
-   $entries=scandir($work);if($entries===false||count($entries)>64)throw new RuntimeException('worker scratch entries');
+   $entries=scandir($work);if($entries===false||count($entries)>264)throw new RuntimeException('worker scratch entries');
    foreach($entries as $n){if($n==='.'||$n==='..')continue;$p=$work.'/'.$n;clearstatcache(true,$p);$f=lstat($p);
     // libzip may leave its own same-directory temporary archive at close.
     $recognized=in_array($n,$allowed,true)||preg_match('/^payload\.zip\.[A-Za-z0-9]{6}$/D',$n)===1;
@@ -116,7 +117,18 @@ final class BackupWorker {
    if(!unlink($path.'.json')||!unlink($q))throw new RuntimeException('backup retention');
   }
  }
- /** Run from private CLI only. No shell, database root, external credentials or network. */
+ /** A successful manager session request may trigger this same worker.
+  * Cheap due check only; actual encrypted bytes and vault are verified by run().
+  * A quiet host cannot execute PHP without a request or host scheduler. */
+ public static function requestDue(string $root):bool{
+  try{$w=self::workerHeartbeat($root);$now=time();if(is_int($w['last_run_at']??null)&&$w['last_run_at']<=$now&&$now-$w['last_run_at']<300)return false;
+   $cfg=(new Installer($root))->readPrivate('config.json');$v=self::read($root.'/backup-vault.json');
+   foreach(self::inventory($root) as $r)if($r['kind']==='automatic'&&($r['schema']??null)===$cfg['schema']&&is_string($v['id']??null)&&($r['vault_id']??null)===$v['id']&&$now-$r['created_at']<BackupPolicy::INTERVAL)return false;
+   return true;
+  }catch(Throwable){return false;}
+ }
+ /** Run from private CLI or an authenticated, due request after the runtime
+  * lock is promoted and the active core is rechecked. No external credentials. */
  public static function run(string $root,$ownedRuntimeLock=null):string{
   Maintenance::privateDir($root);$file=$root.'/backup-worker.lock';if(is_link($file))throw new RuntimeException('worker lock');
   $old=umask(0077);try{$worker=fopen($file,'c+b');}finally{umask($old);}

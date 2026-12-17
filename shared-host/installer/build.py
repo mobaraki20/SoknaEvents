@@ -173,7 +173,7 @@ if control_profile in ("versioned-v2","versioned-v3"):
  shutil.copyfile(Path("shared-host/update/ControlAnchorV3.php" if v3 else "shared-host/update/ControlAnchor.php"),control/"ControlAnchor.php")
  if v3:
   shutil.copyfile(Path("shared-host/update/EmergencyExportV3.php"),control/"EmergencyExport.php")
-  p=web/"update.php";g=p.read_text();a="2 / <?=ue((string)$result['control_sequence'])?>";assert g.count(a)==1;g=g.replace(a,"<?=ue((string)($result['control_protocol']??2))?> / <?=ue((string)$result['control_sequence'])?>");p.write_text(g)
+  shutil.copyfile(ins/"update-v3.php",web/"update.php")
   p=web/"emergency.php";g=p.read_text();a="['pinned','automatic','control','post-migration']";assert g.count(a)==1;g=g.replace(a,"['pinned','automatic','control','post-migration','chain']");a='<option value="post-migration"';assert g.count(a)==1;g=g.replace(a,"""<option value="chain" <?=$selected==='chain'?'selected':''?>>نقطهٔ اصلی پیش از کل زنجیره</option>"""+a);p.write_text(g)
  (private/"control-releases").mkdir(mode=0o700)
  names=["Dispatch.php","FixedGate.php","MigrationJournal.php","Slots.php"]
