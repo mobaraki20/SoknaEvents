@@ -163,7 +163,7 @@ MAINTENANCE_TREE = '118255798d671553f8d3c5b571a2284134abea9a'
 MAINTENANCE_PACKAGE = '3060abf067550775fa36dbd6a7b957d613cf7562c21dd8bb0131ef11b7152805'
 MAINTENANCE_CATALOG = '2e1db9b8316af230eeea190ca5776fb0c5230bce6dba8f1fdd1b961f63095c68'
 MAINTENANCE_ENGINE = {'mysql': {'artifact_id': 17066316217, 'artifact_sha256': '133fb83a464a85d991622930a0a028fe0f5e9995fc3136343cc64bb67e68f452', 'receipt_sha256': '590221c99ac65f171e1e3ffe9322dfbbad09f97a88b99225e1a9ba02bf79730b'}, 'mariadb': {'artifact_id': 17066521372, 'artifact_sha256': 'a1a5783a3134a271a02e0f09cc1fe1cc18a2e358f1ccd399248698540823d8fb', 'receipt_sha256': 'c57f65dd79d76c5204f326d7342ffc4dfbe9b8689abbfc68f9b489e640b30ee6'}}
-MAINTENANCE_DECISION_SHA = None  # Fail closed until an independent exact decision is pinned.
+MAINTENANCE_DECISION_SHA = 'a9effa2da2d8a672fef18d8896376224b0dcbdfd2b51c7b0d67d97b9f8df9d77'  # Independently accepted exact QA bytes, not production authority.
 MAINTENANCE_CHECKS = {'ordinary manager cookie cannot authorize independent maintenance', 'actual encrypted emergency download with broken control', 'standalone control automatically selects signed successor', 'emergency export reuses independent session', 'authenticated request triggers automatic verified backup', 'compatible control rollback preserves high water and durable data', 'ordinary manager sees selected maintenance control identity', 'independent one-time login grants actual automatic routine', 'independent support report safe during control corruption'}
 
 def qualify_control_first(source,maintenance=False):
