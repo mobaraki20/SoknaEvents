@@ -1,21 +1,63 @@
 'use strict';
 function staffTicketToken(value){if(typeof value!=='string')return null;const token=value.trim().toLowerCase();return /^[a-f0-9]{64}$/.test(token)?token:null;}
+// A stalled browser detector must never block the bundled decoder. A late result
+// is ignored; cancellation settles the waiting operation and clears its timer.
+const STAFF_NATIVE_QR_MS=750;
+function staffNativeQR(work,signal){
+ return new Promise((resolve,reject)=>{
+  let settled=false,timer;
+  const finish=(ok,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel);(ok?resolve:reject)(value);};
+  const cancel=()=>finish(false,Error('native-cancelled'));
+  if(signal?.aborted){cancel();return;}
+  signal?.addEventListener('abort',cancel,{once:true});
+  timer=setTimeout(()=>finish(false,Error('native-timeout')),STAFF_NATIVE_QR_MS);
+  Promise.resolve().then(()=>{if(!settled)return work();}).then(value=>finish(true,value),error=>finish(false,error));
+ });
+}
 // Read a customer ticket image locally. The result uses the same server preview as the camera.
-async function staffTicketImage(file){
+async function staffTicketImage(file,signal){
  if(!file||!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size<1||file.size>12*1024*1024)throw Error('image');
  const bitmap=await createImageBitmap(file);try{
+  if(signal?.aborted)return null;
   if(!bitmap.width||!bitmap.height||bitmap.width*bitmap.height>40000000)throw Error('image');
-  try{if(window.BarcodeDetector&&(await window.BarcodeDetector.getSupportedFormats()).includes('qr_code')){const found=await new window.BarcodeDetector({formats:['qr_code']}).detect(bitmap);const token=found.map(x=>staffTicketToken(x.rawValue)).find(Boolean);if(token)return token;}}catch{}
+  try{if(window.BarcodeDetector&&(await staffNativeQR(()=>window.BarcodeDetector.getSupportedFormats(),signal)).includes('qr_code')){const detector=new window.BarcodeDetector({formats:['qr_code']});const found=await staffNativeQR(()=>detector.detect(bitmap),signal);if(signal?.aborted)return null;const token=found.map(x=>staffTicketToken(x.rawValue)).find(Boolean);if(token)return token;}}catch{}
+  if(signal?.aborted)return null;
   if(typeof window.jsQR!=='function')throw Error('decoder');const scale=Math.min(1,1800/Math.max(bitmap.width,bitmap.height)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)throw Error('canvas');ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);try{return staffTicketToken(window.jsQR(ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height,{inversionAttempts:'attemptBoth'})?.data);}finally{canvas.width=canvas.height=0;}
  }finally{bitmap.close();}
 }
 // Prefer native detection. The signed, bundled jsQR decoder covers browsers without it.
 // Pixel buffers stay local; no network, remote code or ticket storage.
 class StaffCamera {
- constructor(video,read,report){this.video=video;this.read=read;this.report=report;this.generation=0;this.stream=null;this.timer=null;this.canvas=null;this.context=null;}
- stop(){++this.generation;clearTimeout(this.timer);this.stream?.getTracks().forEach(t=>t.stop());this.stream=null;this.video.srcObject=null;this.video.hidden=true;if(this.canvas){this.canvas.width=0;this.canvas.height=0;}this.canvas=null;this.context=null;}
- decodeFrame(){const v=this.video;if(v.readyState<2||!v.videoWidth||!v.videoHeight)return null;if(typeof window.jsQR!=='function')throw Error('decoder');if(!this.canvas){this.canvas=document.createElement('canvas');this.context=this.canvas.getContext('2d',{willReadFrequently:true});if(!this.context)throw Error('canvas');}const scale=Math.min(1,800/Math.max(v.videoWidth,v.videoHeight)),w=Math.max(1,Math.round(v.videoWidth*scale)),h=Math.max(1,Math.round(v.videoHeight*scale));if(this.canvas.width!==w||this.canvas.height!==h){this.canvas.width=w;this.canvas.height=h;}this.context.drawImage(v,0,0,w,h);return staffTicketToken(window.jsQR(this.context.getImageData(0,0,w,h).data,w,h,{inversionAttempts:'attemptBoth'})?.data);}
- async start(){this.stop();const g=this.generation;try{if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw Error('unsupported');let detector=null;try{if(window.BarcodeDetector&&(await window.BarcodeDetector.getSupportedFormats()).includes('qr_code'))detector=new window.BarcodeDetector({formats:['qr_code']});}catch{}if(!detector&&typeof window.jsQR!=='function')throw Error('decoder');if(g!==this.generation)return;const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});if(g!==this.generation){stream.getTracks().forEach(t=>t.stop());return;}this.stream=stream;this.video.srcObject=stream;this.video.hidden=false;this.video.muted=true;this.video.playsInline=true;await this.video.play();if(g!==this.generation)return;const tick=async()=>{if(g!==this.generation)return;try{let value=null;if(detector&&this.video.readyState>=2){try{const results=await detector.detect(this.video);value=results.map(x=>staffTicketToken(x.rawValue)).find(Boolean)||null;}catch{detector=null;}}if(g!==this.generation)return;if(!detector)value=this.decodeFrame();if(value){this.stop();this.read(value);return;}this.timer=setTimeout(tick,250);}catch(e){if(g===this.generation){this.stop();this.report(e);}}};tick();}catch(e){if(g===this.generation){this.stop();this.report(e);}}}
+ constructor(video,read,report){this.video=video;this.read=read;this.report=report;this.generation=0;this.stream=null;this.timer=null;this.deadline=null;this.nativeAbort=null;this.canvas=null;this.context=null;}
+ stop(){++this.generation;this.nativeAbort?.abort();this.nativeAbort=null;clearTimeout(this.timer);clearTimeout(this.deadline);this.stream?.getTracks().forEach(t=>t.stop());this.stream=null;this.video.srcObject=null;this.video.hidden=true;if(this.canvas){this.canvas.width=0;this.canvas.height=0;}this.canvas=null;this.context=null;}
+ fail(g,reason){if(g===this.generation){this.stop();this.report(reason);}}
+ decodeFrame(){const v=this.video;if(v.readyState<2||!v.videoWidth||!v.videoHeight)return null;if(typeof window.jsQR!=='function')throw Error('decoder');if(!this.canvas){this.canvas=document.createElement('canvas');this.context=this.canvas.getContext('2d',{willReadFrequently:true});if(!this.context)throw Error('canvas');}const scale=Math.min(1,800/Math.max(v.videoWidth,v.videoHeight)),w=Math.max(1,Math.round(v.videoWidth*scale)),h=Math.max(1,Math.round(v.videoHeight*scale));if(this.canvas.width!==w||this.canvas.height!==h){this.canvas.width=w;this.canvas.height=h;}this.context.drawImage(v,0,0,w,h);return window.jsQR(this.context.getImageData(0,0,w,h).data,w,h,{inversionAttempts:'attemptBoth'})?.data??null;}
+ async start(){
+  this.stop();const g=this.generation;const signal=(this.nativeAbort=new AbortController()).signal;
+  this.deadline=setTimeout(()=>this.fail(g,Error('camera-start-timeout')),30000);
+  try{
+   if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw Error('unsupported');
+   let detector=null;try{if(window.BarcodeDetector&&(await staffNativeQR(()=>window.BarcodeDetector.getSupportedFormats(),signal)).includes('qr_code'))detector=new window.BarcodeDetector({formats:['qr_code']});}catch{}
+   if(!detector&&typeof window.jsQR!=='function')throw Error('decoder');if(g!==this.generation)return;
+   const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
+   if(g!==this.generation){stream.getTracks().forEach(t=>t.stop());return;}
+   this.stream=stream;this.video.srcObject=stream;this.video.hidden=false;this.video.muted=true;this.video.playsInline=true;await this.video.play();if(g!==this.generation)return;
+   clearTimeout(this.deadline);this.deadline=setTimeout(()=>this.fail(g,Error('scan-timeout')),30000);
+   const tick=async()=>{
+    if(g!==this.generation)return;
+    try{
+     let token=null,recognized=false;
+     if(detector&&this.video.readyState>=2){try{const results=await staffNativeQR(()=>detector.detect(this.video),signal);token=results.map(x=>staffTicketToken(x.rawValue)).find(Boolean)||null;recognized=results.some(x=>typeof x.rawValue==='string');}catch{detector=null;}}
+     if(g!==this.generation)return;
+     if(!token&&typeof window.jsQR==='function'){const raw=this.decodeFrame();token=staffTicketToken(raw);recognized=recognized||typeof raw==='string';}
+     else if(!token&&!detector)throw Error('decoder');
+     if(token){this.stop();this.read(token);return;}
+     if(recognized){this.fail(g,Error('not-ticket-qr'));return;}
+     this.timer=setTimeout(tick,250);
+    }catch(e){this.fail(g,e);}
+   };void tick();
+  }catch(e){this.fail(g,e);}
+ }
 }
 
 /* jsQR 1.4.0, Copyright Cosmo Wolfe and contributors.
