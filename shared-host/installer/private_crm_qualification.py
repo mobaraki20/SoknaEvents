@@ -69,6 +69,8 @@ def qualify(source):
     if os.environ.get('SOKNA_FACTORY_CONTROL')=='versioned-v3':
         if os.environ.get('SOKNA_FACTORY_PRIVATE_COMMIT')==CONTROL_FIRST_COMMIT:
             return qualify_control_first(source)
+        if os.environ.get('SOKNA_FACTORY_PRIVATE_COMMIT')==MAINTENANCE_COMMIT:
+            return qualify_control_first(source,maintenance=True)
         return qualify_v3(source)
     require(__debug__, 'optimized Python forbidden')
     require(os.environ.get('SOKNA_FACTORY_OFFLINE')=='YES' and not os.environ.get('GITHUB_ACTIONS') and not os.environ.get('GITHUB_SHA') and not os.environ.get('SOKNA_FACTORY_QA_COMMIT'), 'offline owner-only environment')
@@ -155,22 +157,40 @@ CONTROL_FIRST_CHECKS = {
     'no uncaught JavaScript errors',
     'exact synthetic package bytes unchanged',
 }
-def qualify_control_first(source):
+# Fresh independent maintenance qualification. Preserve all earlier identities.
+MAINTENANCE_COMMIT = '1c58c72180a030fe7779c0b25248f85285390c1e'
+MAINTENANCE_TREE = '118255798d671553f8d3c5b571a2284134abea9a'
+MAINTENANCE_PACKAGE = '3060abf067550775fa36dbd6a7b957d613cf7562c21dd8bb0131ef11b7152805'
+MAINTENANCE_CATALOG = '2e1db9b8316af230eeea190ca5776fb0c5230bce6dba8f1fdd1b961f63095c68'
+MAINTENANCE_ENGINE = {'mysql': {'artifact_id': 17066316217, 'artifact_sha256': '133fb83a464a85d991622930a0a028fe0f5e9995fc3136343cc64bb67e68f452', 'receipt_sha256': '590221c99ac65f171e1e3ffe9322dfbbad09f97a88b99225e1a9ba02bf79730b'}, 'mariadb': {'artifact_id': 17066521372, 'artifact_sha256': 'a1a5783a3134a271a02e0f09cc1fe1cc18a2e358f1ccd399248698540823d8fb', 'receipt_sha256': 'c57f65dd79d76c5204f326d7342ffc4dfbe9b8689abbfc68f9b489e640b30ee6'}}
+MAINTENANCE_DECISION_SHA = None  # Fail closed until an independent exact decision is pinned.
+MAINTENANCE_CHECKS = {'ordinary manager cookie cannot authorize independent maintenance', 'actual encrypted emergency download with broken control', 'standalone control automatically selects signed successor', 'emergency export reuses independent session', 'authenticated request triggers automatic verified backup', 'compatible control rollback preserves high water and durable data', 'ordinary manager sees selected maintenance control identity', 'independent one-time login grants actual automatic routine', 'independent support report safe during control corruption'}
+
+def qualify_control_first(source,maintenance=False):
+    commit,tree,package,source_catalog,engines,decision_sha=(MAINTENANCE_COMMIT,MAINTENANCE_TREE,MAINTENANCE_PACKAGE,MAINTENANCE_CATALOG,MAINTENANCE_ENGINE,MAINTENANCE_DECISION_SHA) if maintenance else (CONTROL_FIRST_COMMIT,CONTROL_FIRST_TREE,CONTROL_FIRST_PACKAGE,CONTROL_FIRST_CATALOG,CONTROL_FIRST_ENGINE,CONTROL_FIRST_DECISION_SHA)
+    archive_prefix='maintenance' if maintenance else 'control-first'
+    decision_file=archive_prefix+'-decision.json'
+    classification='FRESH_CONTROL_V3_INDEPENDENT_MAINTENANCE_EXACT_QA_ACCEPTED_NOT_PRODUCTION' if maintenance else 'FRESH_CONTROL_V3_CONTROL_FIRST_EXACT_QA_ACCEPTED_NOT_PRODUCTION'
+    run_id=49943273475 if maintenance else 49927072374
+    required_checks=CONTROL_FIRST_CHECKS|MAINTENANCE_CHECKS if maintenance else CONTROL_FIRST_CHECKS
+    catalog_count,check_count,anchor_blob=(614,73,'63b1cc2b8ae2acb104e5633f13a0fdb8da945f10') if maintenance else (613,64,'e1850f2812180e92d26cd887c7111189c822ed32')
+    visual_names={'fresh-installed.png','routine-ready.png','routine-confirm.png','routine-complete.png','routine-reduced.png'}
+    if maintenance:visual_names|={'independent-login.png','independent-ready.png','independent-engine-updated.png','independent-fallback.png'}
     require(__debug__, 'optimized Python forbidden')
     require(os.environ.get('SOKNA_FACTORY_OFFLINE')=='YES' and not any(os.environ.get(n) for n in ('GITHUB_ACTIONS','GITHUB_SHA','SOKNA_FACTORY_QA_COMMIT','SOKNA_FACTORY_LOCAL_QA_COMMIT')), 'offline owner-only environment')
-    require(os.environ.get('SOKNA_FACTORY_PRIVATE_COMMIT')==CONTROL_FIRST_COMMIT and os.environ.get('SOKNA_FACTORY_SCHEMA')=='allocation-crm-v7' and os.environ.get('SOKNA_FACTORY_CONTROL')=='versioned-v3' and os.environ.get('SOKNA_INSTALLER_FORMAT')=='standalone-v3' and os.environ.get('SOKNA_TRANSPORT_SOURCE_COMMIT',CONTROL_FIRST_COMMIT)==CONTROL_FIRST_COMMIT,'explicit control-first source and profile')
-    require(isinstance(CONTROL_FIRST_DECISION_SHA,str) and re.fullmatch(r'[a-f0-9]{64}',CONTROL_FIRST_DECISION_SHA),'independent control-first decision not pinned')
+    require(os.environ.get('SOKNA_FACTORY_PRIVATE_COMMIT')==commit and os.environ.get('SOKNA_FACTORY_SCHEMA')=='allocation-crm-v7' and os.environ.get('SOKNA_FACTORY_CONTROL')=='versioned-v3' and os.environ.get('SOKNA_INSTALLER_FORMAT')=='standalone-v3' and os.environ.get('SOKNA_TRANSPORT_SOURCE_COMMIT',commit)==commit,'explicit control-first source and profile')
+    require(isinstance(decision_sha,str) and re.fullmatch(r'[a-f0-9]{64}',decision_sha),'independent control-first decision not pinned')
     root=Path(os.environ['SOKNA_FACTORY_PRIVATE_CRM_DIR'])
     require(root.is_dir() and not root.is_symlink() and root.stat().st_mode&0o077==0,'private input directory')
-    pins={'source-git-tree.txt':CONTROL_FIRST_CATALOG,'owner-baseline.zip':PINS['owner-baseline.zip'],'control-first-decision.json':CONTROL_FIRST_DECISION_SHA}
-    pins.update({f'control-first-{engine}.zip':v['artifact_sha256'] for engine,v in CONTROL_FIRST_ENGINE.items()})
+    pins={'source-git-tree.txt':source_catalog,'owner-baseline.zip':PINS['owner-baseline.zip'],decision_file:decision_sha}
+    pins.update({f'{archive_prefix}-{engine}.zip':v['artifact_sha256'] for engine,v in engines.items()})
     data={}
     for n,h in pins.items():
         p=root/n
         require(p.is_file() and not p.is_symlink(),'missing or linked input '+n)
         data[n]=p.read_bytes();require(sha(data[n])==h,'pinned control-first input '+n)
-    expected={'classification':'FRESH_CONTROL_V3_CONTROL_FIRST_EXACT_QA_ACCEPTED_NOT_PRODUCTION','source_commit':CONTROL_FIRST_COMMIT,'source_tree':CONTROL_FIRST_TREE,'source_catalog_sha256':CONTROL_FIRST_CATALOG,'run_id':49927072374,'package_sha256':CONTROL_FIRST_PACKAGE,'schema_sha256':SCHEMA,'schema_tables':33,'control_profile':'versioned-v3','engines':CONTROL_FIRST_ENGINE,'production_authorized':False}
-    require(json.loads(data['control-first-decision.json'])==expected,'exact independent control-first QA decision')
+    expected={'classification':classification,'source_commit':commit,'source_tree':tree,'source_catalog_sha256':source_catalog,'run_id':run_id,'package_sha256':package,'schema_sha256':SCHEMA,'schema_tables':33,'control_profile':'versioned-v3','engines':engines,'production_authorized':False}
+    require(json.loads(data[decision_file])==expected,'exact independent control-first QA decision')
     source=Path(source).resolve()
     delta=FACTORY_DELTA|{'shared-host/installer/private_crm_qualification.py'}
     seen=set()
@@ -181,23 +201,25 @@ def qualify_control_first(source):
         if n in delta:continue
         p=source/n;require(p.is_file() and p.resolve()==p and not p.is_symlink(),'source file '+n)
         b=p.read_bytes();require(hashlib.sha1(f'blob {len(b)}\0'.encode()+b).hexdigest()==digest,'source mismatch '+n)
-    require(len(seen)==613,'complete source catalog')
+    require(len(seen)==catalog_count,'complete source catalog')
     raw=None
-    for engine,pin in CONTROL_FIRST_ENGINE.items():
-        f=unzip(data[f'control-first-{engine}.zip'])
-        require(sha(f['setup-v3.zip'])==CONTROL_FIRST_PACKAGE and sha(f['receipt.json'])==pin['receipt_sha256'],'exact native evidence members '+engine)
+    for engine,pin in engines.items():
+        f=unzip(data[f'{archive_prefix}-{engine}.zip'])
+        require(sha(f['setup-v3.zip'])==package and sha(f['receipt.json'])==pin['receipt_sha256'],'exact native evidence members '+engine)
         if raw is not None:require(raw==f['setup-v3.zip'],'same exact installer on both engines')
         raw=f['setup-v3.zip']
         receipt=json.loads(f['receipt.json']);checks=receipt['checks'];runtime=receipt['runtime']
-        require(receipt['classification']=='FRESH_CONTROL_V3_NATIVE_QA_PASS' and receipt['source_commit']==CONTROL_FIRST_COMMIT and receipt['package_sha256']==CONTROL_FIRST_PACKAGE and receipt['control_profile']=='versioned-v3' and receipt['schema_tables']==33 and receipt['engine']==engine and receipt['error'] is None and receipt['production_authorized'] is False,'native exact receipt '+engine)
+        require(receipt['classification']=='FRESH_CONTROL_V3_NATIVE_QA_PASS' and receipt['source_commit']==commit and receipt['package_sha256']==package and receipt['control_profile']=='versioned-v3' and receipt['schema_tables']==33 and receipt['engine']==engine and receipt['error'] is None and receipt['production_authorized'] is False,'native exact receipt '+engine)
         require(runtime['sapi']=='litespeed' and re.fullmatch(r'8\.3\.[0-9]+',runtime['php']) and 'litespeed' in runtime['server'].lower(),'native PHP runtime '+engine)
-        require(isinstance(checks,list) and len(checks)==len(set(checks))==64 and CONTROL_FIRST_CHECKS<=set(checks),'complete semantic checks '+engine)
+        require(isinstance(checks,list) and len(checks)==len(set(checks))==check_count and required_checks<=set(checks),'complete semantic checks '+engine)
         rec=receipt['recovery_evidence'];require(isinstance(rec,dict) and set(rec)=={'schema','source_sha256','sha256'} and rec['schema']=='59b022b5659a094df7b0edd3acc897e0ad416deae97b2678ea295886c13f57af' and all(re.fullmatch(r'[a-f0-9]{64}',v) for v in rec.values()),'actual independent recovery '+engine)
-        visuals=receipt['visual'];require(len(visuals)==5 and {v['name'] for v in visuals}=={'fresh-installed.png','routine-ready.png','routine-confirm.png','routine-complete.png','routine-reduced.png'} and all(sha(f[v['name']])==v['sha256'] for v in visuals),'exact browser evidence '+engine)
+        visuals=receipt['visual'];require(len(visuals)==len(visual_names) and {v['name'] for v in visuals}==visual_names and all(sha(f[v['name']])==v['sha256'] for v in visuals),'exact browser evidence '+engine)
     qa,qo,qi,qm=signed_zip(raw);_,_,oi,_=signed_zip(data['owner-baseline.zip'])
-    require(qo['source_commit']==qo['transport_source_commit']==CONTROL_FIRST_COMMIT and qo['schema_sha256']==SCHEMA and qo['schema_tables']==33 and qo['control_profile']==qm['control_profile']=='versioned-v3' and qm['factory_profile']=='disposable-ci-v1' and qm['schema_profile']=='allocation-crm-v7','qualified native control-first product')
+    require(qo['source_commit']==qo['transport_source_commit']==commit and qo['schema_sha256']==SCHEMA and qo['schema_tables']==33 and qo['control_profile']==qm['control_profile']=='versioned-v3' and qm['factory_profile']=='disposable-ci-v1' and qm['schema_profile']=='allocation-crm-v7','qualified native control-first product')
     require(sha(qi['private/core/schema.sql'])==SCHEMA and len(re.findall(rb'^CREATE TABLE ',qi['private/core/schema.sql'],re.M))==33 and json.loads(qi['private/control-state.json'])['format']==3 and json.loads(qi['private/control-baseline.json'])['format']==3,'exact schema and control')
-    anchor=qi['private/control/ControlAnchor.php'];require(hashlib.sha1(f'blob {len(anchor)}\0'.encode()+anchor).hexdigest()=='e1850f2812180e92d26cd887c7111189c822ed32' and b'COMBINED_PRE_CONTROL_ABI=1' in anchor,'exact immutable control-first anchor')
+    anchor=qi['private/control/ControlAnchor.php'];require(hashlib.sha1(f'blob {len(anchor)}\0'.encode()+anchor).hexdigest()==anchor_blob and b'COMBINED_PRE_CONTROL_ABI=1' in anchor,'exact immutable control-first anchor')
+    if maintenance:
+        require(b'function rescueSession(' in anchor and b'RESCUE_SESSION_ABI=1' in qi['private/control/Dispatch.php'] and b'function requestDue(' in qi['private/core/BackupWorker.php'] and b'rescueRoutine' in qi['web/update.php'],'independent maintenance and request-driven recovery ABI')
     pk=oi['private/release-trust.pub'];require(sha(base64.b64decode(pk,validate=True))==TRUST and pk.decode()==os.environ.get('SOKNA_UPDATE_PUBLIC_KEY') and pk!=qi['private/release-trust.pub'],'existing owner trust, not synthetic')
     return {'qa':qa,'outer':qo,'inner':qi,'manifest':qm,'owner_pk':pk,'owner_recovery':oi['private/update-recovery.json']}
 
