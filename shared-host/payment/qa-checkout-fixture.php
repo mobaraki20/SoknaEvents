@@ -24,6 +24,9 @@ if($seatMode){
  $c->venueAttach($actor,'1',['event'=>$event,'version'=>$v++,'venue'=>$id(100),'revision'=>1,'base'=>$base,'rules'=>[['target'=>'seat:'.$id(103),'type'=>$low]],'key'=>$key()]);$places=['seat:'.$id(103),'seat:'.$id(104),'seat:'.$id(105),'seat:'.$id(108),'seat:'.$id(109)];
 }
 foreach(['schedule','open','publish'] as $action)$c->eventAction($actor,'1',$event,$v++,$action);
+// SE-PAM: only this disposable seat-sale event admits during the browser test.
+// Real DB clock; leave purchase windows and other fixtures unchanged.
+if($seatMode){$q=$db->prepare('UPDATE events SET admission_from=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE WHERE id=?');$q->execute([$event]);if($q->rowCount()!==1)throw new RuntimeException('fixture admission window');}
 $large=null;$largePlaces=[];$reader=null;$smsEvent=null;$smsType=null;
 if($seatMode){
  $large=$id(200);$rows=[];
