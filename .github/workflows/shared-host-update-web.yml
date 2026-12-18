@@ -193,9 +193,14 @@ jobs:
           vault=root/"backup-vault.json";assert stat.S_IMODE(vault.stat().st_mode)==0o600
           v=json.loads(vault.read_text());assert len(v["password"])==64 and v["id"]==hashlib.sha256(v["password"].encode()).hexdigest()
           receipts=[json.loads(f.read_text()) for f in (root/"backups").glob("*.skb.json")]
-          assert len(receipts)==2
-          auto=next(r for r in receipts if r["kind"]=="automatic")
-          f=root/"backups"/auto["name"];assert auto["vault_id"]==v["id"] and auto["sha256"]==hashlib.sha256(f.read_bytes()).hexdigest()
+          assert len(receipts)==4
+          automatic=[r for r in receipts if r["kind"]=="automatic"];manual=[r for r in receipts if r["kind"]!="automatic"]
+          assert len(automatic)==1 and len(manual)==3
+          for receipt in receipts:
+           f=root/"backups"/receipt["name"]
+           assert f.is_file() and receipt["sha256"]==hashlib.sha256(f.read_bytes()).hexdigest()
+          assert all(r["verified"] is True and r["offsite_confirmed"] is False for r in manual)
+          auto=automatic[0];f=root/"backups"/auto["name"];assert auto["vault_id"]==v["id"] and auto["sha256"]==hashlib.sha256(f.read_bytes()).hexdigest()
           assert json.loads((root/"backup-worker.json").read_text())["status"]=="not_due"
           print("PASS private vault and actual automatic archive receipt")
           PY
