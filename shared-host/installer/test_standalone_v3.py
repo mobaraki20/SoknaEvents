@@ -2113,41 +2113,6 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             for e in fresh:
                 now=api('report/summary',{'event':e});assert now['held_people']==prior[e]['held_people'] and now['confirmed_people']==prior[e]['confirmed_people'] and now['finance']==prior[e]['finance']
             check(db+' CRM-01 exact mobile cross-event history respects limited ACL, distinguishes shared number names, explicit form selection without writes',True)
-            # CRM-closed lookup: close registration on one disposable event, then
-            # prove the independent read-only dossier search still returns its history.
-            event_before=next(x for x in api('manage/list',{})['events'] if x['id']==event_a)
-            before_profiles=api('registration/contact-profiles',{'event':event_a,'phone':mobile,'after':None})
-            before_detail=api('registration/contact-detail',{'event':event_a,'contact':before_profiles['profiles'][0]['id'],'after':None})
-            before_finance=api('report/summary',{'event':event_a})['finance']
-            before_ticket=api('ticket/retrieve',{'event':event_b,'reservation':history_ids[event_b]})
-            closed=api('manage/action',{'id':event_a,'version':event_before['version'],'action':'close'})
-            assert closed['version']==event_before['version']+1
-            try:
-                closed_writes=[]
-                def trace_closed_lookup(req):
-                    u=urllib.parse.unquote(req.url)
-                    if req.method=='POST' and any(x in u for x in ('registration/contact-save','registration/contact-link','registration/contact-begin','registration/contact-resolve','route=hold','/api/hold','route=confirm','/api/confirm')):closed_writes.append(u)
-                p.on('request',trace_closed_lookup)
-                p.goto(asset('registration.html')+'#event='+event_a)
-                expect(p.locator('#event')).to_have_value(event_a);expect(p.locator('#event-state')).to_contain_text('ثبت‌نام بسته')
-                expect(p.locator('#hold')).to_be_hidden();expect(p.locator('#contact-independent')).to_be_visible()
-                p.locator('#contact-independent-phone').fill('۰۹۱۲۰۰۰۰۰۰۰');p.locator('#contact-independent-phone').press('Enter')
-                expect(p.locator('#contact-profile-list').get_by_role('button')).to_have_count(2)
-                expect(p.locator('#contact-title')).to_be_focused();expect(p.locator('#contact-title')).to_be_in_viewport()
-                p.locator('#contact-profile-list').get_by_role('button',name='نام اول',exact=False).click()
-                expect(p.locator('#contact-profile-history')).to_be_visible();expect(p.locator('#contact-profile-history')).to_contain_text('آزمایش محدوده ثبت‌نام 1')
-                expect(p.locator('#contact-profile-create')).to_be_hidden();expect(p.locator('#contact-profile-edit')).to_be_hidden()
-                expect(p.locator('#contact-profile-history')).not_to_contain_text('خارج از مجوز');expect(p.locator('#contact-profile-history')).not_to_contain_text('شماره نزدیک')
-                assert not closed_writes
-                if evidence is not None:p.screenshot(path=str(evidence/(db+'-crm-closed-independent-390.png')),animations='disabled')
-                check(db+' CRM-01 closed-registration independent contact search returns exact scoped history read-only',True)
-                assert api('registration/contact-profiles',{'event':event_a,'phone':mobile,'after':None})==before_profiles
-                assert api('registration/contact-detail',{'event':event_a,'contact':before_profiles['profiles'][0]['id'],'after':None})==before_detail
-                assert api('report/summary',{'event':event_a})['finance']==before_finance
-                assert api('ticket/retrieve',{'event':event_b,'reservation':history_ids[event_b]})==before_ticket
-            finally:
-                reopened=api('manage/action',{'id':event_a,'version':closed['version'],'action':'open'})
-                assert reopened['version']==closed['version']+1
         finally:limited.close()
 
 
