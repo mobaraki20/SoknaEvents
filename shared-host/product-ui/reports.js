@@ -169,7 +169,7 @@ window.SoknaPaymentWorklist=(()=>{
  }
  $('payment-detail-retry').onclick=()=>{const d=detailRetry;if(!busy&&d&&event===d.event)run(()=>readDetail(d.id,d.confirmed));};
  // The server marker is the source of truth, never localStorage or a guessed ledger state.
- function resetReconcile(){reconcilePending=null;reconcileRestricted=false;reconcileReady=false;show('payment-reconcile-panel',false);for(const id of ['payment-reconcile-status','payment-reconcile-context','payment-reconcile-result'])$(id).textContent='';show('payment-reconcile-context',false);show('payment-reconcile-result',false);show('payment-reconcile-ack',false);show('payment-reconcile-fence',false);show('payment-reconcile-defer',false);}
+ function resetReconcile(){reconcilePending=null;reconcileRestricted=false;reconcileReady=false;show('payment-reconcile-panel',false);for(const id of ['payment-reconcile-status','payment-reconcile-context','payment-reconcile-result'])$(id).textContent='';show('payment-reconcile-context',false);$('payment-reconcile-reference').open=false;show('payment-reconcile-reference',false);$('payment-reconcile-key').textContent='';show('payment-reconcile-result',false);show('payment-reconcile-ack',false);show('payment-reconcile-fence',false);show('payment-reconcile-defer',false);}
  function validateReconcile(d){
   if(!d||typeof d.restricted!=='boolean')throw Error('پاسخ پیگیری معتبر نیست.');
   if(d.pending===null){if(d.outcome!==null)throw Error('پاسخ پیگیری معتبر نیست.');return d;}
@@ -182,7 +182,7 @@ window.SoknaPaymentWorklist=(()=>{
   show('payment-reconcile-panel',d.restricted||!!d.pending);
   if(d.restricted)$('payment-reconcile-status').textContent='مجوز بررسی درخواست قبلی در دسترس نیست. از مدیر مجاز بخواهید دسترسی لازم را بازگرداند. هیچ درخواست تازه‌ای ارسال نکنید.';
   if(d.pending){reconcileForm.reset();const p=d.pending,o=d.outcome;const title=[...$('event').options].find(x=>x.value===p.event)?.textContent;
-   $('payment-reconcile-context').textContent=(title?'رویداد: '+title+' · ':'')+(p.resolve?'رفع تناقض':'استعلام و تطبیق')+' · شناسه پیگیری: '+p.key;show('payment-reconcile-context',true);
+   $('payment-reconcile-context').textContent=(title?'رویداد: '+title+' · ':'')+(p.resolve?'رفع تناقض':'استعلام و تطبیق');show('payment-reconcile-context',true);show('payment-reconcile-reference',true);$('payment-reconcile-key').textContent=p.key;
    $('payment-reconcile-status').textContent=o.state==='armed'?'درخواست آماده است اما شروع تماس تأیید نشده است. می‌توانید آن را به‌طور قطعی مسدود کنید.':o.state==='unknown'?'درخواست آغاز شده، اما رسید دقیق هنوز موجود نیست. این وضعیت نه عدم ثبت است و نه ثبت موفق. می‌توانید پیگیری این پرونده را حفظ کنید و روی پرونده‌های دیگر کار کنید.':o.state==='completed'?'رسید دقیق همین درخواست از دفتر سرور دریافت شد. نتیجه استعلام با دریافت وجه یکسان نیست.':'درخواست آغازنشده به‌طور قطعی مسدود شده است.';
    if(o.state==='completed'){const r=o.receipt;$('payment-reconcile-result').textContent=(r.operation_rejected?(r.operation_rejected==='stale'?'رفع تناقض رد شد؛ نسخه پرونده تغییر کرده است. ':'رفع تناقض رد شد؛ شاهد تازه مطابق رسید نبود. '):'نتیجه ثبت‌شده استعلام: ')+states[r.state]+(r.review?' · نیازمند بررسی':'')+' · مبلغ درخواست: '+money(r.amount_irr)+' تومان';show('payment-reconcile-result',true);show('payment-reconcile-ack',true);}
    show('payment-reconcile-fence',o.state==='armed');show('payment-reconcile-defer',deferredAllowed&&o.state==='unknown');

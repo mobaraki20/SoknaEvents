@@ -1239,7 +1239,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             conn.request('POST',target.path+'?'+target.query,body=route.request.post_data_buffer,headers=headers);response=conn.getresponse();raw=response.read();assert response.status==200;iam_writes.append(json.loads(raw))
         finally:conn.close()
         route.abort('failed')
-    page.route(iam_create_url,lose_iam_create);page.locator('#submit').click();expect(page.locator('#iam-pending')).to_be_visible();expect(page.locator('#submit')).to_be_disabled();expect(page.locator('#reconcile')).to_be_focused();expect(page.locator('#new-pass')).to_have_value('');expect(page.locator('#manager-pass')).to_have_value('');key=page.locator('#iam-pending-key').inner_text();assert re.fullmatch('[a-f0-9]{32}',key);page.unroute(iam_create_url)
+    page.route(iam_create_url,lose_iam_create);page.locator('#submit').click();expect(page.locator('#iam-pending')).to_be_visible();expect(page.locator('#submit')).to_be_disabled();expect(page.locator('#reconcile')).to_be_focused();expect(page.locator('#new-pass')).to_have_value('');expect(page.locator('#manager-pass')).to_have_value('');expect(page.locator('#iam-pending-reference')).not_to_have_attribute('open','');page.locator('#iam-pending-reference summary').click();key=page.locator('#iam-pending-key').inner_text();assert re.fullmatch('[a-f0-9]{32}',key);page.unroute(iam_create_url)
     if evidence is not None:page.screenshot(path=str(evidence/(db+'-iam-uncertain.png')),full_page=True,animations='disabled')
     def iam_list_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['iam/lifecycle/list']
     post_receipt_requests=[]
@@ -1811,7 +1811,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             cross=ctx.new_page()
             try:
                 cross.goto(asset('registration.html')+'#event='+eid)
-                expect(cross.locator('#pending-review-text')).to_contain_text(marker['key'])
+                expect(cross.locator('#pending-review-text')).not_to_contain_text(marker['key']);expect(cross.locator('#pending-review-reference')).not_to_have_attribute('open','');cross.locator('#pending-review-reference summary').click();expect(cross.locator('#pending-review-key')).to_have_text(marker['key'])
                 expect(cross.locator('#submit-hold')).to_be_disabled()
                 assert marker['key'] not in cross.evaluate('JSON.stringify([localStorage,sessionStorage])')
                 check(db+' REG-08 independent tab sees exact committed server marker without local storage',True)
@@ -1905,7 +1905,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             return tab.evaluate("""async ({op,body,protectedWrite})=>{const s=await fetch('api/session').then(r=>r.json());const headers={'Content-Type':'application/json','X-CSRF-Token':s.csrf};if(protectedWrite)headers['X-Sokna-Registration-Intent']='1';const r=await fetch('api/'+op,{method:'POST',headers,body:JSON.stringify(body)});return [r.status,await r.json()]}""",{'op':op,'body':body,'protectedWrite':protected})
         try:
             other_tab.goto(asset('registration.html')+'#event='+rid)
-            expect(other_tab.locator('#pending-review-text')).to_contain_text(missed[0]['key'])
+            expect(other_tab.locator('#pending-review-text')).not_to_contain_text(missed[0]['key']);expect(other_tab.locator('#pending-review-reference')).not_to_have_attribute('open','');other_tab.locator('#pending-review-reference summary').click();expect(other_tab.locator('#pending-review-key')).to_have_text(missed[0]['key'])
             expect(other_tab.locator('#submit-hold')).to_be_disabled()
             assert post(other_tab,'registration/begin',{'route':'/api/hold','command':dict(missed[0],key=uuid.uuid4().hex)})[0]==409
             assert post(other_tab,'hold',dict(missed[0],quantity=2),True)[0]==409
@@ -1947,7 +1947,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         try:
             q=fresh_session.new_page();q.goto(asset('registration.html')+'#event='+rid)
             expect(q.locator('#login')).to_be_visible();q.locator('#username').fill(cfg['admin_user']);q.locator('#password').fill(cfg['admin_password']);q.locator('#login button').click()
-            expect(q.locator('#pending-review-text')).to_contain_text(key);expect(q.locator('#submit-hold')).to_be_disabled()
+            expect(q.locator('#pending-review-text')).not_to_contain_text(key);expect(q.locator('#pending-review-reference')).not_to_have_attribute('open','');q.locator('#pending-review-reference summary').click();expect(q.locator('#pending-review-key')).to_have_text(key);expect(q.locator('#submit-hold')).to_be_disabled()
             q.locator('#pending-review-check').click();expect(q.locator('#pending-review')).to_be_hidden()
             expect(q.locator('#note')).to_contain_text('رسید ثبت درخواست قبلی تأیید شد')
             assert api('registration/review',{'key':key,'mode':'read'})['outcome']['receipt']==lost_confirm['receipt']
