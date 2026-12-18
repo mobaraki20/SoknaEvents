@@ -41,7 +41,7 @@ for(const button of taskJump.querySelectorAll('[data-maintenance-target]'))butto
 };
 const refreshButton=document.querySelector('#refresh-health'),healthResult=document.querySelector('#health-result');
 function healthAction(){form.querySelector('button[type=submit]').disabled=backupRequested||backupBusy||!backupProtocol||healthReadFailed||initializing||healthBusy||offsiteBusy||inventoryBusy;supportButton.disabled=!csrf||initializing||supportBusy||backupBusy||healthBusy||offsiteBusy||inventoryBusy;refreshButton.hidden=!(routineReadFailed||versionReadFailed||healthReadFailed||backupRequested);refreshButton.disabled=!csrf||initializing||healthBusy||offsiteBusy||inventoryBusy||backupBusy;inventoryControls();renderBackup();}
-function healthNotice(){if(routineReadFailed||versionReadFailed||healthReadFailed)healthResult.textContent='بخشی از وضعیت قابل دریافت نیست. فقط بررسی دوباره را انتخاب کنید.';}
+function healthNotice(){if(routineReadFailed||versionReadFailed||healthReadFailed){const current=healthResult.textContent;if(!current||current==='در حال بررسی…'||current==='وضعیت به‌روز شد.')healthResult.textContent='بخشی از وضعیت قابل دریافت نیست. فقط بررسی دوباره را انتخاب کنید.';}}
 function healthUnavailable(){
  healthReadFailed=true;healthAction();
  document.querySelector('#worker-info').textContent='وضعیت قابل دریافت نیست';document.querySelector('#health').textContent='بررسی دوباره لازم است.';document.querySelector('#offsite-health').textContent='نامشخص';
@@ -86,7 +86,7 @@ form.addEventListener('submit',async event=>{
 });
 // Native form submission already captured its entry list; clear only the local secrets.
 form.addEventListener('formdata',()=>{if(backupRequested)setTimeout(()=>{form.elements.password.value='';form.elements.backup_password.value='';},0);});
-refreshButton.addEventListener('click',async()=>{if(healthBusy||offsiteBusy||!csrf)return;healthBusy=true;healthAction();healthResult.textContent='در حال بررسی…';try{if(routineReadFailed)await routineReady();await refresh();healthResult.textContent='وضعیت به‌روز شد.';status.hidden=true;status.textContent='';}catch{healthUnavailable();}finally{healthBusy=false;healthAction();healthNotice();if(refreshButton.hidden&&!lifecycle.disposing)healthResult.focus({preventScroll:true});}});
+refreshButton.addEventListener('click',async()=>{if(healthBusy||offsiteBusy||!csrf)return;healthBusy=true;healthAction();healthResult.textContent='در حال بررسی…';try{if(routineReadFailed)await routineReady();await refresh();healthResult.textContent='وضعیت به‌روز شد.';status.hidden=true;status.textContent='';}catch{healthUnavailable();healthResult.textContent='دریافت وضعیت ناموفق بود. دوباره بررسی کنید.';}finally{healthBusy=false;healthAction();healthNotice();if(refreshButton.hidden&&!lifecycle.disposing)healthResult.focus({preventScroll:true});}});
 off.addEventListener('submit',async ev=>{
  ev.preventDefault();if(offsiteBusy||backupRequested||backupBusy||healthReadFailed||off.hidden||refreshButton.disabled||!portable||!off.elements.confirmed.checked)return;offsiteBusy=true;healthAction();
  const button=off.querySelector('button');button.disabled=true;

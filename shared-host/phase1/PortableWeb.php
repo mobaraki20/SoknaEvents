@@ -244,6 +244,8 @@ GATEWAY;
    if($path==='/api/maintenance/offsite'&&$this->offsite!==null){
     self::fields($b,['username','password','sha256','confirmed']);
     if($b['confirmed']!==true||!is_string($b['username'])||!is_string($b['password'])||!is_string($b['sha256'])||strlen($b['username'])>128||strlen($b['password'])>1024)$this->json(400,['error'=>'fields']);
+    $command=$_SESSION['backup_request']??null;$receipt=is_array($command)?($command['receipt']??null):null;$latest=$this->backupStatus!==null?(($this->backupStatus)()['last_portable']??null):null;
+    if(($command['state']??null)!=='closed'||($command['outcome']??null)!=='received'||!is_array($receipt)||count($receipt)!==4||!is_array($latest)||array_filter($receipt,fn($v,$k)=>($latest[$k]??null)!==$v,ARRAY_FILTER_USE_BOTH)||!is_string($receipt['sha256']??null)||!hash_equals($receipt['sha256'],$b['sha256']))$this->json(409,['error'=>'stale_backup_receipt']);
     $c->authorizeBackup($a,$e,$b['username'],$b['password']);
     $this->json(200,($this->offsite)($b['sha256']));
    }

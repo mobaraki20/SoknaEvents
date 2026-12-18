@@ -1,4 +1,4 @@
-import json,os,secrets,uuid,base64,struct,zlib,hashlib
+import json,os,secrets,uuid,base64,struct,zlib,hashlib,re
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -72,7 +72,8 @@ with sync_playwright() as p:
  e={"id":event,"version":0,"title":"Recovery QA","venue":"Synthetic venue","starts_at":start.strftime("%Y-%m-%dT%H:%M"),"ends_at":(start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),"capacity":10,"slug":"recovery-qa","summary":"Synthetic","price_irr":"125000"}
  api(ctx,"","manage/save",e,csrf)
  def chunk(kind,data):return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data)&0xffffffff)
- png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",32,24,8,2,0,0,0))+chunk(b"IDAT",zlib.compress((b"\x00"+b"\x10\x30\x60"*32)*24))+chunk(b"IEND",b"")
+ width=1024;height=1024;pixels=secrets.token_bytes(width*height*3);raw=b"".join(b"\x00"+pixels[y*width*3:(y+1)*width*3] for y in range(height))
+ png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(raw,1))+chunk(b"IEND",b"")
  brand={"revision":1,"display_name":"QA Historical","product_name":"Events","palette":"navy","phone":"","email":"","logo_action":"replace","image":base64.b64encode(png).decode()}
  api(ctx,"","brand/save",brand,csrf)
  api(ctx,"","manage/action",{"id":event,"version":1,"action":"schedule"},csrf)
@@ -155,10 +156,36 @@ with sync_playwright() as p:
  expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#offsite-form [name=offsite_username]')).to_have_value(fields['username']);expect(page.locator('#offsite-form [name=offsite_password]')).to_have_value('')
  page.locator('#refresh-health').click();expect(page.locator('#backup-received')).to_be_visible();expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#offsite-form')).to_be_hidden()
  actual_sha=hashlib.sha256(archive.read_bytes()).hexdigest();generated=api(ctx,"","maintenance/status",{},csrf)['backup_request'];assert generated['state']=='generated' and generated['receipt']['sha256']==actual_sha and generated['receipt']['bytes']==archive.stat().st_size
+ api(ctx,"","maintenance/offsite",{"username":fields["username"],"password":fields["password"],"sha256":actual_sha,"confirmed":True},csrf,status=409)
+ check("offsite attestation is blocked until exact generated receipt is acknowledged",True)
  expect(page.locator('#portable-info')).to_contain_text(actual_sha);expect(page.locator('#backup-request-file')).to_contain_text(downloaded.value.suggested_filename)
  page.locator('#backup-received').click();expect(page.locator('#refresh-health')).to_be_hidden();expect(page.locator('#backup button[type=submit]')).to_be_enabled();expect(page.locator('#offsite-form')).to_be_visible()
  closed=api(ctx,"","maintenance/status",{},csrf)['backup_request'];assert closed['id']==generated['id'] and closed['state']=='closed' and closed['outcome']=='received'
  check('backup duplicate submission locked until exact generated receipt and explicit local receipt acknowledgement; username only carried to attestation',True)
+ pending=api(ctx,"","maintenance/backup-request",{"action":"prepare","mode":"fresh"},csrf)
+ logged_out=api(ctx,"","logout",{},csrf);assert logged_out["authenticated"] is False and logged_out["csrf"]!=csrf
+ anonymous=api(ctx,"","session");assert anonymous["authenticated"] is False and anonymous["csrf"]==logged_out["csrf"]
+ relogin=api(ctx,"","login",{"username":fields["username"],"password":fields["password"]},anonymous["csrf"]);csrf=relogin["csrf"];fields["csrf"]=csrf
+ after_login=api(ctx,"","maintenance/status",{},csrf);assert after_login["backup_request"] is None
+ api(ctx,"","maintenance/backup-request",{"action":"received","id":pending["id"]},csrf,status=409)
+ api(ctx,"","maintenance/offsite",{"username":fields["username"],"password":fields["password"],"sha256":actual_sha,"confirmed":True},csrf,status=409)
+ check("logout rotates the manager session; old backup command and receipt cannot be acknowledged or attested",True)
+ page.goto(origin+"/maintenance.html");expect(page.locator("#backup")).to_be_visible()
+ cut=api(ctx,"","maintenance/backup-request",{"action":"prepare","mode":"fresh"},csrf);page.reload();expect(page.locator("#backup-retry")).to_be_visible(timeout=15000)
+ cdp=ctx.new_cdp_session(page);cdp.send("Network.enable");cdp.send("Network.emulateNetworkConditions",{"offline":False,"latency":100,"downloadThroughput":131072,"uploadThroughput":131072,"connectionType":"cellular2g"})
+ try:
+  partial=page.evaluate("""async f=>{const controller=new AbortController();const response=await fetch('api/maintenance/backup',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(f),signal:controller.signal});const length=Number(response.headers.get('content-length')||0),reader=response.body.getReader(),first=await reader.read(),bytes=first.value?.byteLength||0;controller.abort();try{await reader.cancel();}catch{}return {status:response.status,length,bytes,sha:response.headers.get('x-backup-sha256')};}""",{"csrf":csrf,"username":fields["username"],"password":fields["password"],"backup_password":pw,"mode":"fresh","backup_request":cut["id"]},timeout=60000)
+ finally:
+  cdp.send("Network.emulateNetworkConditions",{"offline":False,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1,"connectionType":"wifi"});cdp.detach()
+ assert partial["status"]==200 and partial["length"]>100000 and 0<partial["bytes"]<partial["length"] and re.fullmatch(r"[a-f0-9]{64}",partial["sha"])
+ cut_state=api(ctx,"","maintenance/status",{},csrf)["backup_request"];assert cut_state["state"]=="generated" and cut_state["receipt"]["sha256"]==partial["sha"] and cut_state["receipt"]["bytes"]==partial["length"]
+ api(ctx,"","maintenance/offsite",{"username":fields["username"],"password":fields["password"],"sha256":partial["sha"],"confirmed":True},csrf,status=409)
+ page.reload();expect(page.locator("#backup-received")).to_be_visible(timeout=15000);expect(page.locator("#offsite-form")).to_be_hidden();expect(page.locator("#backup-retry")).to_be_visible()
+ page.once("dialog",lambda d:d.accept());page.locator("#backup-retry").click();expect(page.locator("#backup button[type=submit]")).to_be_enabled()
+ retried=api(ctx,"","maintenance/status",{},csrf)["backup_request"];assert retried["id"]==cut["id"] and retried["state"]=="closed" and retried["outcome"]=="retry"
+ backup(ctx,fields|{"backup_request":cut["id"]},409)
+ api(ctx,"","maintenance/offsite",{"username":fields["username"],"password":fields["password"],"sha256":partial["sha"],"confirmed":True},csrf,status=409)
+ check("real browser stream abort preserves generated-not-received state, blocks offsite, and explicit retry fences late request",True)
  d=cfg["/restore-test"]["form"];prefix="/restore-test"
  api(ctx,prefix,"session",status=503)
  params={k:d[k] for k in ["token","db_host","db_port","db_name","db_user","db_password"]};params["backup_password"]=pw

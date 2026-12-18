@@ -215,12 +215,12 @@ if($delivery){
   $sel=['event'=>$altEvent,'type'=>$altType,'quantity'=>1,'code'=>null];$q=$c->quotePublic($sel);$rk=bin2hex(random_bytes(16));
   $h=$c->holdPublic($phone,$sel+['first'=>'QA','last'=>'Retry','key'=>$rk,'event_version'=>$q['event_version'],'expected_amount_irr'=>$q['amount_irr']]);$rr=$h['reservation_id'];
   if($h['status']!=='confirmed')$c->confirmManual($actor,'1',['event'=>$altEvent,'reservation'=>$rr,'amount_irr'=>'0','method'=>'none','reference'=>null,'key'=>bin2hex(random_bytes(16))],$ring->activeCrypto());
-  $calls=0;$fake=new \SoknaEvents\SmsLab\TicketSmsService($c,'kavenegar',$account,$template,'https://source.invalid/events-public.html',function()use(&$calls,$case){$calls++;return $case==='unknown'?\SoknaEvents\SmsLab\SmsContract::result('kavenegar','unknown'):($calls===1?\SoknaEvents\SmsLab\SmsContract::kavenegarResponse(418,'{"return":{"status":418}}'):\SoknaEvents\SmsLab\SmsContract::result('kavenegar','accepted','98766','1'));});
+  $smsCalls=0;$fake=new \SoknaEvents\SmsLab\TicketSmsService($c,'kavenegar',$account,$template,'https://source.invalid/events-public.html',function()use(&$smsCalls,$case){$smsCalls++;return $case==='unknown'?\SoknaEvents\SmsLab\SmsContract::result('kavenegar','unknown'):($smsCalls===1?\SoknaEvents\SmsLab\SmsContract::kavenegarResponse(418,'{"return":{"status":418}}'):\SoknaEvents\SmsLab\SmsContract::result('kavenegar','accepted','98766','1'));});
   $first=$fake->request($phone,$rr,$rk);$before=$fake->state($phone,$rr,$rk);
-  check('retry case '.$case.' auto replay never dispatches',$fake->request($phone,$rr,$rk)===$first&&$calls===1);
+  check('retry case '.$case.' auto replay never dispatches',$fake->request($phone,$rr,$rk)===$first&&$smsCalls===1);
   check('retry case '.$case.' local evidence gates explicit retry',$before['retry_allowed']===($case==='definite'));
   $result=$fake->retry($phone,$rr,$rk);$after=$fake->state($phone,$rr,$rk);$fake->retry($phone,$rr,$rk);
-  check('retry case '.$case.' bounded dispatch and authoritative receipt',$calls===($case==='definite'?2:1)&&$result['state']===($case==='definite'?'accepted':'unknown')&&$after['retry_allowed']===false);
+  check('retry case '.$case.' bounded dispatch and authoritative receipt',$smsCalls===($case==='definite'?2:1)&&$result['state']===($case==='definite'?'accepted':'unknown')&&$after['retry_allowed']===false);
   $retryCases[]=[$rr,$rk,$after];
  }
  $third=dirname($dest,2).'/delivery-final-restore/private';

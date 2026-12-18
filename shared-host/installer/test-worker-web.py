@@ -26,6 +26,9 @@ with sync_playwright() as p:
  def post(path,body,token=csrf,context=ctx):
   return context.request.post(origin+"/api/maintenance/"+path,headers={"Origin":origin,"X-CSRF-Token":token,"Content-Type":"application/json"},data=body)
  sha=hashlib.sha256(archive.read_bytes()).hexdigest()
+ fields={"username":cfg["admin_user"],"password":cfg["admin_password"],"sha256":sha,"confirmed":True}
+ assert post("offsite",fields).status==409
+ print("PASS offsite attestation is denied until the exact generated receipt is explicitly acknowledged",flush=True)
  h=post("status",{}).json()
  assert h["offsite_due"] and h["offsite_confirmation"] is None and h["last_portable"]["sha256"]==sha
  expect(page.locator('#refresh-health')).to_be_visible();page.locator('#refresh-health').click();expect(page.locator('#backup-received')).to_be_visible();expect(page.locator('#offsite-form')).to_be_hidden()
@@ -33,7 +36,6 @@ with sync_playwright() as p:
  page.locator('#backup-received').click();expect(page.locator('#offsite-form')).to_be_visible();expect(page.locator('#refresh-health')).to_be_hidden()
  assert post('status',{}).json()['backup_request']['outcome']=='received'
  print("PASS generated portable receipt matches downloaded bytes but is not offsite proof",flush=True)
- fields={"username":cfg["admin_user"],"password":cfg["admin_password"],"sha256":sha,"confirmed":True}
  assert post("offsite",fields|{"confirmed":False}).status==400
  assert post("offsite",fields,token="bad").status==403
  assert post("offsite",fields|{"sha256":"0"*64}).status==409
