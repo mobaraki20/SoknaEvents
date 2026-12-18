@@ -18,12 +18,25 @@ final class PortableWeb {
   * The installed dispatcher already verified the active code and database contract.
   * No raw configuration, paths, account identity, transaction data or logs are exported. */
  private function supportReport():array{
-  $report=['format'=>'sokna-events-manager-support-v1','generated_at'=>gmdate('c'),'php'=>PHP_VERSION,'extensions'=>[],'limits'=>[],'product'=>null,'control'=>null,'database'=>['contract_verified'=>null],'backup'=>null,'providers'=>null];
+  $report=['format'=>'sokna-events-manager-support-v1','generated_at'=>gmdate('c'),'php'=>PHP_VERSION,'extensions'=>[],'limits'=>[],'product'=>null,'control'=>null,'database'=>['contract_verified'=>null],'backup'=>null,'providers'=>null,'storage'=>['disk_free_bytes'=>null,'private_root_writable'=>null,'session_storage_writable'=>null,'media_storage_writable'=>null,'private_permissions_restricted'=>null,'upload_temp_status'=>'unknown']];
   foreach(['pdo_mysql','sodium','session','fileinfo','gd','mbstring','openssl','zip','curl'] as $ext)$report['extensions'][$ext]=extension_loaded($ext);
   foreach(['upload_max_filesize','post_max_size','memory_limit','max_execution_time','max_input_time'] as $k){$v=(string)ini_get($k);$report['limits'][$k]=preg_match('/^-?[0-9]+[KMG]?$/iD',$v)?$v:null;}
   if(function_exists('sokna_root')&&function_exists('sokna_core'))try{
    $root=\sokna_root();if($this->sessionDir!==$root.'/sessions'||$this->mediaDir!==$root.'/media'||\sokna_core($root)!==__DIR__)throw new RuntimeException('support unavailable');
    $report['database']['contract_verified']=true;
+   // Fixed allowlist of booleans and numeric capacity. No path, owner, raw exception or write probe.
+   $writable=static function(string $p):?bool{return function_exists('is_dir')&&function_exists('is_writable')?@is_dir($p)&&@is_writable($p):null;};
+   $free=function_exists('disk_free_space')?@disk_free_space($root):false;
+   if(is_float($free)&&is_finite($free)&&$free>=0&&$free<PHP_INT_MAX)$report['storage']['disk_free_bytes']=(int)$free;
+   $report['storage']['private_root_writable']=$writable($root);
+   $report['storage']['session_storage_writable']=$writable($this->sessionDir);
+   $report['storage']['media_storage_writable']=$writable($this->mediaDir);
+   $mode=function_exists('fileperms')?@fileperms($root):false;
+   if($mode!==false)$report['storage']['private_permissions_restricted']=($mode&0077)===0;
+   $configured=trim((string)ini_get('upload_tmp_dir'));$primary=$configured!==''?$writable($configured):null;
+   $fallback=function_exists('sys_get_temp_dir')?$writable(sys_get_temp_dir()):null;
+   $report['storage']['upload_temp_status']=$primary===true?'configured':($fallback===true?($configured===''?'system':'fallback'):(($configured===''||$primary===false)&&$fallback===false?'unavailable':'unknown'));
+
    if(class_exists(\SoknaEvents\Update\Slots::class,false)){
     $slots=new \SoknaEvents\Update\Slots($root);$state=$slots->state();$identity=\SoknaEvents\Update\Slots::coreIdentity(__DIR__);
     $report['product']=['release'=>$state['current'],'sequence'=>$state['sequence'],'high_water'=>$state['high_water'],'phase'=>$state['phase'],'schema_sha256'=>$state['schema'],'product_version'=>$identity['product_version'],'build_id'=>$identity['build_id']];
