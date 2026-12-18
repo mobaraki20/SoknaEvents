@@ -59,7 +59,7 @@ try:
      fn=f"provider-settings-{width}.png";page.screenshot(path=str(out/fn),full_page=True);outputs.append(fn)
     page.set_viewport_size({"width":1440,"height":1000});page.locator("#provider-back").click()
     # Initial state reads automatically; deliberately fail only the status read, then retry.
-    page.route("**/api/maintenance/status",lambda route:route.abort());page.reload();expect(page.locator("#refresh-health")).to_be_visible();expect(page.locator("#refresh-health")).to_be_enabled();expect(page.locator("#health-result")).to_contain_text("قابل دریافت نیست")
+    page.route("**/api/maintenance/status",lambda route:route.abort());page.reload();expect(page.locator("#refresh-health")).to_be_visible();expect(page.locator("#refresh-health")).to_be_enabled();expect(page.locator("#health-result")).to_have_text("دریافت وضعیت ناموفق بود. دوباره بررسی کنید.")
     page.unroute("**/api/maintenance/status");page.locator("#refresh-health").click();expect(page.locator("#health-result")).to_have_text("وضعیت به‌روز شد.");expect(page.locator("#refresh-health")).to_be_hidden();check("maintenance ordinary view has no global refresh; failed status permits read-only recovery",True)
     check("maintenance overview exposes independent update and emergency routes",all(ctx.request.get(root+"/"+path).status==200 for path in ("update.php","emergency.php")))
     with page.expect_download() as dl:page.locator('#support-download').click()
