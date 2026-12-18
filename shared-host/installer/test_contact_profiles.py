@@ -610,6 +610,54 @@ def exercise_crm_browser(src,port,cfg,events,reservations,ids,phone,api,check,ev
                         exercise_uncertain_crm(page,ctx,url,cfg,a,b,api,width,check,shot)
                     assert not errors,errors
                 finally:page.close()
+            # Closed registration keeps the same server scope and a separate read-only lookup.
+            # Close/reopen only a disposable event; never use a real provider or rewrite history.
+            event_before=next(x for x in api('manage/list',{})['events'] if x['id']==a)
+            before_profiles=api('registration/contact-profiles',query)
+            before_detail=api('registration/contact-detail',detail(ids[0]))
+            before_finance=api('report/summary',{'event':a})['finance']
+            before_ticket=api('ticket/retrieve',{'event':a,'reservation':ra})
+            closed=api('manage/action',{'id':a,'version':event_before['version'],'action':'close'})
+            assert closed['version']==event_before['version']+1
+            try:
+                for role,width in (('manager',390),('registration',320)):
+                    cx=ctx if role=='manager' else browser.new_context(ignore_https_errors=True,viewport={'width':width,'height':900})
+                    cp=cx.new_page();cp.set_viewport_size({'width':width,'height':900});mutations=[]
+                    def observe(req):
+                        u=urllib.parse.unquote(req.url)
+                        if req.method=='POST' and any(x in u for x in ('registration/contact-save','registration/contact-link','registration/contact-begin','registration/contact-resolve','route=hold','/api/hold','route=confirm','/api/confirm')):mutations.append(u)
+                    cp.on('request',observe)
+                    def cl(i):return cp.locator('#'+i)
+                    try:
+                        cp.goto(url+'#event='+a)
+                        if role=='registration':
+                            expect(cl('login')).to_be_visible();cl('username').fill('crm-fixture-staff');cl('password').fill('Synthetic CRM staff 1405!');cl('login').get_by_role('button',name='ورود').click()
+                        expect(cl('event')).to_have_value(a);expect(cl('hold')).to_be_hidden();expect(cl('contact-independent')).to_be_visible()
+                        expect(cl('event-state')).to_contain_text('ثبت‌نام بسته')
+                        cl('contact-independent-phone').fill('۰۹۱۲۰۰۰۰۰۰۰');cl('contact-independent-phone').press('Enter')
+                        expect(cl('contact-profile-list').get_by_role('button')).to_have_count(2 if role=='manager' else 1)
+                        expect(cl('contact-title')).to_be_focused();expect(cl('contact-title')).to_be_in_viewport()
+                        expect(cl('contact-profile-create')).to_be_hidden();expect(cl('contact-rows').get_by_role('button',name='استفاده از این نام')).to_have_count(0)
+                        cl('contact-profile-list').get_by_role('button',name='نام اصلاح شده',exact=False).click()
+                        expect(cl('contact-profile-name')).to_contain_text('نام اصلاح شده');expect(cl('contact-profile-edit')).to_be_hidden()
+                        expect(cl('contact-profile-history').locator('article')).to_have_count(2 if role=='manager' else 1)
+                        expect(cl('contact-profile-history').get_by_role('button',name='قطع پیوند')).to_have_count(0)
+                        assert cl('phone').input_value()=='' and not mutations
+                        if role=='registration':
+                            assert cl('event').locator('option[value="'+c+'"]').count()==0
+                            expect(cl('contact-profile-history')).not_to_contain_text('رویداد مخاطب 1')
+                        assert cp.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
+                        f=evidence/f'crm-closed-lookup-{role}-{width}.png';cp.screenshot(path=str(f),animations='disabled');results.append({'name':f.name,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+                        cl('contact-close').click();expect(cl('contact-independent-lookup')).to_be_focused();expect(cl('contact-history')).to_be_hidden();expect(cl('contact-profile-list').get_by_role('button')).to_have_count(0)
+                        assert not mutations
+                        check(f'CRM closed event independent lookup {role} {width}: exact scoped history, no sale or dossier mutation',True)
+                    finally:
+                        cp.close()
+                        if role!='manager':cx.close()
+                assert api('registration/contact-profiles',query)==before_profiles and api('registration/contact-detail',detail(ids[0]))==before_detail
+                assert api('report/summary',{'event':a})['finance']==before_finance and api('ticket/retrieve',{'event':a,'reservation':ra})==before_ticket
+            finally:
+                reopened=api('manage/action',{'id':a,'version':closed['version'],'action':'open'});assert reopened['version']==closed['version']+1
             dense=exercise_dense_report(src,port,cfg,api,roles,client,check,evidence,browser,ctx)
         finally:ctx.close();browser.close()
     return results,dense

@@ -800,6 +800,12 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
        rp.set_viewport_size({"width":width,"height":844})
        root.locator("[data-sms-prev]").click();expect(rows).to_have_count(20);unobscured(root.locator("h2"))
        root.locator("[data-sms-next]").click();expect(rows).to_have_count(1);unobscured(root.locator("h2"))
+       if width==390:
+        # Capture the actual focused state before any screenshot helper scrolls to the rows.
+        fn=f"sms-page-two-focus-{role}-390.png";rp.screenshot(path=str(evidence/fn));outputs.append(fn)
+        root.locator("[data-sms-rows]").scroll_into_view_if_needed()
+        assert root.locator("h2").inner_text().endswith("صفحه ۲") and rows.count()==1
+        fn=f"sms-page-two-ordinary-scroll-{role}-390.png";rp.screenshot(path=str(evidence/fn));outputs.append(fn)
       rp.set_viewport_size({"width":1440,"height":1000})
       check("REP-05 actual sticky shell never covers focused page heading at 320/390/430 with "+role,True)
       rp.locator("#event").select_option(manager["event"]);expect(root).to_be_hidden();expect(rows).to_have_count(0)

@@ -100,6 +100,21 @@ lifecycle.on(window,'pagehide',()=>{for(const kind of Object.keys(providerForms)
 
 const recoveryForm=document.querySelector('#recovery-confirm'),compareForm=document.querySelector('#recovery-compare'),dismissForm=document.querySelector('#recovery-dismiss');
 let recoveryState=null,recoveryPage=null,recoveryNext=null,recoveryBusy=false,recoveryCursors=[null];
+let recoveryDraftContext=null;
+// An attestation belongs to a specific restored source and local ledger/findings.
+// A status read must not silently overwrite an earlier coverage start or reuse assent for changed evidence.
+function recoveryDraftUpdate(s){
+ const f=recoveryForm.elements,notice=document.querySelector("#recovery-draft-note"),old=recoveryDraftContext;
+ const next={source:s.source_id,ledger:s.ledger_sha256,findings:JSON.stringify([s.dismissed_findings,s.open_findings.map(x=>[x.id,x.result]).sort((a,b)=>a[0].localeCompare(b[0]))]),full:s.full_history_required};
+ const first=old===null,sourceChanged=!first&&(old.source!==next.source||old.full!==next.full),evidenceChanged=!first&&!sourceChanged&&(old.ledger!==next.ledger||old.findings!==next.findings);
+ if(sourceChanged){recoveryForm.reset();notice.textContent="مبدأ بازیابی تغییر کرده است؛ پیش‌نویس و فایل‌های قبلی کنار گذاشته شدند. گزارش‌های همین مبدأ را انتخاب کنید.";}
+ else if(evidenceChanged){for(const k of ["source_stopped","all_accounts","confirmed","retain_unknown_sms"])f[k].checked=false;f.review_password.value="";notice.textContent="وضعیت دفتر یا مغایرت‌ها تغییر کرده است؛ فایل‌ها و زمان‌های واردشده حفظ شدند. پیش از ثبت، شواهد را دوباره بررسی و تأیید کنید.";}
+ if(first||sourceChanged){f.covered_from.value=next.full?"":s.source.snapshot_started_at;f.covered_from.defaultValue=f.covered_from.value;}
+ recoveryDraftContext=next;
+}
+function recoveryLocalDate(v){if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().replace(".000Z","+00:00")!==v)return "";return new Intl.DateTimeFormat("fa-IR-u-ca-persian",{dateStyle:"medium",timeStyle:"medium",timeZone:"Asia/Tehran"}).format(new Date(v))+" (تهران)";}
+function recoveryCoveragePreview(){const f=recoveryForm.elements;const start=recoveryLocalDate(f.covered_from.value.trim()),end=recoveryLocalDate(f.covered_through.value.trim());document.querySelector("#recovery-local-time").textContent=(recoveryDraftContext?.full?"پوشش: کل تاریخچه":start?"شروع محلی: "+start:"شروع: زمان معتبر وارد کنید")+" · "+(end?"پایان محلی: "+end:"پایان: زمان گزارش را وارد کنید");}
+for(const k of ["covered_from","covered_through"])recoveryForm.elements[k].addEventListener("input",recoveryCoveragePreview);
 const recoveryReadNote=document.querySelector('#recovery-read-note'),recoveryReadButton=document.querySelector('#recovery-refresh');
 function inventoryControls(){form.querySelector('button[type=submit],button:not([type])').disabled=inventoryBusy;const blocked=initializing||healthBusy||offsiteBusy||inventoryBusy||providerBusy||recoveryBusy||!recoveryState;for(const id of ['recovery-kind','recovery-list','recovery-prev','recovery-next'])document.querySelector('#'+id).disabled=blocked;document.querySelector('#recovery-inventory').setAttribute('aria-busy',String(inventoryBusy));}
 function recoveryControls(){const blocked=providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed;compareForm.querySelector('button').disabled=blocked;dismissForm.querySelector('button').disabled=blocked;recoveryForm.querySelector('button').disabled=blocked||recoveryState.unresolved_payments!==0||recoveryState.open_findings.length!==0;recoveryReadButton.disabled=providerBusy||recoveryBusy||inventoryBusy;inventoryControls();}
@@ -107,12 +122,12 @@ async function recoveryApi(review,username=null,password=null){
  const r=await post('api/providers/recovery-review',{review,username,password});if(!r.ok)throw Error('recovery');return r.json();
 }
 async function recoveryRefresh(){
- recoveryState=null;recoveryControls();const s=await recoveryApi({action:'status'});if(typeof s.completed!=='boolean'||!Array.isArray(s.open_findings)||!s.source||!Number.isSafeInteger(s.unresolved_payments))throw Error('status');recoveryState=s;
+ recoveryState=null;recoveryControls();const s=await recoveryApi({action:'status'});if(typeof s.completed!=='boolean'||typeof s.full_history_required!=='boolean'||!Array.isArray(s.open_findings)||!s.open_findings.every(x=>x&&typeof x.id==='string')||!s.source||!Number.isSafeInteger(s.unresolved_payments)||!Number.isSafeInteger(s.dismissed_findings)||!(/^[a-f0-9]{64}$/).test(s.source_id)||!(/^[a-f0-9]{64}$/).test(s.ledger_sha256)||(!s.full_history_required&&!recoveryLocalDate(s.source.snapshot_started_at)))throw Error('status');recoveryDraftUpdate(s);recoveryState=s;
  const src=s.source,from=s.full_history_required?'کل تاریخچه (زمان آغاز بکاپ قدیمی مشخص نیست)':src.snapshot_started_at;
  document.querySelector('#recovery-summary').textContent='آغاز بررسی: '+from+' · بازیابی: '+(src.restored_at||'قدیمی؛ تاریخ دقیق نامشخص')+' · پرداخت نیازمند تعیین تکلیف: '+s.unresolved_payments+' · پیامک نیازمند بررسی: '+s.unresolved_sms+(s.completed?' · اظهار تطبیق ثبت شده (فعال‌سازی جداگانه است).':' · فعال‌سازی خدمات خارجی هنوز مسدود است.');
  document.querySelector('#recovery-work').hidden=s.completed;
  document.querySelector('#recovery-from').hidden=s.full_history_required;recoveryForm.elements.covered_from.required=!s.full_history_required;
- if(!s.full_history_required)recoveryForm.elements.covered_from.value=src.snapshot_started_at;
+ recoveryCoveragePreview();
  const findings=s.open_findings||[];document.querySelector('#recovery-findings').textContent='مغایرت ثبت‌شده باز: '+findings.length+' · ورودی نامرتبط/اصلاح‌شده: '+s.dismissed_findings;
  document.querySelector('#recovery-dismiss-panel').hidden=findings.length===0;dismissForm.elements.finding.replaceChildren(...findings.map(f=>new Option(f.kind+' · …'+f.reference_hint+' · '+(f.result==='missing'?'مفقود':'مغایر'),f.id)));
  recoveryControls();
@@ -173,11 +188,11 @@ recoveryForm.onsubmit=async e=>{
   if(f.external_unmatched.value!=='0'||s.unresolved_payments!==0||s.open_findings.length!==0)throw Error('unresolved');
   const paymentHash=await fileDigest(f.payment_report.files[0]),smsHash=await fileDigest(f.sms_report.files[0]);const r=await recoveryApi({action:'confirm',source_id:s.source_id,ledger_sha256:s.ledger_sha256,payment_statement_sha256:paymentHash,sms_statement_sha256:smsHash,covered_from:s.full_history_required?null:f.covered_from.value.trim(),covered_through:f.covered_through.value.trim(),source_stopped:f.source_stopped.checked,all_accounts:f.all_accounts.checked,external_unmatched:Number(f.external_unmatched.value),retain_unknown_sms:f.retain_unknown_sms.checked,confirmed:f.confirmed.checked},f.review_username.value,f.review_password.value);
   if(r.mode!=='manager_attested_statement_comparison'||r.source_id!==s.source_id||r.ledger_sha256!==s.ledger_sha256||r.payment_statement_sha256!==paymentHash||r.sms_statement_sha256!==smsHash)throw Error('receipt');
-  recoveryForm.reset();document.querySelector('#recovery-result').textContent='اظهار تطبیق ثبت شد. هیچ پرداخت یا پیامکی فعال یا ارسال نشد.';
+  recoveryForm.reset();recoveryDraftContext=null;document.querySelector('#recovery-draft-note').textContent='';document.querySelector('#recovery-result').textContent='اظهار تطبیق ثبت شد. هیچ پرداخت یا پیامکی فعال یا ارسال نشد.';
  }catch{recoveryError();}
  finally{f.review_password.value='';await readProvider();await readRecovery();recoveryBusy=false;recoveryControls();providerControls();}
 };
-lifecycle.on(window,'pagehide',()=>{recoveryForm.reset();compareForm.reset();dismissForm.reset();recoveryPage=null;recoveryState=null;document.querySelector('#recovery-inventory').textContent='';});
+lifecycle.on(window,'pagehide',()=>{recoveryForm.reset();compareForm.reset();dismissForm.reset();recoveryPage=null;recoveryState=null;recoveryDraftContext=null;document.querySelector('#recovery-inventory').textContent='';});
 
 lifecycle.guard(()=>supportBusy||initializing||healthBusy||offsiteBusy||providerBusy||recoveryBusy||inventoryBusy?'busy':Array.from(document.querySelectorAll('main input,main select,main textarea')).some(e=>!e.closest('[hidden]')&&e.type!=='hidden'&&e.name!=='csrf'&&(e.type==='checkbox'?e.checked!==e.defaultChecked:e.type==='file'?e.files.length>0:e.tagName==='SELECT'?Array.from(e.options).some(o=>o.selected!==o.defaultSelected)&&e.selectedIndex>0:e.value!==e.defaultValue))?'draft':'ready');
 

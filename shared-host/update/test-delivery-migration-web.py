@@ -257,11 +257,21 @@ with sync_playwright() as p:
  from datetime import timezone
  form.locator("[name=covered_through]").fill(datetime.now(timezone.utc).isoformat(timespec="seconds"))
  form.locator("[name=external_unmatched]").fill("0")
+ # A wider coverage start and evidence files must survive an unchanged authoritative read.
+ from datetime import timedelta
+ earlier=(datetime.fromisoformat(review['source']['snapshot_started_at'])-timedelta(days=1)).isoformat(timespec="seconds")
+ form.locator("[name=covered_from]").fill(earlier);through=form.locator("[name=covered_through]").input_value()
  for n in ["source_stopped","all_accounts","confirmed"]:form.locator("[name="+n+"]").check()
+ page.locator("#recovery-refresh").click();expect(page.locator("#recovery-refresh")).to_be_enabled(timeout=15000)
+ expect(form.locator("[name=covered_from]")).to_have_value(earlier);expect(form.locator("[name=covered_through]")).to_have_value(through)
+ expect(page.locator("#recovery-local-time")).to_contain_text("تهران")
+ assert form.locator("[name=payment_report]").evaluate("e=>e.files[0]?.name")=="qa-payment.json" and form.locator("[name=sms_report]").evaluate("e=>e.files[0]?.name")=="qa-sms.json"
+ assert all(form.locator("[name="+n+"]").is_checked() for n in ["source_stopped","all_accounts","confirmed"])
+ check("unchanged recovery status preserves wider coverage and selected report files without attestation",True)
  form.locator("[name=review_username]").fill(b["admin_user"]);form.locator("[name=review_password]").fill(b["admin_password"]);form.locator("button").click()
  expect(page.locator("#recovery-result")).to_contain_text("اظهار تطبیق ثبت شد",timeout=15000)
  expect(page.locator("#recovery-summary")).to_contain_text("اظهار تطبیق ثبت شده",timeout=15000)
  expect(page.locator("#recovery-refresh")).to_be_enabled(timeout=15000)
  done=api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)
- check("installed manager records hashed synthetic statements without activation",done["completed"] and done["receipt"]["dismissed_findings"]==1 and ctx.request.get(origin+target+"/api/customer/session").status==404)
+ check("installed manager records hashed synthetic statements without activation",done["completed"] and done["receipt"]["covered_from"]==earlier and done["receipt"]["covered_through"]==through and done["receipt"]["dismissed_findings"]==1 and ctx.request.get(origin+target+"/api/customer/session").status==404)
  archive.unlink();browser.close()

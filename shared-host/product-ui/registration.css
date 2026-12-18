@@ -112,3 +112,7 @@
 }
 
 @media(min-width:1050px){.contact-profile-layout:has(#contact-profile-list:empty){grid-template-columns:1fr!important}.contact-profile-layout:has(#contact-profile-list:empty) #contact-profile-editor{grid-column:1}}
+
+/* A read-only lookup must not compete with an open transactional form. */
+#work.registration-operation-active #contact-independent,#work.registration-operation-pending #contact-independent{display:none!important}
+#contact-independent-form .actions{align-items:center;flex-wrap:wrap}#contact-independent-phone{min-width:0;flex:1 1 180px}#contact-independent-results:empty{display:none}
