@@ -162,7 +162,8 @@ final class ProviderSettings {
   $source=self::recoverySource($s);$sid=self::sourceId($s);$findings=self::findings($s);
   if($action==='status'){
    self::fields($b,['action']);
-   return ['source_id'=>$sid,'source'=>$source,'full_history_required'=>$source['snapshot_started_at']===null,'completed'=>self::receiptValid($s),'receipt'=>self::receiptValid($s)?$s['recovery_review']:null,'open_findings'=>self::openFindings($findings),'dismissed_findings'=>count($findings)-count(self::openFindings($findings)),'dismissed_finding_ids'=>array_keys(array_filter($findings,static fn($f)=>$f['result']==='dismissed'))]+self::localInventory($p);
+   $open=self::openFindings($findings);$dismissed=array_keys(array_filter($findings,static fn($f)=>$f['result']==='dismissed'));$completed=self::receiptValid($s);
+   return ['source_id'=>$sid,'source'=>$source,'full_history_required'=>$source['snapshot_started_at']===null,'completed'=>$completed,'receipt'=>$completed?$s['recovery_review']:null,'open_findings'=>$open,'dismissed_findings'=>count($dismissed),'dismissed_finding_ids'=>$dismissed,'dismissal_completed'=>count($findings)>0&&count($open)===0&&count($dismissed)===count($findings)]+self::localInventory($p);
   }
   if($action==='inventory'){
    self::fields($b,['action','kind','after','limit']);$kind=$b['kind'];$after=$b['after'];$limit=$b['limit'];
