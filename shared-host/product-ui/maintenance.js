@@ -4,6 +4,30 @@ const lifecycle=window.SoknaPage.current();
 const form=document.querySelector('#backup'),status=document.querySelector('#status'),off=document.querySelector('#offsite-form'),result=document.querySelector('#offsite-result');
 for(const id of ['status','offsite-result','support-result','health-result','routine-note','provider-result','provider-read-note','recovery-read-note'])window.SoknaFeedback?.context(document.getElementById(id));
 let csrf='',portable=null,offsiteBusy=false,initializing=true,healthBusy=false,inventoryBusy=false,routineReadFailed=false,versionReadFailed=false,healthReadFailed=false,backupRequested=false;
+let backupCommand=null,backupBusy=false,backupSending=false,backupProtocol=false;
+const backupPanel=document.querySelector('#backup-progress'),backupNote=document.querySelector('#backup-request-note'),backupFile=document.querySelector('#backup-request-file'),backupReceived=document.querySelector('#backup-received'),backupRetry=document.querySelector('#backup-retry');
+function validBackupCommand(v){return v===null||!!v&&/^[a-f0-9]{32}$/.test(v.id)&&['fresh','automatic','post-migration'].includes(v.mode)&&['armed','started','generated','rejected','unknown','closed'].includes(v.state)&&(v.receipt===null||!!v.receipt&&typeof v.receipt.name==='string'&&/^[a-f0-9]{64}$/.test(v.receipt.sha256)&&Number.isSafeInteger(v.receipt.bytes)&&v.receipt.bytes>0&&Number.isSafeInteger(v.receipt.created_at))&&(v.state!=='generated'||v.receipt!==null)&&(v.state!=='closed'||['received','retry'].includes(v.outcome));}
+function sameBackupReceipt(a,b){return !!a&&!!b&&['name','sha256','bytes','created_at'].every(k=>a[k]===b[k]);}
+function renderBackup(){
+ const c=backupCommand,active=!!c&&c.state!=='closed';backupPanel.hidden=!backupRequested&&!c;backupFile.textContent=c?.receipt?c.receipt.name+' · '+c.receipt.bytes.toLocaleString('fa-IR')+' بایت':'';
+ backupNote.textContent=!c?'نتیجه درخواست هنوز مشخص نیست؛ فقط وضعیت را بررسی کنید.':c.state==='generated'?'آرشیو این درخواست آماده شده است. پایان دانلود را در مرورگر بررسی کنید.':c.state==='rejected'?'درخواست پذیرفته نشد؛ رمز مدیر و مجوز را بررسی کنید.':c.state==='closed'?(c.outcome==='received'?'دریافت فایل به اظهار شما ثبت شد؛ نگهداری خارج هاست جداگانه است.':'درخواست قبلی تعیین تکلیف شد؛ دریافت فایل تأیید نشده است.'):'نتیجه این درخواست هنوز قطعی نیست؛ دانلود را بررسی کنید.';
+ const blocked=backupBusy||healthBusy||healthReadFailed||initializing||!backupProtocol;
+ if(active&&c.state==='generated'&&!sameBackupReceipt(c.receipt,portable))backupNote.textContent='آخرین خروجی سرور مربوط به این درخواست نیست. دریافت این فایل را نمی‌توان در این گردش تأیید کرد؛ پس از تعیین تکلیف دانلود، درخواست تازه آغاز کنید.';
+ backupReceived.hidden=!(active&&c.state==='generated'&&sameBackupReceipt(c.receipt,portable));backupRetry.hidden=!active;backupReceived.disabled=backupRetry.disabled=blocked;
+ off.hidden=!portable||healthReadFailed||backupBusy||backupRequested||!!(c?.state==='closed'&&c.outcome==='retry'&&sameBackupReceipt(c.receipt,portable));
+}
+function applyBackupStatus(h){
+ if(!Object.prototype.hasOwnProperty.call(h,'backup_request')||!validBackupCommand(h.backup_request))throw Error('backup protocol');
+ const c=h.backup_request;
+ // A stale or unrelated status cannot release a known in-flight command.
+ if(backupRequested&&backupCommand&&(!c||c.id!==backupCommand.id||backupCommand.state==='generated'&&c.state!=='generated'&&c.state!=='closed'))throw Error('backup status mismatch');
+ backupProtocol=true;backupCommand=c;backupRequested=!!c&&c.state!=='closed';renderBackup();
+}
+async function finishBackup(action){if(!backupCommand||!backupRequested||backupBusy||healthBusy||healthReadFailed||!backupProtocol)return;
+ if(action==='retry'&&!window.confirm('دانلود قبلی پایان یافته یا آن را متوقف کرده‌اید؟ دریافت فایل تأیید نمی‌شود.'))return;
+ const id=backupCommand.id;backupBusy=true;healthAction();try{const rr=await post('api/maintenance/backup-request',{action,id});const c=await rr.json();if(!rr.ok||!validBackupCommand(c)||c.id!==id||c.state!=='closed'||c.outcome!==action)throw Error('backup closure');backupCommand=c;backupRequested=false;await refresh();}catch{healthReadFailed=true;backupNote.textContent='نتیجه تعیین تکلیف نامشخص است؛ وضعیت را دوباره بررسی کنید.';}finally{backupBusy=false;healthAction();}
+}
+backupReceived.onclick=()=>finishBackup('received');backupRetry.onclick=()=>finishBackup('retry');
 let supportBusy=false;const supportButton=document.querySelector('#support-download'),supportResult=document.querySelector('#support-result');
 const date=t=>new Date(t*1000).toLocaleString('fa-IR');
 // Quick access is navigation only, never submission or service activation.
@@ -16,7 +40,7 @@ for(const button of taskJump.querySelectorAll('[data-maintenance-target]'))butto
  if(window.SoknaFeedback?.focusVisible)window.SoknaFeedback.focusVisible(target);else target.focus();
 };
 const refreshButton=document.querySelector('#refresh-health'),healthResult=document.querySelector('#health-result');
-function healthAction(){form.querySelector('button[type=submit]').disabled=backupRequested||initializing||healthBusy||offsiteBusy||inventoryBusy;supportButton.disabled=!csrf||initializing||supportBusy||healthBusy||offsiteBusy||inventoryBusy;refreshButton.hidden=!(routineReadFailed||versionReadFailed||healthReadFailed||backupRequested);refreshButton.disabled=!csrf||initializing||healthBusy||offsiteBusy||inventoryBusy;inventoryControls();}
+function healthAction(){form.querySelector('button[type=submit]').disabled=backupRequested||backupBusy||!backupProtocol||healthReadFailed||initializing||healthBusy||offsiteBusy||inventoryBusy;supportButton.disabled=!csrf||initializing||supportBusy||backupBusy||healthBusy||offsiteBusy||inventoryBusy;refreshButton.hidden=!(routineReadFailed||versionReadFailed||healthReadFailed||backupRequested);refreshButton.disabled=!csrf||initializing||healthBusy||offsiteBusy||inventoryBusy||backupBusy;inventoryControls();renderBackup();}
 function healthNotice(){if(routineReadFailed||versionReadFailed||healthReadFailed)healthResult.textContent='بخشی از وضعیت قابل دریافت نیست. فقط بررسی دوباره را انتخاب کنید.';}
 function healthUnavailable(){
  healthReadFailed=true;healthAction();
@@ -24,9 +48,9 @@ function healthUnavailable(){
  portable=null;off.hidden=true;document.querySelector('#auto-option').disabled=true;document.querySelector('#post-migration-option').disabled=true;document.querySelector('#post-migration-info').hidden=true;document.querySelector('#portable-info').textContent='وضعیت آخرین خروجی قابل دریافت نیست.';document.querySelector('#offsite-info').textContent='وضعیت تأیید خارج از هاست نامشخص است.';
 }
 
-async function post(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)});}
+async function post(path,body){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);try{return await fetch(path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body),signal:controller.signal});}finally{clearTimeout(timer);}}
 supportButton.onclick=async()=>{
- if(!csrf||supportBusy||initializing||healthBusy||offsiteBusy||inventoryBusy)return;supportBusy=true;healthAction();supportResult.hidden=false;supportResult.textContent='در حال دریافت گزارش همین نصب…';const c=new AbortController(),timer=setTimeout(()=>c.abort(),20000);let url=null;
+ if(!csrf||supportBusy||backupBusy||initializing||healthBusy||offsiteBusy||inventoryBusy)return;supportBusy=true;healthAction();supportResult.hidden=false;supportResult.textContent='در حال دریافت گزارش همین نصب…';const c=new AbortController(),timer=setTimeout(()=>c.abort(),20000);let url=null;
  try{const response=await fetch('api/maintenance/support',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:'{}',signal:c.signal});if(!response.ok)throw Error('report');const raw=await response.text();if(raw.length>32768)throw Error('report size');const report=JSON.parse(raw);if(report?.format!=='sokna-events-manager-support-v1')throw Error('report format');if(lifecycle.disposing)return;url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='sokna-events-support.json';a.click();supportResult.textContent='گزارش آماده دریافت شد. در صورت نیاز همین فایل را برای مسئول پشتیبانی ارسال کنید.';}
  catch{if(!lifecycle.disposing)supportResult.textContent='گزارش قابل دریافت نیست. دوباره دریافت کنید؛ هیچ تغییری ثبت نشده است. اگر برنامه در دسترس نیست، از نگهداری مستقل استفاده کنید.';}
  finally{clearTimeout(timer);if(url!==null)setTimeout(()=>URL.revokeObjectURL(url),1000);supportBusy=false;if(!lifecycle.disposing)healthAction();}
@@ -45,15 +69,26 @@ async function refresh(){
  portable=h.last_portable??null;document.querySelector('#offsite-panel').hidden=false;
  const portableInfo=document.querySelector('#portable-info');portableInfo.textContent=portable?'آخرین خروجی: '+portable.name+' · '+date(portable.created_at):'هنوز خروجی قابل انتقال ثبت نشده است.';if(portable){const details=document.createElement('details'),summary=document.createElement('summary'),p=document.createElement('p');details.className='task-disclosure';summary.textContent='شناسه بررسی صحت فایل';p.textContent='SHA-256: '+portable.sha256;p.style.overflowWrap='anywhere';details.append(summary,p);portableInfo.append(details);}
  document.querySelector('#offsite-info').textContent=h.offsite_confirmation?'آخرین تأیید مدیر: '+date(h.offsite_confirmation.confirmed_at)+'؛ زمان داده‌ها: '+date(h.offsite_confirmation.created_at):'هنوز تأیید نگهداری خارج از هاست ثبت نشده است.';
- off.hidden=!portable;off.elements.confirmed.checked=false;healthReadFailed=false;backupRequested=false;healthAction();
+ off.elements.confirmed.checked=false;healthReadFailed=false;applyBackupStatus(h);healthAction();
 }
 (async()=>{try{const r=await fetch('api/session',{cache:'no-store'});const s=await r.json();if(!r.ok||typeof s.authenticated!=='boolean'||typeof s.csrf!=='string'||!/^[a-f0-9]{64}$/.test(s.csrf))throw Error();window.SoknaShell?.session(s);if(!s.authenticated||s.maintenance!==true){status.hidden=false;status.textContent=s.authenticated?'مجوز نگهداری ندارید. از منوی سامانه، بخش مجاز خود را انتخاب کنید.':'ورود مدیر اصلی سامانه لازم است.';return;}csrf=s.csrf;form.elements.csrf.value=csrf;document.querySelectorAll('[data-maintenance-protected]').forEach(e=>e.hidden=false);form.hidden=false;status.textContent='';status.hidden=true;await routineReady();if(s.provider_settings===true){document.querySelector('#provider-panel').hidden=false;document.querySelector('#provider-task-links').hidden=false;try{await providerRefresh();}catch{document.querySelector('#provider-result').textContent='تنظیمات قابل دریافت نیست.';}}try{await refresh();}catch{healthUnavailable();healthResult.textContent='دریافت وضعیت ناموفق بود. دوباره بررسی کنید.';}}catch{window.SoknaShell?.session({authenticated:false});status.hidden=false;status.textContent='ورود مدیر اصلی سامانه یا بررسی دوبارهٔ وضعیت لازم است.';}finally{initializing=false;healthAction();healthNotice();providerControls();}})();
-form.addEventListener('submit',event=>{if(inventoryBusy||backupRequested||healthBusy||offsiteBusy||initializing){event.preventDefault();return;}if(form.elements.mode.selectedOptions[0]?.disabled!==false){event.preventDefault();status.hidden=false;status.textContent='نوع پشتیبان انتخاب‌شده قابل تأیید نیست؛ وضعیت را دوباره بررسی کنید یا نوع دیگری را صریحاً انتخاب کنید.';return;}backupRequested=true;if(!off.elements.offsite_username.value){off.elements.offsite_username.value=form.elements.username.value;off.elements.offsite_username.defaultValue=form.elements.username.value;}healthAction();status.hidden=false;status.textContent='درخواست دریافت فایل ارسال شد. پس از پایان دانلود، وضعیت را بررسی کنید؛ تا بازخوانی، ارسال مجدد بسته است.';});
+form.addEventListener('submit',async event=>{
+ if(backupSending){backupSending=false;return;}
+ event.preventDefault();if(inventoryBusy||backupRequested||backupBusy||!backupProtocol||healthReadFailed||healthBusy||offsiteBusy||initializing)return;
+ if(form.elements.mode.selectedOptions[0]?.disabled!==false){status.hidden=false;status.textContent='نوع پشتیبان انتخاب‌شده قابل تأیید نیست؛ وضعیت را دوباره بررسی کنید یا نوع دیگری را صریحاً انتخاب کنید.';return;}
+ const mode=form.elements.mode.value,username=form.elements.username.value,password=form.elements.password.value,archivePassword=form.elements.backup_password.value;backupBusy=true;backupRequested=true;backupCommand=null;healthAction();
+ try{const rr=await post('api/maintenance/backup-request',{action:'prepare',mode});const c=await rr.json();if(!rr.ok||!validBackupCommand(c)||!c||c.state!=='armed'||c.mode!==mode)throw Error('prepare');backupCommand=c;form.elements.backup_request.value=c.id;
+ if(lifecycle.disposing||form.elements.mode.value!==mode||form.elements.username.value!==username||form.elements.password.value!==password||form.elements.backup_password.value!==archivePassword||!form.checkValidity())throw Error('draft changed');
+ if(!off.elements.offsite_username.value){off.elements.offsite_username.value=form.elements.username.value;off.elements.offsite_username.defaultValue=form.elements.username.value;}
+ backupSending=true;form.requestSubmit();backupSending=false;setTimeout(()=>{form.elements.password.value='';form.elements.backup_password.value='';},0);
+ }catch{form.elements.password.value='';form.elements.backup_password.value='';healthReadFailed=true;}
+ finally{backupBusy=false;healthAction();window.SoknaFeedback?.focusVisible(backupPanel.querySelector('h2'));}
+});
 // Native form submission already captured its entry list; clear only the local secrets.
 form.addEventListener('formdata',()=>{if(backupRequested)setTimeout(()=>{form.elements.password.value='';form.elements.backup_password.value='';},0);});
 refreshButton.addEventListener('click',async()=>{if(healthBusy||offsiteBusy||!csrf)return;healthBusy=true;healthAction();healthResult.textContent='در حال بررسی…';try{if(routineReadFailed)await routineReady();await refresh();healthResult.textContent='وضعیت به‌روز شد.';status.hidden=true;status.textContent='';}catch{healthUnavailable();}finally{healthBusy=false;healthAction();healthNotice();if(refreshButton.hidden&&!lifecycle.disposing)healthResult.focus({preventScroll:true});}});
 off.addEventListener('submit',async ev=>{
- ev.preventDefault();if(offsiteBusy||refreshButton.disabled||!portable||!off.elements.confirmed.checked)return;offsiteBusy=true;healthAction();
+ ev.preventDefault();if(offsiteBusy||backupRequested||backupBusy||healthReadFailed||off.hidden||refreshButton.disabled||!portable||!off.elements.confirmed.checked)return;offsiteBusy=true;healthAction();
  const button=off.querySelector('button');button.disabled=true;
  const sha=portable.sha256;try{const r=await post('api/maintenance/offsite',{username:off.elements.offsite_username.value,password:off.elements.offsite_password.value,sha256:sha,confirmed:true});if(!r.ok)throw Error();const v=await r.json();if(v.confirmed!==true||v.sha256!==sha||!Number.isSafeInteger(v.confirmed_at))throw Error();result.textContent='اظهار نگهداری این نسخه ثبت شد؛ این تأیید جایگزین آزمون بازیابی نیست.';}
  catch{result.textContent='رسید قطعی این درخواست دریافت نشد؛ قبل از تکرار، وضعیت نگهداری را بررسی کنید.';}
@@ -69,7 +104,7 @@ const providerDiscard=document.getElementById('provider-discard'),providerDraftN
 const providerReadNote=document.querySelector('#provider-read-note'),providerReadButton=document.querySelector('#provider-refresh');
 const taskView=document.querySelector('#provider-task');
 const providerDraftFields={sms:['api_key','otp_template','sender','provider_password','sms_username','sms_parameter'],payment:['merchant_id','payment_api_key','provider_password']};
-function providerLocked(){return providerBusy||recoveryBusy||inventoryBusy||initializing;}
+function providerLocked(){return providerBusy||backupBusy||recoveryBusy||inventoryBusy||initializing;}
 async function providerPost(path,body){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);try{const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body),signal:controller.signal});return {ok:r.ok,status:r.status,data:await r.json()};}finally{clearTimeout(timer);}}
 function providerControls(){const locked=providerLocked();for(const [kind,f] of Object.entries(providerForms)){const policy=kind==='sms'?f.querySelector('option[value="ticket-policy"]'):null;if(policy)policy.disabled=!providerState?.sms?.configured;const actionOption=f.elements.action.selectedOptions[0];f.querySelector('button').disabled=locked||!providerState||providerConflict[kind]||!actionOption||actionOption.disabled;for(const e of f.querySelectorAll('select,input'))e.disabled=locked||providerConflict[kind];}
  providerReadButton.disabled=locked;for(const id of ['sms-settings-open','payment-settings-open','provider-back'])document.getElementById(id).disabled=locked;
@@ -113,6 +148,10 @@ document.getElementById('sms-settings-open').onclick=()=>openProviderTask('sms')
 lifecycle.on(window,'pagehide',()=>{for(const kind of Object.keys(providerForms))clearProviderDraft(kind);});
 
 const recoveryForm=document.querySelector('#recovery-confirm'),compareForm=document.querySelector('#recovery-compare'),dismissForm=document.querySelector('#recovery-dismiss');
+const pendingDismissStorageKey='sokna:recovery-dismiss:v1';
+let pendingDismiss=null,pendingDismissSource=null;
+try{const saved=JSON.parse(sessionStorage.getItem(pendingDismissStorageKey)||'null');if(saved&&/^[a-f0-9]{64}$/.test(saved.finding)&&/^[a-f0-9]{64}$/.test(saved.source)){pendingDismiss=saved.finding;pendingDismissSource=saved.source;}}catch{}
+function clearPendingDismiss(){pendingDismiss=null;pendingDismissSource=null;try{sessionStorage.removeItem(pendingDismissStorageKey);}catch{}}
 let recoveryState=null,recoveryPage=null,recoveryNext=null,recoveryBusy=false,recoveryCursors=[null];
 let recoveryDraftContext=null;
 // An attestation belongs to a specific restored source and local ledger/findings.
@@ -130,8 +169,8 @@ function recoveryLocalDate(v){if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}
 function recoveryCoveragePreview(){const f=recoveryForm.elements;const start=recoveryLocalDate(f.covered_from.value.trim()),end=recoveryLocalDate(f.covered_through.value.trim());document.querySelector("#recovery-local-time").textContent=(recoveryDraftContext?.full?"پوشش: کل تاریخچه":start?"شروع محلی: "+start:"شروع: زمان معتبر وارد کنید")+" · "+(end?"پایان محلی: "+end:"پایان: زمان گزارش را وارد کنید");}
 for(const k of ["covered_from","covered_through"])recoveryForm.elements[k].addEventListener("input",recoveryCoveragePreview);
 const recoveryReadNote=document.querySelector('#recovery-read-note'),recoveryReadButton=document.querySelector('#recovery-refresh');
-function inventoryControls(){form.querySelector('button[type=submit],button:not([type])').disabled=backupRequested||initializing||healthBusy||offsiteBusy||inventoryBusy;const blocked=initializing||healthBusy||offsiteBusy||inventoryBusy||providerBusy||recoveryBusy||!recoveryState;for(const id of ['recovery-kind','recovery-list','recovery-prev','recovery-next'])document.querySelector('#'+id).disabled=blocked;document.querySelector('#recovery-inventory').setAttribute('aria-busy',String(inventoryBusy));}
-function recoveryControls(){const blocked=providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed;compareForm.querySelector('button').disabled=blocked;dismissForm.querySelector('button').disabled=blocked;recoveryForm.querySelector('button').disabled=blocked||recoveryState.unresolved_payments!==0||recoveryState.open_findings.length!==0;recoveryReadButton.disabled=providerBusy||recoveryBusy||inventoryBusy;inventoryControls();}
+function inventoryControls(){form.querySelector('button[type=submit],button:not([type])').disabled=backupRequested||backupBusy||!backupProtocol||healthReadFailed||initializing||healthBusy||offsiteBusy||inventoryBusy;const blocked=initializing||healthBusy||offsiteBusy||inventoryBusy||providerBusy||recoveryBusy||!recoveryState;for(const id of ['recovery-kind','recovery-list','recovery-prev','recovery-next'])document.querySelector('#'+id).disabled=blocked;document.querySelector('#recovery-inventory').setAttribute('aria-busy',String(inventoryBusy));}
+function recoveryControls(){const blocked=providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed;compareForm.querySelector('button').disabled=blocked||pendingDismiss!==null;dismissForm.querySelector('button').disabled=blocked||recoveryState.open_findings.length===0||pendingDismiss!==null;for(const e of dismissForm.querySelectorAll('input,select'))e.disabled=recoveryBusy||pendingDismiss!==null;recoveryForm.querySelector('button').disabled=blocked||pendingDismiss!==null||recoveryState.unresolved_payments!==0||recoveryState.open_findings.length!==0;recoveryReadButton.disabled=providerBusy||recoveryBusy||inventoryBusy;inventoryControls();}
 async function recoveryApi(review,username=null,password=null){
  const r=await post('api/providers/recovery-review',{review,username,password});if(!r.ok)throw Error('recovery');return r.json();
 }
@@ -143,7 +182,15 @@ async function recoveryRefresh(){
  document.querySelector('#recovery-from').hidden=s.full_history_required;recoveryForm.elements.covered_from.required=!s.full_history_required;
  recoveryCoveragePreview();
  const findings=s.open_findings||[];document.querySelector('#recovery-findings').textContent='مغایرت ثبت‌شده باز: '+findings.length+' · ورودی نامرتبط/اصلاح‌شده: '+s.dismissed_findings;
- document.querySelector('#recovery-dismiss-panel').hidden=findings.length===0;dismissForm.elements.finding.replaceChildren(...findings.map(f=>new Option(f.kind+' · …'+f.reference_hint+' · '+(f.result==='missing'?'مفقود':'مغایر'),f.id)));
+ document.querySelector('#recovery-dismiss-panel').hidden=findings.length===0;const chosen=dismissForm.elements.finding.value;dismissForm.elements.finding.replaceChildren(...findings.map(f=>new Option(f.kind+' · …'+f.reference_hint+' · '+(f.result==='missing'?'مفقود':'مغایر'),f.id)));if(findings.some(f=>f.id===chosen))dismissForm.elements.finding.value=chosen;
+ // Only an exact persisted dismissal receipt can resolve a lost mutation response.
+ if(pendingDismiss!==null){
+  if(pendingDismissSource!==s.source_id){clearPendingDismiss();document.querySelector('#recovery-result').textContent='مبدأ بازیابی تغییر کرده است؛ درخواست قبلی به این مبدأ مربوط نیست و دوباره ارسال نشده است.';}
+  else if(Array.isArray(s.dismissed_finding_ids)&&s.dismissed_finding_ids.every(id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id))){
+   if(s.dismissed_finding_ids.includes(pendingDismiss)){dismissForm.reset();document.querySelector('#recovery-result').textContent='اصلاح ورودی ثبت شد؛ رسید از وضعیت ذخیره‌شده بازیابی شد. هیچ تراکنش یا پیامکی تأیید نشد.';clearPendingDismiss();}
+   else if(findings.some(f=>f.id===pendingDismiss)){document.querySelector('#recovery-result').textContent='اصلاح این مورد در وضعیت فعلی ثبت نشده است؛ در صورت نیاز همین مورد را پس از بررسی دوباره ثبت کنید.';clearPendingDismiss();}
+  }
+ }
  recoveryControls();
 }
 async function readRecovery(){try{await recoveryRefresh();recoveryReadNote.textContent='وضعیت بازخوانی شد؛ هیچ تغییر دیگری ارسال نشد.';}catch{recoveryState=null;recoveryControls();recoveryReadNote.textContent='بازخوانی ناموفق بود؛ ثبت تغییر تا دریافت وضعیت غیرفعال است.';}}
@@ -196,14 +243,17 @@ function compareFields(){
 function compareReceipt(){const k=compareForm.elements.compare_kind.value,need=k==='refund'||k==='payment'&&compareForm.elements.compare_state.value==='credited';document.querySelector('#compare-receipt').hidden=!need;compareForm.elements.compare_receipt.required=need;}
 compareForm.elements.compare_kind.onchange=compareFields;compareForm.elements.compare_state.onchange=compareReceipt;compareFields();
 compareForm.onsubmit=async e=>{
- e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed)return;recoveryBusy=true;recoveryControls();providerControls();const f=compareForm.elements,k=f.compare_kind.value,st=f.compare_state.value;
+ e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed||pendingDismiss!==null)return;recoveryBusy=true;recoveryControls();providerControls();const f=compareForm.elements,k=f.compare_kind.value,st=f.compare_state.value;
  try{const r=await recoveryApi({action:'compare',kind:k,account:f.compare_account.value.trim(),reference:f.compare_reference.value.trim(),amount_irr:k==='sms'?null:f.compare_amount.value.trim(),state:st,receipt:k==='refund'||k==='payment'&&st==='credited'?f.compare_receipt.value.trim():null,method:k==='refund'?f.compare_method.value:null});
  document.querySelector('#recovery-compare-result').textContent=({matched:'رکورد محلی منطبق است.',missing:'رکورد در نسخه بازیابی‌شده نیست. تطبیق نهایی را ثبت نکنید.',mismatch:'وضعیت یا مبلغ/رسید ناسازگار است؛ مغایرت ثبت شد.',needs_review:'رکورد محلی وجود دارد ولی علامت بررسی آن حفظ می‌شود.'})[r.result]||'نتیجه نامشخص';}
  catch{document.querySelector('#recovery-compare-result').textContent='رسید مقایسه دریافت نشد؛ وضعیت را پیش از تکرار بررسی کنید.';}finally{await readRecovery();recoveryBusy=false;recoveryControls();providerControls();}
 };
 dismissForm.onsubmit=async e=>{
- e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed)return;recoveryBusy=true;recoveryControls();providerControls();const f=dismissForm.elements;
- try{const r=await recoveryApi({action:'dismiss',finding:f.finding.value,reason:f.dismiss_reason.value.trim(),confirmed:f.dismiss_confirmed.checked},f.dismiss_username.value,f.dismiss_password.value);if(!r.dismissed)throw Error();dismissForm.reset();document.querySelector('#recovery-result').textContent='اصلاح ورودی ثبت شد؛ هیچ تراکنش یا پیامکی تأیید نشد.';}
+ e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed||pendingDismiss!==null)return;const f=dismissForm.elements,finding=f.finding.value;
+ if(!recoveryState.open_findings.some(row=>row.id===finding))return;
+ const review={action:'dismiss',finding,reason:f.dismiss_reason.value.trim(),confirmed:f.dismiss_confirmed.checked},username=f.dismiss_username.value,password=f.dismiss_password.value;
+ pendingDismiss=finding;pendingDismissSource=recoveryState.source_id;try{sessionStorage.setItem(pendingDismissStorageKey,JSON.stringify({source:pendingDismissSource,finding}));}catch{}recoveryBusy=true;recoveryControls();providerControls();document.querySelector('#recovery-result').textContent='در حال ثبت اصلاح این ورودی؛ درخواست را تکرار نکنید…';
+ try{const r=await recoveryApi(review,username,password);if(r.dismissed!==true||r.finding!==finding)throw Error('receipt');clearPendingDismiss();dismissForm.reset();document.querySelector('#recovery-result').textContent='اصلاح ورودی ثبت شد؛ هیچ تراکنش یا پیامکی تأیید نشد.';}
  catch{recoveryError();}finally{f.dismiss_password.value='';await readRecovery();recoveryBusy=false;recoveryControls();providerControls();}
 };
 async function fileDigest(file){
@@ -211,7 +261,7 @@ async function fileDigest(file){
  const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
 }
 recoveryForm.onsubmit=async e=>{
- e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed)return;const s=recoveryState,f=recoveryForm.elements;recoveryBusy=true;recoveryControls();providerControls();
+ e.preventDefault();if(providerBusy||recoveryBusy||inventoryBusy||!recoveryState||recoveryState.completed||pendingDismiss!==null)return;const s=recoveryState,f=recoveryForm.elements;recoveryBusy=true;recoveryControls();providerControls();
  try{
   if(f.external_unmatched.value!=='0'||s.unresolved_payments!==0||s.open_findings.length!==0)throw Error('unresolved');
   const paymentHash=await fileDigest(f.payment_report.files[0]),smsHash=await fileDigest(f.sms_report.files[0]);const r=await recoveryApi({action:'confirm',source_id:s.source_id,ledger_sha256:s.ledger_sha256,payment_statement_sha256:paymentHash,sms_statement_sha256:smsHash,covered_from:s.full_history_required?null:f.covered_from.value.trim(),covered_through:f.covered_through.value.trim(),source_stopped:f.source_stopped.checked,all_accounts:f.all_accounts.checked,external_unmatched:Number(f.external_unmatched.value),retain_unknown_sms:f.retain_unknown_sms.checked,confirmed:f.confirmed.checked},f.review_username.value,f.review_password.value);
@@ -222,6 +272,6 @@ recoveryForm.onsubmit=async e=>{
 };
 lifecycle.on(window,'pagehide',()=>{recoveryForm.reset();compareForm.reset();dismissForm.reset();recoveryPage=null;recoveryState=null;recoveryDraftContext=null;document.querySelector('#recovery-inventory').textContent='';});
 
-lifecycle.guard(()=>supportBusy||initializing||healthBusy||offsiteBusy||providerBusy||recoveryBusy||inventoryBusy?'busy':providerTask&&(providerConflict[providerTask]||providerDirty(providerTask))?'draft':Array.from(document.querySelectorAll('main input,main select,main textarea')).some(e=>!e.closest('[hidden]')&&e.type!=='hidden'&&e.name!=='csrf'&&(e.type==='checkbox'?e.checked!==e.defaultChecked:e.type==='file'?e.files.length>0:e.tagName==='SELECT'?Array.from(e.options).some(o=>o.selected!==o.defaultSelected)&&e.selectedIndex>0:e.value!==e.defaultValue))?'draft':'ready');
+lifecycle.guard(()=>supportBusy||backupBusy||initializing||healthBusy||offsiteBusy||providerBusy||recoveryBusy||inventoryBusy?'busy':providerTask&&(providerConflict[providerTask]||providerDirty(providerTask))?'draft':Array.from(document.querySelectorAll('main input,main select,main textarea')).some(e=>!e.closest('[hidden]')&&e.type!=='hidden'&&e.name!=='csrf'&&(e.type==='checkbox'?e.checked!==e.defaultChecked:e.type==='file'?e.files.length>0:e.tagName==='SELECT'?Array.from(e.options).some(o=>o.selected!==o.defaultSelected)&&e.selectedIndex>0:e.value!==e.defaultValue))?'draft':'ready');
 
 })();

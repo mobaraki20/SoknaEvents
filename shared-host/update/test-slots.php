@@ -46,6 +46,14 @@ $slots->completeProbe(fn($path)=>file_get_contents($path.'/PortableWeb.php')===$
 check('successful probe publishes atomic current and previous',$slots->activeCore()===$root.'/releases/release-two/core'&&$slots->state()['previous']==='baseline');
 mkdir($root.'/releases/unknown',0700);put($root.'/releases/release-two/core/PortableWeb.php','<?php // corrupt');
 reject(fn()=>$slots->activeCore(),'corrupt current fails closed, no unknown fallback');
+$beforePolicyRollback=$slots->state();put($root.'/ticket-sms-policy.json',json_encode(['format'=>1,'provider_sha256'=>str_repeat('a',64),'enabled'=>false]));
+try{$slots->rollback();throw new RuntimeException('unsafe policy rollback allowed');}catch(RuntimeException $e){if($e->getMessage()!=='ticket sms policy rollback incompatible')throw $e;}
+check('legacy target cannot bypass explicit ticket SMS opt-out and state is unchanged',$slots->state()===$beforePolicyRollback&&is_file($root.'/ticket-sms-policy.json'));
+// Synthetic fixture only: absence of a policy and a non-active SMS envelope permit historical code rollback.
+unlink($root.'/ticket-sms-policy.json');put($root.'/providers.json',json_encode(['format'=>1,'version'=>1,'sms'=>['enabled'=>true,'credentials'=>[]],'payment'=>null]));
+try{$slots->rollback();throw new RuntimeException('unsafe active provider rollback allowed');}catch(RuntimeException $e){if($e->getMessage()!=='ticket sms policy rollback incompatible')throw $e;}
+check('active legacy SMS cannot bypass policy on rollback',$slots->state()===$beforePolicyRollback);
+put($root.'/providers.json',json_encode(['format'=>1,'version'=>1,'sms'=>['enabled'=>false,'credentials'=>[]],'payment'=>null]));
 $slots->rollback();check('explicit code rollback uses verified previous',$slots->activeCore()===$root.'/core'&&$slots->state()['high_water']===2);
 reject(fn()=>$slots->stage(fixturePackage($root,$modified,$schema,$sk,'baseline','older',1)),'older signed package cannot downgrade');
 echo "SIGNED_CODE_SLOT_QA_PASS; NOT INSTALLABLE\n";

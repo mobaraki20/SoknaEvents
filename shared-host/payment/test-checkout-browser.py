@@ -363,6 +363,17 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     report=api(mgr,"sms/report",f,csrf);link=json.loads((fixture/"send.json").read_text())["link"]
     if seat_mode:check("synthetic delivery contains both seat labels",json.loads((fixture/"send.json").read_text())["seat_labels"] is True)
     check("automatic one-attempt ticket link; accepted is not delivered",report["counts"]["attempts"]==1 and report["counts"]["accepted"]==1 and report["counts"]["delivered"]==0 and link.endswith("#ticket="+booking_key))
+    assert api(ctx,'customer/sms-status',{'reservation':res,'key':booking_key},cs['csrf'])=={'state':'accepted','review':False,'retry_allowed':False}
+    sms_mutations=[]
+    def observe_sms_write(req):
+     if req.method=='POST' and req.url.endswith(('/api/customer/sms-send','/api/customer/sms-refresh')):sms_mutations.append(True)
+    page.on('request',observe_sms_write)
+    try:
+     page.locator('#customer-booking-refresh').click();expect(page.locator('#customer-sms-note')).to_contain_text('درخواست پیامک پذیرفته شده است')
+     expect(page.locator('#customer-sms-send')).to_be_hidden()
+     assert not sms_mutations and api(mgr,'sms/report',f,csrf)==report
+     check('confirmed booking refresh displays persisted SMS receipt without provider call or mutation',True)
+    finally:page.remove_listener('request',observe_sms_write)
     page.locator("#customer-ticket").click();expect(page.locator("#ticket-card")).to_be_visible();expect(page.locator("#customer-ticket-title")).to_be_focused()
     expect(page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000);expect(page.locator('#ticket-text-file')).to_be_hidden()
     page.locator('#customer-ticket-alternatives summary').click();expect(page.locator('#ticket-text-file')).to_be_visible();expect(page.locator('#ticket-copy')).to_be_visible();expect(page.locator('#ticket-download')).to_be_visible()

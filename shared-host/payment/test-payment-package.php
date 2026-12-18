@@ -189,7 +189,11 @@ if($delivery){
  $sms=new \SoknaEvents\SmsLab\TicketSmsService($c,'kavenegar',$account,$template,'https://source.invalid/events-public.html',$gatewaySms->send(...),$gatewaySms->status(...));
  try{$sms->request('+989120000001',$res,$bookingKey);throw new RuntimeException('wrong owner');}catch(RuntimeException $e){if($e->getMessage()!=='sms unavailable')throw $e;}
  check('wrong owner cannot dispatch ticket SMS',$sendCalls===0);
+ check('local SMS status before claim is read-only',$sms->state($phone,$res,$bookingKey)===['state'=>'not_requested','review'=>false,'retry_allowed'=>false]&&$sendCalls===0&&$statusCalls===0);
  check('one durable ticket SMS claim and no repeated dispatch',$sms->request($phone,$res,$bookingKey)['state']==='accepted'&&$sms->request($phone,$res,$bookingKey)['state']==='accepted'&&$sendCalls===1);
+ $storedSms=$p->query("SELECT * FROM ticket_sms_attempts WHERE provider='kavenegar'")->fetchAll(PDO::FETCH_ASSOC);
+ check('local accepted status does not poll, send, or mutate the ledger',$sms->state($phone,$res,$bookingKey)===['state'=>'accepted','review'=>false,'retry_allowed'=>false]&&$sendCalls===1&&$statusCalls===0&&$storedSms===$p->query("SELECT * FROM ticket_sms_attempts WHERE provider='kavenegar'")->fetchAll(PDO::FETCH_ASSOC));
+ try{$sms->state('+989120000001',$res,$bookingKey);throw new RuntimeException('wrong owner local SMS status');}catch(RuntimeException $e){if($e->getMessage()!=='sms unavailable')throw $e;}
  check('delivery status cooldown prevents repeated provider polling',$sms->refresh($phone,$res,$bookingKey)['state']==='accepted'&&$statusCalls===0);
  $p->exec("UPDATE ticket_sms_attempts SET checked_at=UTC_TIMESTAMP(6)-INTERVAL 31 SECOND");
  check('wrong provider receipt cannot fabricate delivery',$sms->refresh($phone,$res,$bookingKey)['state']==='accepted'&&$statusCalls===1);
@@ -205,12 +209,27 @@ if($delivery){
  $filter=['event'=>$event,'reservation'=>$res,'before'=>null,'before_id'=>null,'limit'=>20];
  $report=$c->smsReport($actor,'1',$filter);
  check('event-scoped SMS report masks recipient and omits provider IDs',$report['counts']['delivered']===1&&$report['counts']['review']===1&&$report['rows'][0]['recipient_mask']==='0912*****00'&&!isset($report['rows'][0]['message_id'],$report['rows'][0]['account_revision']));
+ // Two distinct public bookings: definite rejection allows exactly one explicit retry; unknown never does.
+ $retryCases=[];
+ foreach(['definite','unknown'] as $case){
+  $sel=['event'=>$altEvent,'type'=>$altType,'quantity'=>1,'code'=>null];$q=$c->quotePublic($sel);$rk=bin2hex(random_bytes(16));
+  $h=$c->holdPublic($phone,$sel+['first'=>'QA','last'=>'Retry','key'=>$rk,'event_version'=>$q['event_version'],'expected_amount_irr'=>$q['amount_irr']]);$rr=$h['reservation_id'];
+  if($h['status']!=='confirmed')$c->confirmManual($actor,'1',['event'=>$altEvent,'reservation'=>$rr,'amount_irr'=>'0','method'=>'none','reference'=>null,'key'=>bin2hex(random_bytes(16))],$ring->activeCrypto());
+  $calls=0;$fake=new \SoknaEvents\SmsLab\TicketSmsService($c,'kavenegar',$account,$template,'https://source.invalid/events-public.html',function()use(&$calls,$case){$calls++;return $case==='unknown'?\SoknaEvents\SmsLab\SmsContract::result('kavenegar','unknown'):($calls===1?\SoknaEvents\SmsLab\SmsContract::kavenegarResponse(418,'{"return":{"status":418}}'):\SoknaEvents\SmsLab\SmsContract::result('kavenegar','accepted','98766','1'));});
+  $first=$fake->request($phone,$rr,$rk);$before=$fake->state($phone,$rr,$rk);
+  check('retry case '.$case.' auto replay never dispatches',$fake->request($phone,$rr,$rk)===$first&&$calls===1);
+  check('retry case '.$case.' local evidence gates explicit retry',$before['retry_allowed']===($case==='definite'));
+  $result=$fake->retry($phone,$rr,$rk);$after=$fake->state($phone,$rr,$rk);$fake->retry($phone,$rr,$rk);
+  check('retry case '.$case.' bounded dispatch and authoritative receipt',$calls===($case==='definite'?2:1)&&$result['state']===($case==='definite'?'accepted':'unknown')&&$after['retry_allowed']===false);
+  $retryCases[]=[$rr,$rk,$after];
+ }
  $third=dirname($dest,2).'/delivery-final-restore/private';
  $cap=Maintenance::capture($p,$root,$cfg,$pw);
  check('nonempty delivery evidence captured by business snapshot',is_file($cap['path'])&&$cap['receipt']['verified']);
  $rest3=new Installer($third);$rest3->restore(db('sokna_sms_restore'),$token,'https://delivery-restore.invalid','/events',$schema,$cap['path'],$pw);
  $cfg3=$rest3->readPrivate('config.json');[$p3,$payment3]=Installer::installedConnection($cfg3,$third.'/core/schema.sql');$c3=new C($p3,$payment3);
  check('fresh restore preserves delivered evidence and review flag',$c3->smsReport($actor,'2',$filter)===$report);
+ foreach($retryCases as [$rr,$rk,$expected]){$d=$c3->ownerSmsDescriptor($phone,$rr,$rk,'kavenegar',$account,$template,false);check('restored retry receipt remains non-retryable',$d['state']===$expected['state']&&$d['retry_allowed']===false);}
  check('restored ticket link remains deduplicated and provider off',$c3->claimTicketSms($phone,$res,$bookingKey,'kavenegar',$account,$template)['claimed']===false&&CustomerRuntime::configuration($third)===null);
  $restoredSettings=(new \SoknaEvents\SmsLab\ProviderSettings($third))->status();
  check('restored installation has no provider secrets and requires independent reconciliation',$restoredSettings['version']===0&&!$restoredSettings['sms']['configured']&&!$restoredSettings['payment']['configured']&&$restoredSettings['recovery_review_required']);
@@ -353,7 +372,7 @@ if($delivery){
  $rejectRecovery($newReview,$p4,$base,'recovery cases unresolved');
  check('known SMS contradiction cannot silently disappear',$newReview->status()['recovery_review_required']);
  $complete=$newReview->recoveryReview($p4,array_replace($base,['retain_unknown_sms'=>true]),$actor);
- check('manager attestation bound to exact local ledger and reports closes only recovery review',$complete['mode']==='manager_attested_statement_comparison'&&$complete['unresolved_sms_retained']===1&&!$newReview->status()['recovery_review_required']&&$newReview->services($cfg4,$c4,new TicketKeyring($cfg4['keys'],'initial'))===null);
+ check('manager attestation bound to exact local ledger and reports closes only recovery review',$complete['mode']==='manager_attested_statement_comparison'&&$complete['unresolved_sms_retained']===2&&!$newReview->status()['recovery_review_required']&&$newReview->services($cfg4,$c4,new TicketKeyring($cfg4['keys'],'initial'))===null);
  check('reconciliation does not alter payment, refund or SMS ledger',$newReview->recoveryReview($p4,['action'=>'status'],$actor)['ledger_sha256']===$newStatus['ledger_sha256']);
  $statePath=$fourth.'/install-state.json';$state=json_decode(file_get_contents($statePath),true,32,JSON_THROW_ON_ERROR);
  $broken=$state;$broken['recovery_review']['findings_sha256']=str_repeat('0',64);Maintenance::writePrivate($statePath,$broken,true);

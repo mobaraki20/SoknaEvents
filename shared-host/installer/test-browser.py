@@ -97,6 +97,8 @@ with sync_playwright() as p:
   assert rr.status==expected,(rr.status,rr.text()[:100])
   return rr
  backup(viewer,fields|{"csrf":v["csrf"],"username":"qa-recovery-viewer","password":viewerpass},403)
+ api(viewer,"","maintenance/backup-request",{"action":"prepare","mode":"fresh"},v["csrf"],status=403)
+ api(ctx,"","maintenance/backup-request",{"action":"prepare","mode":"fresh"},"bad",status=403)
  check("backup denied to scoped report viewer",not api(viewer,"","session")["maintenance"])
  # Independent role-specific shell checks on real pages; no extra login/manager reauthentication.
  for width,height in [(1440,1000),(390,844),(320,740)]:
@@ -118,6 +120,28 @@ with sync_playwright() as p:
  check("backup requires fresh manager password",True)
  page=ctx.new_page();page.goto(origin+"/events.html?manage=1");expect(page.locator('.product-nav-link[aria-label="نگهداری"]')).to_be_visible();expect(page.locator('#new')).to_be_enabled();page.wait_for_function("window.SoknaPage.current().state()==='ready'")
  page.locator('.product-nav-link[aria-label="نگهداری"]').click();expect(page.locator("#backup")).to_be_visible();expect(page.locator("#health")).not_to_be_empty()
+ # An armed request that never reaches the native form must not be cleared by a stale health read.
+ prior=api(ctx,"","maintenance/status",{},csrf)
+ armed=api(ctx,"","maintenance/backup-request",{"action":"prepare","mode":"fresh"},csrf)
+ # A second tab shares the same authenticated PHP session; it must see the same command and cannot arm another.
+ parallel=ctx.new_page();parallel.goto(origin+"/maintenance.html");expect(parallel.locator('#backup-retry')).to_be_visible(timeout=15000)
+ assert api(ctx,"","maintenance/status",{},csrf)['backup_request']['id']==armed['id']
+ api(ctx,"","maintenance/backup-request",{"action":"prepare","mode":"fresh"},csrf,status=409)
+ check('backup command is shared across tabs and a racing prepare is rejected',True);parallel.close()
+ # A disconnected status read and page reload must not erase the server-side command.
+ page.route('**/api/maintenance/status',lambda route:route.abort('failed'))
+ page.reload();expect(page.locator('#health-result')).to_contain_text('ناموفق بود',timeout=15000)
+ page.unroute('**/api/maintenance/status');page.locator('#refresh-health').click();expect(page.locator('#backup-retry')).to_be_visible(timeout=15000)
+ expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#offsite-form')).to_be_hidden()
+ check('backup state survives failed status transport and reload without opening a duplicate request',api(ctx,"","maintenance/status",{},csrf)['backup_request']['id']==armed['id'])
+ page.route('**/api/maintenance/status',lambda route:route.fulfill(status=200,json=prior))
+ page.locator('#refresh-health').click();expect(page.locator('#health-result')).to_contain_text('قابل دریافت نیست');expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#backup-received')).to_be_hidden()
+ page.unroute('**/api/maintenance/status');page.locator('#refresh-health').click();expect(page.locator('#backup-retry')).to_be_enabled();expect(page.locator('#backup button[type=submit]')).to_be_disabled()
+ api(ctx,"","maintenance/backup-request",{"action":"prepare","mode":"fresh"},csrf,status=409)
+ page.once('dialog',lambda d:d.accept());page.locator('#backup-retry').click();expect(page.locator('#backup button[type=submit]')).to_be_enabled()
+ backup(ctx,fields|{"backup_request":armed['id']},409)
+ assert api(ctx,"","maintenance/status",{},csrf)['last_portable']==prior['last_portable']
+ check('backup armed but not submitted: stale read cannot release lock; explicit retry fences late command',True)
  for k in ["username","password","backup_password"]:page.locator("[name='"+k+"']").fill(fields[k])
  # Verify the original destination policy and the actual native form request; do not log form data.
  expect(page.locator('meta[name=referrer]')).to_have_attribute('content','same-origin')
@@ -129,8 +153,12 @@ with sync_playwright() as p:
  check("browser streaming encrypted backup downloaded",archive.read_bytes()[:11]==b"SOKNA-SKB1\n")
  expect(page.locator('#backup [name=password]')).to_have_value('');expect(page.locator('#backup [name=backup_password]')).to_have_value('');expect(page.locator('#refresh-health')).to_be_visible();check("G02 native download clears local secrets only after submission and requests read-only receipt refresh",True)
  expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#offsite-form [name=offsite_username]')).to_have_value(fields['username']);expect(page.locator('#offsite-form [name=offsite_password]')).to_have_value('')
- page.locator('#refresh-health').click();expect(page.locator('#refresh-health')).to_be_hidden();expect(page.locator('#backup button[type=submit]')).to_be_enabled();expect(page.locator('#offsite-form')).to_be_visible()
- actual_sha=hashlib.sha256(archive.read_bytes()).hexdigest();expect(page.locator('#portable-info')).to_contain_text(actual_sha);check('backup duplicate submission locked until read-only status matches downloaded bytes; username only carried to attestation',True)
+ page.locator('#refresh-health').click();expect(page.locator('#backup-received')).to_be_visible();expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#offsite-form')).to_be_hidden()
+ actual_sha=hashlib.sha256(archive.read_bytes()).hexdigest();generated=api(ctx,"","maintenance/status",{},csrf)['backup_request'];assert generated['state']=='generated' and generated['receipt']['sha256']==actual_sha and generated['receipt']['bytes']==archive.stat().st_size
+ expect(page.locator('#portable-info')).to_contain_text(actual_sha);expect(page.locator('#backup-request-file')).to_contain_text(downloaded.value.suggested_filename)
+ page.locator('#backup-received').click();expect(page.locator('#refresh-health')).to_be_hidden();expect(page.locator('#backup button[type=submit]')).to_be_enabled();expect(page.locator('#offsite-form')).to_be_visible()
+ closed=api(ctx,"","maintenance/status",{},csrf)['backup_request'];assert closed['id']==generated['id'] and closed['state']=='closed' and closed['outcome']=='received'
+ check('backup duplicate submission locked until exact generated receipt and explicit local receipt acknowledgement; username only carried to attestation',True)
  d=cfg["/restore-test"]["form"];prefix="/restore-test"
  api(ctx,prefix,"session",status=503)
  params={k:d[k] for k in ["token","db_host","db_port","db_name","db_user","db_password"]};params["backup_password"]=pw
@@ -157,6 +185,45 @@ with sync_playwright() as p:
  r2=api(ctx,prefix,"report/summary",{"event":event},csrf2)
  check("restored finance and participant counts match",r2["finance"]==report["finance"] and r2["confirmed_people"]==2)
  check("source and unrelated installation preserved",api(ctx,"","ticket/retrieve",{"event":event,"reservation":res},csrf)==ticket and api(ctx,"/events-test","public/brand")["display_name"]=="QA sub")
+ # Additional boundary cases run only on the already independent disposable restored installation.
+ # No reset/bypass of the manager's five-attempt window; the source's remaining budget is unchanged.
+ negative=ctx.new_page();negative.goto(origin+prefix+"/maintenance.html");expect(negative.locator('#backup button[type=submit]')).to_be_enabled()
+ def restored_status():return api(ctx,prefix,"maintenance/status",{},csrf2)
+ def fill_backup(password):
+  negative.locator('#backup [name=username]').fill(b['admin_user']);negative.locator('#backup [name=password]').fill(password);negative.locator('#backup [name=backup_password]').fill(pw)
+ def finish_retry():
+  negative.once('dialog',lambda d:d.accept());negative.locator('#backup-retry').click();expect(negative.locator('#backup button[type=submit]')).to_be_enabled()
+ old=restored_status()['last_portable'];fill_backup('wrong password')
+ with negative.expect_response(lambda response:response.request.method=='POST' and response.url.endswith('/api/maintenance/backup'),timeout=20000) as rejected:
+  negative.locator('#backup button[type=submit]').click()
+ assert rejected.value.status==303
+ expect(negative.locator('#backup-request-note')).to_contain_text('درخواست پذیرفته نشد');assert restored_status()['backup_request']['state']=='rejected' and restored_status()['last_portable']==old
+ expect(negative.locator('#offsite-form')).to_be_hidden();expect(negative.locator('#backup-received')).to_be_hidden();finish_retry()
+ check('backup browser rejected manager password returns to exact rejected request without claiming old receipt',True)
+ # The relay receives the actual generated attachment and loses the response before the browser obtains it.
+ # Only synthetic backup bytes are read here by the QA fixture, not by product JS.
+ lost=[]
+ def lose_attachment(route):
+  response=route.fetch(max_redirects=0);assert response.status==200
+  digest=hashlib.sha256(response.body()).hexdigest();assert response.headers['x-backup-sha256']==digest
+  lost.append(digest);route.abort('failed')
+ negative.route('**/api/maintenance/backup',lose_attachment);fill_backup(b['admin_password']);negative.locator('#backup button[type=submit]').click()
+ # Navigate back if the browser displays its navigation-error page; the same session owns the command.
+ for _ in range(100):
+  if lost:break
+  negative.wait_for_timeout(100)
+ assert len(lost)==1
+ negative.unroute('**/api/maintenance/backup');negative.goto(origin+prefix+"/maintenance.html")
+ expect(negative.locator('#backup-received')).to_be_visible();expect(negative.locator('#offsite-form')).to_be_hidden();expect(negative.locator('#backup button[type=submit]')).to_be_disabled()
+ current=restored_status();assert current['backup_request']['state']=='generated' and current['backup_request']['receipt']['sha256']==lost[0] and current['offsite_confirmation'] is None
+ finish_retry();assert restored_status()['backup_request']['outcome']=='retry';expect(negative.locator('#offsite-form')).to_be_hidden()
+ check('backup actual generated attachment lost before browser receipt; no offsite assertion and explicit retry',True)
+ fill_backup(b['admin_password'])
+ with negative.expect_download(timeout=60000) as retry_download:negative.locator('#backup button[type=submit]').click()
+ retry_bytes=Path(retry_download.value.path()).read_bytes();retry_sha=hashlib.sha256(retry_bytes).hexdigest();assert retry_sha!=lost[0] and retry_bytes[:11]==b'SOKNA-SKB1\n'
+ negative.locator('#refresh-health').click();expect(negative.locator('#backup-received')).to_be_visible();assert restored_status()['backup_request']['receipt']['sha256']==retry_sha
+ negative.locator('#backup-received').click();expect(negative.locator('#backup button[type=submit]')).to_be_enabled();expect(negative.locator('#offsite-form')).to_be_visible();assert restored_status()['offsite_confirmation'] is None
+ check('backup retry after lost attachment produces one distinct exact received archive, not offsite proof',True);negative.close()
  # Real source cookie changes from manager to restricted reader without a new admin login.
  # This runs after all source mutations and the independent restore checks.
  brand_page=ctx.new_page();brand_page.goto(origin+"/brand.html");expect(brand_page.locator('#brand-form')).to_be_visible();brand_page.wait_for_function("window.SoknaPage.current().state()==='ready'")

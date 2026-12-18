@@ -28,6 +28,10 @@ with sync_playwright() as p:
  sha=hashlib.sha256(archive.read_bytes()).hexdigest()
  h=post("status",{}).json()
  assert h["offsite_due"] and h["offsite_confirmation"] is None and h["last_portable"]["sha256"]==sha
+ expect(page.locator('#refresh-health')).to_be_visible();page.locator('#refresh-health').click();expect(page.locator('#backup-received')).to_be_visible();expect(page.locator('#offsite-form')).to_be_hidden()
+ assert h['backup_request']['state']=='generated' and h['backup_request']['receipt']['sha256']==sha
+ page.locator('#backup-received').click();expect(page.locator('#offsite-form')).to_be_visible();expect(page.locator('#refresh-health')).to_be_hidden()
+ assert post('status',{}).json()['backup_request']['outcome']=='received'
  print("PASS generated portable receipt matches downloaded bytes but is not offsite proof",flush=True)
  fields={"username":cfg["admin_user"],"password":cfg["admin_password"],"sha256":sha,"confirmed":True}
  assert post("offsite",fields|{"confirmed":False}).status==400

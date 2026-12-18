@@ -12,6 +12,7 @@ require_once __DIR__.'/CustomerPayment.php';
  * Live qualification is a RELEASE decision, never supplied by an HTTP client.
  * No real transaction or message is permitted by this QA release. */
 final class ProviderSettings {
+ public const TICKET_SMS_POLICY_ABI=1;
  private const QUALIFIED=['sms'=>false,'payment'=>false];
  public function __construct(private string $root){
   if(realpath($root)!==$root||!is_dir($root)||is_link($root)||(fileperms($root)&0077)!==0)throw new RuntimeException('provider configuration');
@@ -161,7 +162,7 @@ final class ProviderSettings {
   $source=self::recoverySource($s);$sid=self::sourceId($s);$findings=self::findings($s);
   if($action==='status'){
    self::fields($b,['action']);
-   return ['source_id'=>$sid,'source'=>$source,'full_history_required'=>$source['snapshot_started_at']===null,'completed'=>self::receiptValid($s),'receipt'=>self::receiptValid($s)?$s['recovery_review']:null,'open_findings'=>self::openFindings($findings),'dismissed_findings'=>count($findings)-count(self::openFindings($findings))]+self::localInventory($p);
+   return ['source_id'=>$sid,'source'=>$source,'full_history_required'=>$source['snapshot_started_at']===null,'completed'=>self::receiptValid($s),'receipt'=>self::receiptValid($s)?$s['recovery_review']:null,'open_findings'=>self::openFindings($findings),'dismissed_findings'=>count($findings)-count(self::openFindings($findings)),'dismissed_finding_ids'=>array_keys(array_filter($findings,static fn($f)=>$f['result']==='dismissed'))]+self::localInventory($p);
   }
   if($action==='inventory'){
    self::fields($b,['action','kind','after','limit']);$kind=$b['kind'];$after=$b['after'];$limit=$b['limit'];
@@ -236,6 +237,8 @@ final class ProviderSettings {
  }
  private function active(array $v,string $kind):bool{
   if(($kind==='sms'&&($v['sms']['credentials']['provider']??'kavenegar')==='faraz')||!self::qualified($kind)||!extension_loaded('curl')||($v[$kind]['enabled']??false)!==true)return false;
+  // Live activation requires the installed signed control that protects policy on rollback.
+  if(!defined(\SoknaEvents\Update\Slots::class.'::TICKET_SMS_POLICY_ABI')||\SoknaEvents\Update\Slots::TICKET_SMS_POLICY_ABI!==self::TICKET_SMS_POLICY_ABI)return false;
   // A restored copy cannot initiate new external effects until reconciled.
   if($this->restored())return false;
   return $kind!=='payment'||$this->active($v,'sms');
@@ -258,7 +261,7 @@ final class ProviderSettings {
    if($op==='clear')$v[$kind]=null;
    elseif($op==='disable'){if($v[$kind]!==null)$v[$kind]['enabled']=false;}
    else{
-    if($v[$kind]===null||($kind==='sms'&&($v[$kind]['credentials']['provider']??'kavenegar')==='faraz')||!self::qualified($kind)||!extension_loaded('curl')||$this->restored()||($kind==='payment'&&!$this->active($v,'sms')))throw new RuntimeException('provider activation closed');
+    if($v[$kind]===null||($kind==='sms'&&($v[$kind]['credentials']['provider']??'kavenegar')==='faraz')||!self::qualified($kind)||!extension_loaded('curl')||!defined(\SoknaEvents\Update\Slots::class.'::TICKET_SMS_POLICY_ABI')||\SoknaEvents\Update\Slots::TICKET_SMS_POLICY_ABI!==self::TICKET_SMS_POLICY_ABI||$this->restored()||($kind==='payment'&&!$this->active($v,'sms')))throw new RuntimeException('provider activation closed');
     $v[$kind]['enabled']=true;
    }
   }

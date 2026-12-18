@@ -12,6 +12,7 @@ final class Slots {
  public const FORMAT='sokna-events-code-update-v1';
  public const MAX_BYTES=33554432;
  public const MAX_FILES=128;
+ public const TICKET_SMS_POLICY_ABI=1;
  public const RESCUE_FILES=['BusinessSnapshot.php','Maintenance.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php'];
  public const CORE_FILES=['Appearance.php','AutomaticOffers.php','BackupPolicy.php','BackupWorker.php','BusinessSnapshot.php','EventCatalog.php','ImageCodec.php','Installer.php','Maintenance.php','PortableWeb.php','ReadBoundary.php','SecureEnvelope.php','TicketCrypto.php','TicketKeyring.php','TransactionCore.php','VisualSnapshot.php','backup-worker.php','schema.sql'];
  public const CUSTOMER_FILES=['CheckoutRequest.php','CustomerIdentity.php','CustomerRuntime.php','CustomerWeb.php','FileOtpStore.php','OtpLab.php','OtpSmsSender.php','SmsContract.php','PaymentDecision.php','PaymentCoordinator.php','CustomerPayment.php','ZarinpalGateway.php'];
@@ -304,6 +305,20 @@ final class Slots {
   if($health($candidate['path'])!==true)self::fail('health failed');
   $s['previous']=$s['current'];$s['current']=$s['candidate'];$s['sequence']=$candidate['sequence'];$s['candidate']=null;$s['phase']='ready';$this->writeState($s);return $s;
  }
+ /** The target is already signature/manifest verified. Never load target code.
+  * Old product runtimes may automatically dispatch despite an explicit opt-out.
+  * Preserve the policy and settings; require a compatible signed forward recovery
+  * instead of silently publishing an incompatible previous product. */
+ private function assertTicketPolicyRollback(string $target):void{
+  $p=$target.'/ProviderSettings.php';
+  if(is_file($p)&&preg_match('~^ public const TICKET_SMS_POLICY_ABI=1;$~m',self::read($p,self::MAX_BYTES)))return;
+  $policy=$this->root.'/ticket-sms-policy.json';
+  if(file_exists($policy)||is_link($policy))self::fail('ticket sms policy rollback incompatible');
+  $providers=$this->root.'/providers.json';if(!file_exists($providers)&&!is_link($providers))return;
+  try{$v=self::decode(self::read($providers,8192));}catch(\Throwable){self::fail('ticket sms policy rollback incompatible');}
+  // A legacy active or ambiguous SMS configuration is not safe to roll back.
+  if(!array_key_exists('sms',$v)||($v['sms']!==null&&(!is_array($v['sms'])||($v['sms']['enabled']??null)!==false))||array_key_exists('ticket_sms_enabled',$v))self::fail('ticket sms policy rollback incompatible');
+ }
  /** Only code-only rollback. No database restoration or migration replay here. */
  public function rollback():array{
   $this->migrationGuard();
@@ -312,7 +327,7 @@ final class Slots {
    $this->verifySlot($s['current'],$s['schema']);$s['candidate']=null;$s['phase']='ready';$this->writeState($s);return $s;
   }
   if($s['previous']===null)self::fail('no previous release');
-  $v=$this->verifySlot($s['previous'],$s['schema']);$s['current']=$s['previous'];$s['previous']=null;$s['sequence']=$v['sequence'];$this->writeState($s);return $s;
+  $v=$this->verifySlot($s['previous'],$s['schema']);$this->assertTicketPolicyRollback($v['path']);$s['current']=$s['previous'];$s['previous']=null;$s['sequence']=$v['sequence'];$this->writeState($s);return $s;
  }
 
  /** Read only an explicitly named and fully verified signed candidate. */

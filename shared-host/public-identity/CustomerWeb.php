@@ -6,7 +6,7 @@ require_once __DIR__.'/CheckoutRequest.php';
 /** Dedicated HTTP boundary; must be called under the installed runtime lock.
  * Sender/hold/status are trusted server adapters. No client chooses a provider or transport. */
 final class CustomerWeb {
- public function __construct(private OtpLab $otp,private string $origin,private string $prefix,private string $sessionDir,private \Closure $sender,private \Closure $quote,private \Closure $hold,private \Closure $status,private ?\Closure $ticket=null,private ?\Closure $recover=null,private ?\Closure $payStart=null,private ?\Closure $payRefresh=null,private ?\Closure $smsSend=null,private ?\Closure $smsRefresh=null,private ?\Closure $payState=null){
+ public function __construct(private OtpLab $otp,private string $origin,private string $prefix,private string $sessionDir,private \Closure $sender,private \Closure $quote,private \Closure $hold,private \Closure $status,private ?\Closure $ticket=null,private ?\Closure $recover=null,private ?\Closure $payStart=null,private ?\Closure $payRefresh=null,private ?\Closure $smsSend=null,private ?\Closure $smsRefresh=null,private ?\Closure $payState=null,private ?\Closure $smsState=null,private ?\Closure $smsRetry=null){
   if(!preg_match('~^https://[a-z0-9.-]+(?::[0-9]+)?$~D',$origin)||!preg_match('~^(?:/[a-zA-Z0-9_-]+)*$~D',$prefix)||realpath($sessionDir)!==$sessionDir||is_link($sessionDir)||!is_dir($sessionDir)||(fileperms($sessionDir)&0077)!==0||!is_writable($sessionDir))throw new RuntimeException('customer configuration');
  }
  private function json(int $code,array $v):never{
@@ -16,7 +16,7 @@ final class CustomerWeb {
  private function sessionView(CustomerIdentity $id):array{
   $s=$id->status($_SESSION);$v=$s;
   if($this->payStart!==null){$v['payment_ready']=true;$v['payment_return_count']=$s['authenticated']?count($id->paymentReturns($_SESSION)):0;$v['payment_return']=$v['payment_return_count']>0;}
-  if($this->smsSend!==null)$v['sms_ready']=true;if($this->smsRefresh!==null)$v['sms_status_ready']=true;return $v;
+  if($this->smsSend!==null)$v['sms_ready']=true;if($this->smsRefresh!==null)$v['sms_status_ready']=true;if($this->smsState!==null)$v['sms_local_status_ready']=true;if($this->smsRetry!==null)$v['sms_retry_ready']=true;return $v;
  }
  /** Payment confirmation is authoritative; SMS is a separate best-effort
   * effect. The installed sender claims the already-issued active ticket once.
@@ -35,7 +35,7 @@ final class CustomerWeb {
    if(($_SERVER['HTTPS']??'')!=='on'||($_SERVER['HTTP_HOST']??'')!==substr($this->origin,8))$this->json(404,['error'=>'not_found']);
    $path=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);$method=$_SERVER['REQUEST_METHOD']??'';$base=$this->prefix.'/api/customer/';
    if(!is_string($path)||!str_starts_with($path,$base))$this->json(404,['error'=>'not_found']);$op=substr($path,strlen($base));
-   if(!in_array($op,['session','request','verify','logout','quote','hold','status','ticket','lookup','payment-start','payment-refresh','payment-status','payment-returns','payment-return','sms-send','sms-refresh','checkout-prepare','checkout-resume','checkout-guard'],true))$this->json(404,['error'=>'not_found']);
+   if(!in_array($op,['session','request','verify','logout','quote','hold','status','ticket','lookup','payment-start','payment-refresh','payment-status','payment-returns','payment-return','sms-send','sms-refresh','sms-status','sms-retry','checkout-prepare','checkout-resume','checkout-guard'],true))$this->json(404,['error'=>'not_found']);
    if($op==='session'?$method!=='GET':$method!=='POST')$this->json(405,['error'=>'method']);
    if($method==='POST'&&($_SERVER['HTTP_ORIGIN']??'')!==$this->origin)$this->json(403,['error'=>'origin']);
    if(session_status()!==PHP_SESSION_NONE)throw new RuntimeException('customer session unavailable');
@@ -130,10 +130,11 @@ final class CustomerWeb {
     else $r=$this->afterPayment($r,$phone,$b['reservation'],$b['key']);
     $this->json(200,$r);
    }
-   if(in_array($op,['sms-send','sms-refresh'],true)){
-    $fn=$op==='sms-send'?$this->smsSend:$this->smsRefresh;
+   if($op==='sms-status'){if($this->smsState===null)$this->json(404,['error'=>'not_found']);$this->json(200,($this->smsState)($phone,$b['reservation'],$b['key']));}
+   if(in_array($op,['sms-send','sms-refresh','sms-retry'],true)){
+    $fn=match($op){'sms-send'=>$this->smsSend,'sms-retry'=>$this->smsRetry,default=>$this->smsRefresh};
     if($fn===null)$this->json(404,['error'=>'not_found']);
-    if($op==='sms-send'&&($_SERVER['HTTP_X_SOKNA_CHECKOUT_PREPARED']??'')==='1'&&!$id->checkoutGuards($_SESSION,$b['reservation'],$b['key'])['sms'])throw new RuntimeException('checkout recovery pending');
+    if(in_array($op,['sms-send','sms-retry'],true)&&($_SERVER['HTTP_X_SOKNA_CHECKOUT_PREPARED']??'')==='1'&&!$id->checkoutGuards($_SESSION,$b['reservation'],$b['key'])['sms'])throw new RuntimeException('checkout recovery pending');
     $this->json(200,$fn($phone,$b['reservation'],$b['key']));
    }
    if($op==='ticket'&&$this->ticket===null)$this->json(404,['error'=>'not_found']);

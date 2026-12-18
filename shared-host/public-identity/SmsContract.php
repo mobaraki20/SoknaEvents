@@ -61,6 +61,14 @@ final class SmsContract {
         self::require(!in_array($state,['accepted','sent','delivered'],true)||$messageId!==null);
         return ['provider'=>$provider,'state'=>$state,'message_id'=>$messageId,'provider_code'=>$code];
     }
+    /** Definitive *submission rejection*, not a failed delivery or unknown transport result. */
+    public static function definitelyNotSubmitted(string $provider,?string $code):bool {
+        return match($provider){
+            'kavenegar'=>in_array($code,['400','401','403','411','412','413','414','416','418','420','422','424','426','427','428','431','432'],true),
+            'melipayamak'=>in_array($code,['-110','-109','-108','-10','-7','-5','-4','-3','-2','-1','0','2','7','10','11','12','16','17','18','19','35'],true),
+            default=>false,
+        };
+    }
     /** Only documented provider states. Never map a successful HTTP response alone to delivered. */
     public static function deliveryState(string $provider,int $code): string {
         self::require(in_array($provider,self::PROVIDERS,true));
@@ -83,7 +91,7 @@ final class SmsContract {
         $status=self::intCode($b['return']['status']??null);
         if($status!==200||$httpCode!==200){
             // Known definite request rejection only for a send, not a failed report request.
-            if($expectedId===null&&$status!==null&&($httpCode===200||$httpCode===$status)&&in_array($status,[400,401,403,411,412,413,414,416,418,420,422,424,426,427,428,431,432],true))return self::result('kavenegar','failed',null,(string)$status);
+            if($expectedId===null&&$status!==null&&($httpCode===200||$httpCode===$status)&&self::definitelyNotSubmitted('kavenegar',(string)$status))return self::result('kavenegar','failed',null,(string)$status);
             return $unknown;
         }
         $rows=$b['entries']??null;if(!is_array($rows)||!array_is_list($rows)||count($rows)!==1||!is_array($rows[0]))return $unknown;
@@ -136,7 +144,7 @@ final class SmsContract {
     public static function meliSendValue(string $value): array {
         if(preg_match('/^[1-9][0-9]{15,19}$/D',$value))return self::result('melipayamak','accepted',$value);
         // Unverified/ambiguous values stay unknown; documented insufficient credit etc. are rejected.
-        if(in_array($value,['-110','-109','-108','-10','-7','-5','-4','-3','-2','-1','0','2','7','10','11','12','16','17','18','19','35'],true))return self::result('melipayamak','failed',null,$value);
+        if(self::definitelyNotSubmitted('melipayamak',$value))return self::result('melipayamak','failed',null,$value);
         return self::result('melipayamak','unknown');
     }
     /** Receipt reconciliation, never use current provider configuration for a prior provider's receipt.

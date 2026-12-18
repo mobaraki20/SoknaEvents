@@ -1056,11 +1056,18 @@ final class TransactionCore {
    $t=$this->row("SELECT id FROM tickets WHERE reservation_id=? AND event_id=? AND status='active' FOR UPDATE",[$res,$event]);if(!$t)throw new RuntimeException('sms unavailable');
   return [$event,$t,$m];
  }
+ /** One explicit retry of the same ticket only after a documented rejection
+  * before provider acceptance. A durable audit row preserves the first rejection
+  * and limits retries; the existing ticket row and event lock serialize claims. */
+ private function smsRetryAllowed(array $a,string $provider,string $account,string $template):bool{
+  return $a['state']==='failed'&&$a['message_id']===null&&!(bool)$a['review_required']&&$a['provider']===$provider&&$a['account_revision']===$account&&$a['template_revision']===$template&&\SoknaEvents\SmsLab\SmsContract::definitelyNotSubmitted($provider,$a['provider_code'])&&!$this->row("SELECT id FROM audit_events WHERE entity_type='ticket' AND entity_id=? AND action='ticket.sms_retry_claimed' LIMIT 1",[$a['ticket_id']]);
+ }
  /** Provider coordinates are internal, never projected into an HTTP response. */
- private function smsDescriptor(?array $a,string $provider,string $account,string $template):array{
-  if(!$a)return ['state'=>'not_requested','review'=>false,'poll'=>null];
-  $safe=['state'=>$a['state'],'review'=>(bool)$a['review_required'],'poll'=>null];
+ private function smsDescriptor(?array $a,string $provider,string $account,string $template,bool $reservePoll=true):array{
+  if(!$a)return ['state'=>'not_requested','review'=>false,'poll'=>null,'retry_allowed'=>false];
+  $safe=['state'=>$a['state'],'review'=>(bool)$a['review_required'],'poll'=>null,'retry_allowed'=>false];
   if($a['provider']!==$provider||$a['account_revision']!==$account||$a['template_revision']!==$template){$safe['review']=true;return $safe;}
+  if(!$reservePoll){$safe['retry_allowed']=$this->smsRetryAllowed($a,$provider,$account,$template);return $safe;}
   if($a['message_id']===null||in_array($a['state'],['delivered','failed'],true)||$a['review_required'])return $safe;
   $now=$this->moment();$cut=(new DateTimeImmutable($now,new DateTimeZone('UTC')))->modify('-30 seconds')->format('Y-m-d H:i:s.u');
   if($a['checked_at']!==null&&$a['checked_at']>$cut)return $safe;
@@ -1070,10 +1077,10 @@ final class TransactionCore {
   $safe['poll']=['id'=>$a['id'],'version'=>(int)$a['version']+1,'message_id'=>$a['message_id']];
   return $safe;
  }
- public function ownerSmsDescriptor(string $phone,string $res,string $key,string $provider,string $account,string $template):array{
-  return $this->atomic(function()use($phone,$res,$key,$provider,$account,$template){
+ public function ownerSmsDescriptor(string $phone,string $res,string $key,string $provider,string $account,string $template,bool $reservePoll=true):array{
+  return $this->atomic(function()use($phone,$res,$key,$provider,$account,$template,$reservePoll){
    [$event,$t]=$this->lockSmsOwner($phone,$res,$key);
-   return $this->smsDescriptor($this->row('SELECT * FROM ticket_sms_attempts WHERE ticket_id=? FOR UPDATE',[$t['id']]),$provider,$account,$template);
+   return $this->smsDescriptor($this->row('SELECT * FROM ticket_sms_attempts WHERE ticket_id=? FOR UPDATE',[$t['id']]),$provider,$account,$template,$reservePoll);
   });
  }
  public function staffSmsDescriptor(string $actor,string $epoch,string $event,string $id,string $provider,string $account,string $template):array{
@@ -1085,14 +1092,21 @@ final class TransactionCore {
    return $this->smsDescriptor($a,$provider,$account,$template);
   });
  }
- /** Durable one-attempt-per-ticket claim. No network or raw recipient/payload in the ledger. */
- public function claimTicketSms(string $phone,string $res,string $key,string $provider,string $account,string $template):array{
+ /** Durable claim with at most one explicit retry after definite non-submission. No network or raw recipient/payload in the ledger. */
+ public function claimTicketSms(string $phone,string $res,string $key,string $provider,string $account,string $template,bool $retry=false):array{
   self::id($res);self::payId($key);
   if(!preg_match('/^\+989[0-9]{9}$/D',$phone)||!in_array($provider,\SoknaEvents\SmsLab\SmsContract::PROVIDERS,true)||!preg_match('/^[a-f0-9]{64}$/D',$account)||!preg_match('/^[a-f0-9]{64}$/D',$template))throw new RuntimeException('sms unavailable');
-  return $this->atomic(function()use($phone,$res,$key,$provider,$account,$template){
+  return $this->atomic(function()use($phone,$res,$key,$provider,$account,$template,$retry){
    [$event,$t,$m]=$this->lockSmsOwner($phone,$res,$key);$actor=self::PUBLIC_AUDIT_ACTOR;
    $old=$this->row('SELECT * FROM ticket_sms_attempts WHERE ticket_id=? FOR UPDATE',[$t['id']]);
-   if($old)return ['id'=>$old['id'],'claimed'=>false,'state'=>$old['state'],'review'=>(bool)$old['review_required'],'version'=>(int)$old['version']];
+   if($old){
+    if(!$retry||!$this->smsRetryAllowed($old,$provider,$account,$template))return ['id'=>$old['id'],'claimed'=>false,'state'=>$old['state'],'review'=>(bool)$old['review_required'],'version'=>(int)$old['version']];
+    $ev=$this->row('SELECT org_id FROM events WHERE id=?',[$event]);if(!$ev)throw new RuntimeException('sms unavailable');
+    $this->audit($ev,$actor,'ticket.sms_retry_claimed','ticket',$t['id'],self::uuid(),$m,['attempt'=>$old['id'],'previous_state'=>'failed','provider'=>$provider,'provider_code'=>$old['provider_code'],'previous_version'=>(int)$old['version']]);
+    $this->q("UPDATE ticket_sms_attempts SET state='requesting',provider_code=NULL,checked_at=NULL,version=version+1 WHERE id=?",[$old['id']]);
+    $seats=$this->allocationLabels($event,$res);return ['id'=>$old['id'],'claimed'=>true,'state'=>'requesting','review'=>false,'version'=>(int)$old['version']+1]+($seats?['seats'=>$seats]:[]);
+   }
+   if($retry)throw new RuntimeException('sms unavailable');
    $id=self::uuid();$local='0'.substr($phone,3);$mask=substr($local,0,4).'*****'.substr($local,-2);
    $this->q("INSERT INTO ticket_sms_attempts(id,event_id,reservation_id,ticket_id,actor_id,provider,account_revision,template_revision,recipient_mask,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,'requesting',?)",[$id,$event,$res,$t['id'],$actor,$provider,$account,$template,$mask,$m]);
    $seats=$this->allocationLabels($event,$res);return ['id'=>$id,'claimed'=>true,'state'=>'requesting','review'=>false,'version'=>1]+($seats?['seats'=>$seats]:[]);

@@ -285,6 +285,27 @@ with sync_playwright() as p:
   print("RECOVERY_DISMISS_OBSERVATION "+json.dumps(observation,sort_keys=True),flush=True)
   (visual_dir/"recovery-dismiss-observation.json").write_text(json.dumps(observation,sort_keys=True,indent=2)+"\n")
  check("exact dismiss request receipt and persisted unrelated finding without ledger mutation",observation["receipt_verified"] and observation.get("open_findings")==0 and observation.get("dismissed_findings")==finding_before["dismissed_findings"]+1 and observation.get("ledger_unchanged") is True and observation.get("completed") is False and sum(x["event"]=="request" for x in traffic)==1)
+ # A second unrelated fixture is committed by the server, but its response is lost.
+ cmp.locator('[name=compare_reference]').fill('UNRELATED-QA-ROW-LOST');cmp.locator('button').click()
+ expect(page.locator('#recovery-findings')).to_contain_text('مغایرت ثبت‌شده باز: 1');expect(cmp.locator('button')).to_be_enabled(timeout=15000)
+ if not dis.is_visible():page.locator('#recovery-dismiss-panel summary').click()
+ dis.locator('[name=dismiss_reason]').fill('Second unrelated synthetic reference');dis.locator('[name=dismiss_confirmed]').check();dis.locator('[name=dismiss_username]').fill(b['admin_user']);dis.locator('[name=dismiss_password]').fill(b['admin_password'])
+ lost_id=dis.locator('[name=finding]').input_value();lost_receipts=[]
+ def lose_dismiss(route):
+  action=route.request.post_data_json.get('review',{}).get('action')
+  if is_dismiss_request(route.request):
+   response=route.fetch();assert response.ok and response.json()=={'dismissed':True,'finding':lost_id};lost_receipts.append(True);route.abort()
+  elif action=='status':route.abort('failed')
+  else:route.continue_()
+ page.route('**/api/providers/recovery-review',lose_dismiss)
+ try:
+  dis.locator('button').click();expect(page.locator('#recovery-read-note')).to_contain_text('بازخوانی ناموفق بود',timeout=20000)
+  expect(page.locator('#recovery-confirm button')).to_be_disabled();assert len(lost_receipts)==1
+ finally:page.unroute('**/api/providers/recovery-review',lose_dismiss)
+ page.reload();expect(page.locator('#recovery-result')).to_contain_text('رسید از وضعیت ذخیره‌شده بازیابی شد',timeout=20000)
+ expect(page.locator('#recovery-confirm button')).to_be_enabled(timeout=15000)
+ after_lost=api(target,'providers/recovery-review',{'review':{'action':'status'},'username':None,'password':None},csrf)
+ check('lost committed dismiss receipt recovered after reload from exact persisted finding without resubmit',len(lost_receipts)==1 and lost_id in after_lost['dismissed_finding_ids'] and after_lost['dismissed_findings']==2 and not after_lost['open_findings'] and after_lost['ledger_sha256']==finding_before['ledger_sha256'] and not after_lost['completed'])
  form=page.locator("#recovery-confirm")
  form.locator("[name=payment_report]").set_input_files({"name":"qa-payment.json","mimeType":"application/json","buffer":b'{"synthetic":true,"external_payments":[],"refunds":[]}'})
  form.locator("[name=sms_report]").set_input_files({"name":"qa-sms.json","mimeType":"application/json","buffer":json.dumps({'synthetic':True,'sms':[{'message_id':row['message_id'],'state':row['state']} for row in first['rows']+second['rows']]}).encode()})
@@ -307,5 +328,5 @@ with sync_playwright() as p:
  expect(page.locator("#recovery-summary")).to_contain_text("اظهار تطبیق ثبت شده",timeout=15000)
  expect(page.locator("#recovery-refresh")).to_be_enabled(timeout=15000)
  done=api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)
- check("installed manager records hashed synthetic statements without activation",done["completed"] and done["receipt"]["covered_from"]==earlier and done["receipt"]["covered_through"]==through and done["receipt"]["dismissed_findings"]==1 and ctx.request.get(origin+target+"/api/customer/session").status==404)
+ check("installed manager records hashed synthetic statements without activation",done["completed"] and done["receipt"]["covered_from"]==earlier and done["receipt"]["covered_through"]==through and done["receipt"]["dismissed_findings"]==2 and ctx.request.get(origin+target+"/api/customer/session").status==404)
  archive.unlink();browser.close()

@@ -10,6 +10,11 @@ final class PortableWeb {
   foreach([$sessionDir,$mediaDir] as $path)if(realpath($path)!==$path||!is_dir($path)||(fileperms($path)&0077)!==0||!is_writable($path))throw new RuntimeException('private storage unavailable');
  }
  private function json(int $code,array $v):never{http_response_code($code);header('Content-Type: application/json; charset=utf-8');if(session_status()===PHP_SESSION_ACTIVE)session_write_close();echo json_encode($v,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);exit;}
+ private function returnBackup():never{
+  // Use the canonical installed asset path (including direct transport).
+  $url=function_exists('sokna_navigation_url')&&function_exists('sokna_root')?\sokna_navigation_url('maintenance.html',\sokna_root()):'maintenance.html';
+  if(session_status()===PHP_SESSION_ACTIVE)session_write_close();http_response_code(303);header('Location: '.$this->prefix.'/'.$url);exit;
+ }
  private function image(?string $v):never{if($v===null)$this->json(404,['error'=>'not_found']);header('Content-Type: image/jpeg');header('Content-Length: '.strlen($v));if(session_status()===PHP_SESSION_ACTIVE)session_write_close();echo $v;exit;}
  private static function fields(array $b,array $k):void{if(count($b)!==count($k)||array_diff($k,array_keys($b)))throw new RuntimeException('invalid fields');}
  private static function money(mixed $v):int{if(!is_string($v)||!preg_match('/^(0|[1-9][0-9]{0,16}|100000000000000000)$/D',$v))throw new RuntimeException('invalid amount');return (int)$v;}
@@ -163,10 +168,20 @@ GATEWAY;
    if($path==='/api/maintenance/backup'&&$this->backup!==null){
     if(!$auth)$this->json(401,['error'=>'unauthorized']);
     if(strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/x-www-form-urlencoded'||(int)($_SERVER['CONTENT_LENGTH']??0)>8192)$this->json(400,['error'=>'fields']);
-    $form=$_POST+['mode'=>'fresh'];self::fields($form,['csrf','username','password','backup_password','mode']);foreach($form as $v)if(!is_string($v))$this->json(400,['error'=>'fields']);
+    $tagged=array_key_exists('backup_request',$_POST);$requestId=$_POST['backup_request']??null;$form=$_POST+['mode'=>'fresh'];unset($form['backup_request']);self::fields($form,['csrf','username','password','backup_password','mode']);foreach($form as $v)if(!is_string($v))$this->json(400,['error'=>'fields']);
     if(!hash_equals($_SESSION['csrf'],$_POST['csrf']))$this->json(403,['error'=>'csrf']);
-    $c->authorizeBackup($a,$e,$_POST['username'],$_POST['password']);
     if(!in_array($form['mode'],['fresh','automatic','post-migration'],true))$this->json(400,['error'=>'fields']);
+    // The session lock covers the command from claim to archive readiness.
+    // A native attachment is not evidence that the browser saved its bytes.
+    if(!$tagged&&isset($_SESSION['backup_request'])&&$_SESSION['backup_request']['state']!=='closed')$this->json(409,['error'=>'backup_pending']);
+    if($tagged){
+     $command=$_SESSION['backup_request']??null;
+     if(!is_string($requestId)||!is_array($command)||($command['id']??null)!==$requestId||($command['state']??null)!=='armed'||($command['mode']??null)!==$form['mode'])$this->json(409,['error'=>'stale_backup_request']);
+     $_SESSION['backup_request']['state']='started';
+    }
+    try{$c->authorizeBackup($a,$e,$_POST['username'],$_POST['password']);}
+    catch(Throwable $ex){if(!$tagged)throw $ex;$_SESSION['backup_request']['state']='rejected';$this->returnBackup();}
+    try{
     if($form['mode']==='post-migration'){
      // Use the installed, already locked backup route; old stable bootstrap
      // callbacks only know fresh/automatic and must never silently select fresh.
@@ -182,6 +197,8 @@ GATEWAY;
     }else $archive=($this->backup)($_POST['backup_password'],$form['mode']);
     $r=$archive['receipt'];$stream=fopen($archive['path'],'rb');
     if(!$stream)throw new RuntimeException('archive read');
+    if($tagged){$_SESSION['backup_request']['state']='generated';$_SESSION['backup_request']['receipt']=array_intersect_key($r,array_flip(['name','sha256','bytes','created_at']));}
+    }catch(Throwable $ex){if(!$tagged)throw $ex;$_SESSION['backup_request']['state']='unknown';$this->returnBackup();}
     session_write_close();header('Content-Type: application/octet-stream');header('Content-Disposition: attachment; filename="'.$r['name'].'"');header('Content-Length: '.$r['bytes']);
     header('X-Backup-SHA256: '.$r['sha256']);fpassthru($stream);fclose($stream);exit;
    }
@@ -207,7 +224,23 @@ GATEWAY;
    if($path==='/api/logout'){self::fields($b,[]);$this->fresh();$this->json(200,['authenticated'=>false,'csrf'=>$_SESSION['csrf']]);}
    if($path==='/api/maintenance/routine-bootstrap'){self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,$this->routineBootstrap());}
    if($path==='/api/maintenance/support'&&$this->backupStatus!==null){self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,$this->supportReport());}
-   if($path==='/api/maintenance/status'&&$this->backupStatus!==null){self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,($this->backupStatus)());}
+   if($path==='/api/maintenance/status'&&$this->backupStatus!==null){self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,($this->backupStatus)()+['backup_request'=>$_SESSION['backup_request']??null]);}
+   if($path==='/api/maintenance/backup-request'&&$this->backup!==null&&$this->backupStatus!==null){
+    if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);
+    $current=$_SESSION['backup_request']??null;
+    if(($b['action']??null)==='prepare'){
+     self::fields($b,['action','mode']);if(!in_array($b['mode'],['fresh','automatic','post-migration'],true))$this->json(400,['error'=>'fields']);
+     if($current!==null&&$current['state']!=='closed')$this->json(409,['error'=>'backup_pending']);
+     $current=['id'=>bin2hex(random_bytes(16)),'mode'=>$b['mode'],'state'=>'armed','receipt'=>null];$_SESSION['backup_request']=$current;$this->json(200,$current);
+    }
+    self::fields($b,['action','id']);if(!in_array($b['action'],['received','retry'],true)||!is_string($b['id'])||!is_array($current)||$current['id']!==$b['id']||$current['state']==='closed')$this->json(409,['error'=>'stale_backup_request']);
+    if($b['action']==='received'){
+     $latest=($this->backupStatus)()['last_portable']??null;$receipt=$current['receipt'];
+     if($current['state']!=='generated'||!is_array($receipt)||!is_array($latest)||count($receipt)!==4||array_filter($receipt,fn($v,$k)=>($latest[$k]??null)!==$v,ARRAY_FILTER_USE_BOTH))$this->json(409,['error'=>'stale_backup_receipt']);
+    }
+    // Explicit closure fences a late tagged request; no download completion is inferred.
+    $current['state']='closed';$current['outcome']=$b['action'];$_SESSION['backup_request']=$current;$this->json(200,$current);
+   }
    if($path==='/api/maintenance/offsite'&&$this->offsite!==null){
     self::fields($b,['username','password','sha256','confirmed']);
     if($b['confirmed']!==true||!is_string($b['username'])||!is_string($b['password'])||!is_string($b['sha256'])||strlen($b['username'])>128||strlen($b['password'])>1024)$this->json(400,['error'=>'fields']);
