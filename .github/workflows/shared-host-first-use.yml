@@ -130,9 +130,13 @@ jobs:
           assert cfg[0]["keys"]!=cfg[1]["keys"] and cfg[0]["rate"]!=cfg[1]["rate"]
           print("PASS private configuration and unique installation keys")
           from hashlib import sha256
-          root=Path("/var/lib/sokna-first-root");archives=list((root/"backups").glob("*.skb"));assert len(archives)==1
-          a=archives[0];receipt=json.loads(Path(str(a)+".json").read_text())
-          assert receipt["verified"] is True and receipt["offsite_confirmed"] is False and receipt["sha256"]==sha256(a.read_bytes()).hexdigest() and stat.S_IMODE(a.stat().st_mode)==0o600
+          root=Path("/var/lib/sokna-first-root");archives=sorted((root/"backups").glob("*.skb"));assert len(archives)==3
+          receipts=[]
+          for a in archives:
+           receipt=json.loads(Path(str(a)+".json").read_text())
+           assert receipt["verified"] is True and receipt["offsite_confirmed"] is False and receipt["sha256"]==sha256(a.read_bytes()).hexdigest() and stat.S_IMODE(a.stat().st_mode)==0o600
+           receipts.append(receipt["sha256"])
+          assert len(set(receipts))==3
           assert not list((root/"backups").glob("work-*"))
           print("PASS durable private backup receipt and plaintext workspace removed")
           target=Path("/var/lib/sokna-first-restore");r=json.loads((target/"config.json").read_text())
