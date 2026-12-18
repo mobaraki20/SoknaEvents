@@ -192,7 +192,7 @@ with sync_playwright() as p:
    page.locator("#backup button").click()
  rr= retried_response.value;check("explicit retry after interrupted stream starts a fresh authorized download",rr.status==200 and rr.request.header_value('origin')==origin)
  retry_archive=Path(os.environ["RUNNER_TEMP"])/"recovery-retry.skb";retried_download.value.save_as(retry_archive)
- retry_sha=hashlib.sha256(retry_archive.read_bytes()).hexdigest();assert retry_archive.read_bytes()[:11]==b"SOKNA-SKB1\\n"
+ retry_sha=hashlib.sha256(retry_archive.read_bytes()).hexdigest();assert retry_archive.read_bytes()[:11]==b"SOKNA-SKB1\n"
  page.locator("#refresh-health").click();expect(page.locator("#backup-received")).to_be_visible(timeout=15000)
  retry_generated=api(ctx,"","maintenance/status",{},csrf)["backup_request"];assert retry_generated["state"]=="generated" and retry_generated["receipt"]["sha256"]==retry_sha and retry_generated["receipt"]["bytes"]==retry_archive.stat().st_size
  page.locator("#backup-received").click();expect(page.locator("#offsite-form")).to_be_visible()
