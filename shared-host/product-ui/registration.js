@@ -101,12 +101,38 @@ function validPricePreview(d,event,qty,withCode){return !!d&&d.event===event&&d.
 $('code-preview').onclick=()=>{if(busy||!auth||uncertain||catalogRetry||confirmDraft||adjustDraft||reissueDraft)return;const t=selectedType(),q=selectedQty(),code=digits($('promo-code').value.trim()).toUpperCase(),event=selected;if(!t||!uuid.test(event)||!/^[1-9][0-9]{0,5}$/.test(q)||Number(q)>100000||(code&&!(/^[A-Z0-9][A-Z0-9_-]{2,31}$/).test(code))||$('discount-kind').value||$('registration-category').value!=='standard'){note('نوع، تعداد و در صورت ورود، کد تخفیف را بررسی کنید.');return;}const body={event,...(seatPicker?{places:seatPicker.selection()}:{type:t.id}),quantity:Number(q),code:code||null};run(async()=>{try{const d=await api('api/registration/code-quote',body);if(lifecycle.disposing||!auth||selected!==event)return;if(!validPricePreview(d,event,body.quantity,!!code))throw Error('preview');const detail=code?(d.code_applied?' · کد قابل اعمال است':' · پیشنهاد خودکار بهتر است؛ کد مصرف نمی‌شود'):(BigInt(d.discount_irr)>0n?' · پیشنهاد خودکار':' · بدون تخفیف');$('quote').textContent='پیش‌نمایش سرور: مبلغ پایه '+money(d.gross_irr)+' · تخفیف '+money(d.discount_irr)+' · قابل پرداخت: '+money(d.amount_irr)+detail+'؛ هنگام ثبت دوباره بررسی می‌شود.';note('فقط پیش‌نمایش انجام شد؛ هنوز رزرو ثبت نشده است.');}catch(ex){if(!auth||selected!==event||lifecycle.disposing)return;quote();const msg={code_unavailable:'کد تخفیف معتبر یا قابل مصرف نیست.',capacity_insufficient:'ظرفیت کافی نیست.',place_unavailable:'جایگاه درخواستی در دسترس نیست.',registration_closed:'ثبت‌نام بسته است.',tariff_unavailable:'تعرفه در دسترس نیست.'};note((msg[ex.code]||'پیش‌نمایش قابل تأیید نیست.')+' هیچ رزروی ثبت نشده است.');if(ex.code==='code_unavailable')$('promo-code').setAttribute('aria-invalid','true');}});};
 function manualDiscountError(id,message){$('sale-options').open=true;$(id).setAttribute('aria-invalid','true');note(message);$(id).focus();}
 async function readCatalog(initial){const event=selected,e=events.find(x=>x.id===event);if(!auth||!e)throw Error('catalog event');try{const d=await api('api/registration/catalog',{event});if(lifecycle.disposing||!auth||selected!==event||$('event').value!==event)throw Error('catalog context');if(!Array.isArray(d.types)||d.types.length>500||d.types.some(t=>!uuid.test(t.id)||typeof t.name!=='string'||typeof t.price_irr!=='string'||!amount.test(t.price_irr)||BigInt(t.price_irr)>1000000000000n)||new Set(d.types.map(t=>t.id)).size!==d.types.length)throw Error('catalog');if(!initial&&!d.seating)throw Error('missing seat catalog');const oldType=$('type').value;types=d.types;seatMode(d.seating||null);$('type').replaceChildren(...types.map(t=>new Option(t.name+' — '+money(t.price_irr),t.id)));if(!initial&&types.some(t=>t.id===oldType))$('type').value=oldType;if(initial)saleBaseline={type:$('type').value,source:$('source').value};const open=['scheduled','active'].includes(e.status)&&e.registration_status==='open';$('event-state').textContent=open?(types.length?'ثبت‌نام باز است؛ بررسی نهایی با سرور.':'ثبت‌نام باز است، اما تعرفه قابل فروش وجود ندارد.'):'ثبت‌نام بسته یا متوقف است.';show('hold',open&&types.length>0);show('sale-panel',open&&types.length>0);show('jump-sale',open&&types.length>0);catalogRetry=null;quote();}catch(ex){if(!lifecycle.disposing&&auth&&selected===event){catalogRetry={event,initial};readState();ex.registrationReadHandled=true;}throw ex;}}
-let contactGeneration=0,contactState=null,contactPending=null,contactPendingReady=false,contactRestricted=false;
+let contactGeneration=0,contactState=null,contactPending=null,contactPendingReady=false,contactRestricted=false,contactReceipt=null;
 const contactPageSize=8;
 function focusContactReview(){if(!auth||document.hidden||$('contact-review').hidden)return;const heading=$('contact-review-heading');heading.focus({preventScroll:true});heading.scrollIntoView({block:'center',behavior:'instant'});}
-function clearContactReceipt(){show('contact-review-receipt',false);$('contact-review-receipt-text').textContent='';$('contact-review-receipt-context').textContent='';}
-function showContactReceipt(m,state){const name=events.find(e=>e.id===m.event)?.title;$('contact-review-receipt-context').textContent=(m.scope==='contact-save'?'ذخیره پرونده':'تغییر پیوند')+(name?' · '+name:'');$('contact-review-receipt-text').textContent=state==='committed'?'ثبت قبلی قطعی بود؛ برای مشاهده، شماره مخاطب را جست‌وجو کنید. این پیگیری اطلاعات رزرو یا بلیت را تغییر نداده است.':'درخواست ثبت‌نشده مسدود شد؛ اجرای دیرهنگام آن مجاز نیست. هیچ پرونده یا رزروی با این پیگیری ایجاد نشد.';show('contact-review-receipt',true);$('contact-review-receipt-heading').focus();}
-$('contact-review-receipt-close').onclick=()=>{clearContactReceipt();$('event').focus();};
+function contactFocus(el){if(window.SoknaFeedback?.focusVisible)window.SoknaFeedback.focusVisible(el);else el.focus();}
+function receiptActionNote(message){const el=$('contact-review-receipt-action-note');el.textContent=message;show('contact-review-receipt-action-note',!!message);if(message)contactFocus(el);}
+function clearContactReceipt(){contactReceipt=null;show('contact-review-receipt',false);show('contact-review-receipt-origin',false);show('contact-review-receipt-action-note',false);$('contact-review-receipt-action-note').textContent='';$('contact-review-receipt-text').textContent='';$('contact-review-receipt-context').textContent='';}
+function showContactReceipt(m,state){
+ clearContactReceipt();const source=events.find(e=>e.id===m.event),here=events.find(e=>e.id===selected);contactReceipt={event:m.event,scope:m.scope,state};
+ $('contact-review-receipt-context').textContent=(m.scope==='contact-save'?'ذخیره پرونده':'تغییر پیوند')+(source?' · رویداد مبدأ: '+source.title:' · رویداد مبدأ در فهرست مجاز فعلی نیست')+(here&&selected!==m.event?' · رویداد انتخاب‌شده: '+here.title:'');
+ $('contact-review-receipt-text').textContent=state==='committed'?'ثبت قبلی قطعی بود؛ این پیگیری اطلاعات رزرو یا بلیت را تغییر نداده است. '+(source?(selected===m.event?'برای مشاهده، جست‌وجوی همان رویداد را باز کنید.':'برای مشاهده، ابتدا به رویداد مبدأ بازگردید.'):'برای مشاهده پرونده به دسترسی رویداد مبدأ نیاز دارید.'):'درخواست ثبت‌نشده مسدود شد؛ اجرای دیرهنگام آن مجاز نیست. هیچ پرونده یا رزروی با این پیگیری ایجاد نشد.';
+ $('contact-review-receipt-origin').textContent=selected===m.event?'رفتن به جست‌وجوی همین رویداد':'بازگشت به رویداد مبدأ';show('contact-review-receipt-origin',state==='committed'&&!!source);show('contact-review-receipt',true);contactFocus($('contact-review-receipt-heading'));
+}
+$('contact-review-receipt-close').onclick=()=>{clearContactReceipt();contactFocus($('event'));};
+$('contact-review-receipt-origin').onclick=async()=>{
+ const m=contactReceipt;if(!auth||busy||!m||m.state!=='committed'||contactRestricted||contactPending||!contactPendingReady)return;
+ if(!events.some(e=>e.id===m.event)){receiptActionNote('رویداد مبدأ در فهرست مجاز فعلی نیست.');return;}
+ if(uncertain||catalogRetry||confirmDraft||adjustDraft||reissueDraft||!$('ticket-management').hidden){receiptActionNote('ابتدا فرم باز یا درخواست نامشخص را تعیین تکلیف کنید؛ رویداد و پیش‌نویس تغییر نکردند.');return;}
+ let saved=false;
+ if(selected!==m.event){
+  if(currentDirty()){
+   if(seatPicker||!saleDirty()||!uuid.test(selected)||!saveSaleDraft()){receiptActionNote('پیش‌نویس فعلی را ابتدا تکمیل کنید؛ برای حفظ اطلاعات، رویداد تغییر نکرد.');return;}
+   saved=true;
+  }
+  $('event').value=m.event;
+  let loaded=false;
+  await run(async()=>{try{SoknaEventContext.remember(m.event);const restored=await selectEvent();loaded=true;note(restored||(saved?'پیش‌نویس رویداد قبلی در همین صفحه محفوظ است.':'رویداد مبدأ بارگذاری شد.'));}catch(e){if(auth&&events.some(x=>x.id===m.event)&&contactPendingReady&&!contactPending&&!contactRestricted){showContactReceipt(m,m.state);receiptActionNote('رسید محفوظ است؛ اطلاعات رویداد مبدأ کامل دریافت نشد. ابتدا بازخوانی اطلاعات را انجام دهید.');}throw e;}});
+  if(!loaded||!auth||selected!==m.event)return;
+ }
+ if(!auth||uncertain||selected!==m.event||catalogRetry)return;
+ clearContactReceipt();if(!$('hold').hidden){$('sale-panel').open=true;contactFocus($('phone'));}
+ else{note('فرم فروش این رویداد در دسترس نیست؛ فهرست رزروهای رویداد مبدأ را بررسی کنید.');contactFocus($('search-query'));}
+};
 function contactReviewView(){
  const m=contactPending,blocked=!contactPendingReady||!!m||contactRestricted;
  if(!auth||m||contactRestricted||!contactPendingReady)clearContactReceipt();

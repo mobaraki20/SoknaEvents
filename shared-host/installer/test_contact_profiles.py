@@ -678,7 +678,20 @@ def exercise_uncertain_crm(page,ctx,url,cfg,event,other,api,width,check,shot):
         finally:page.remove_listener('dialog',resolve_dialog)
         assert resolve_dialogs==[('confirm',expected)],resolve_dialogs
         expect(loc('contact-review-receipt')).to_be_visible();expect(loc('contact-review-receipt-heading')).to_be_focused();expect(loc('contact-review-receipt-text')).to_contain_text('ثبت قبلی قطعی بود' if committed else 'درخواست ثبت‌نشده مسدود شد')
-        shot('resolved-receipt');loc('contact-review-receipt-close').click();expect(loc('contact-review-receipt')).to_be_hidden();expect(loc('event')).to_be_focused()
+        expect(loc('contact-review-receipt-context')).to_contain_text('رویداد مبدأ:')
+        source_title=loc('event').locator('option[value="'+event+'"]').inner_text()
+        expect(loc('contact-review-receipt-context')).to_contain_text(source_title)
+        shot('resolved-receipt')
+        if committed:
+            expect(loc('contact-review-receipt-origin')).to_be_visible()
+            expect(loc('event')).to_have_value(other)
+            expect(loc('hold')).to_be_visible();loc('first').fill('پیش‌نویس محفوظ رویداد دیگر')
+            loc('contact-review-receipt-origin').click();expect(loc('event')).to_have_value(event);expect(loc('contact-review-receipt')).to_be_hidden()
+            expect(loc('hold')).to_be_visible();expect(loc('phone')).to_be_focused()
+            loc('event').select_option(other);expect(loc('first')).to_have_value('پیش‌نویس محفوظ رویداد دیگر');loc('first').fill('')
+            check(f'CRM source event navigation {width}: explicit authorized origin and preserved other-event draft',True)
+        else:
+            expect(loc('contact-review-receipt-origin')).to_be_hidden();loc('contact-review-receipt-close').click();expect(loc('contact-review-receipt')).to_be_hidden();expect(loc('event')).to_be_focused()
         profiles=api('registration/contact-profiles',q)['profiles'];assert len(profiles)==(1 if committed else 0)
         if not committed:
             api.raw('registration/contact-save',captured[0],409)

@@ -22,6 +22,15 @@ window.SoknaFeedback=Object.freeze({
   if(!el)return;const role=el.getAttribute('role');if(!role)el.setAttribute('role','status');
   if(!el.hasAttribute('aria-live'))el.setAttribute('aria-live',role==='alert'?'assertive':'polite');
   el.setAttribute('aria-atomic','true');el.dataset.feedbackTone=['info','error','success','warning'].includes(tone)?tone:'info';
+ },
+ // Focus a short heading/action without hiding it beneath the live sticky shell.
+ // Already-visible targets keep their scroll position. This does not change application state.
+ focusVisible(el){
+  if(!el?.isConnected||el.disabled||el.closest('[hidden],[inert]')||!el.getClientRects().length)return false;
+  el.focus({preventScroll:true});const rect=el.getBoundingClientRect();const bar=document.querySelector('.product-admin .topbar');
+  const top=bar&&getComputedStyle(bar).position==='sticky'?Math.max(0,bar.getBoundingClientRect().bottom):0;
+  if(rect.top<top+8||rect.bottom>innerHeight-8||rect.left<0||rect.right>innerWidth)el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+  return document.activeElement===el;
  }
 });
 

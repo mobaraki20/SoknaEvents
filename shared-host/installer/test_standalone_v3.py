@@ -933,6 +933,19 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             expect(page.locator('#offsite-panel')).to_be_visible();expect(page.locator('#worker-info')).not_to_have_text('');page.wait_for_function("window.SoknaPage.current().state()==='ready'");expect(page.locator('#refresh-health')).to_be_hidden();expect(page.locator('#maintenance-independent')).not_to_have_attribute('open','');check(db+' G02 authenticated maintenance loads status automatically with advanced routes collapsed',True)
             for vw in (390,1440):
                 original_view=page.viewport_size;page.set_viewport_size({'width':vw,'height':900});check(db+' G02 backup input bounded '+str(vw),page.locator('#backup [name=username]').evaluate('(e)=>e.clientWidth>=100&&e.clientWidth<=650&&document.documentElement.scrollWidth<=innerWidth+1'));page.set_viewport_size(original_view)
+            # All controls navigate to existing authorized tasks; none invokes a write.
+            jumps=page.locator('#maintenance-task-jump');expect(jumps).to_be_visible();jump_requests=[]
+            def trace_jump(req):
+                if req.method=='POST':jump_requests.append(req.url)
+            page.on('request',trace_jump)
+            try:
+                for target in ('maintenance-backup-title','maintenance-updates-title','support-title','maintenance-independent-summary'):
+                    jumps.locator('[data-maintenance-target="'+target+'"]').click();heading=page.locator('#'+target);expect(heading).to_be_focused()
+                    page.wait_for_function("e=>{const r=e.getBoundingClientRect(),h=document.querySelector('.product-admin .topbar');return r.top>=(h?h.getBoundingClientRect().bottom:0)-1&&r.bottom<=innerHeight+1}",arg=heading.element_handle())
+                expect(page.locator('#maintenance-independent')).to_have_attribute('open','');assert not jump_requests,jump_requests
+                page.locator('#maintenance-independent-summary').click();expect(page.locator('#maintenance-independent')).not_to_have_attribute('open','')
+            finally:page.remove_listener('request',trace_jump)
+            check(db+' maintenance authorized task shortcuts are visible, focused and navigation only',True)
         shot(name)
         if name=='maintenance':
             route_status=lambda u:urllib.parse.parse_qs(urllib.parse.urlsplit(u).query).get('route')==['maintenance/status'] or urllib.parse.urlsplit(u).path.endswith('/api/maintenance/status')

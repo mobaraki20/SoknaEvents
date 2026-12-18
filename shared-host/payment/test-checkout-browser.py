@@ -763,6 +763,9 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      tail=api(mgr,"sms/report",tail_body,csrf);assert len(tail["rows"])==1 and tail["rows"][0]["id"] not in {x["id"] for x in head["rows"]}
      assert len(list(fixture.glob("history-receipt-*.json")))==21
      before_finance=api(mgr,"report/summary",{"event":history_event},csrf)["online_payments"]
+     def unobscured(target):
+      expect(target).to_be_focused()
+      target.page.wait_for_function("e=>{const r=e.getBoundingClientRect(),h=document.querySelector('.product-admin .topbar');return r.top>=(h?h.getBoundingClientRect().bottom:0)-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1}",arg=target.element_handle())
      def sms_pages(context,token,role):
       assert api(context,"sms/report",history_body,token)==head and api(context,"sms/report",tail_body,token)==tail
       rp=context.new_page();rp.goto(base+"/reports.html")
@@ -793,6 +796,12 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
       expect(root.locator("h2")).to_contain_text("صفحه ۱");expect(root.locator("h2")).to_be_focused()
       root.locator("[data-sms-next]").click();expect(rows).to_have_count(1)
       expect(root.locator("h2")).to_contain_text("صفحه ۲");expect(root.locator("h2")).to_be_focused();expect(root.locator("[data-sms-next]")).to_be_hidden()
+      for width in (320,390,430):
+       rp.set_viewport_size({"width":width,"height":844})
+       root.locator("[data-sms-prev]").click();expect(rows).to_have_count(20);unobscured(root.locator("h2"))
+       root.locator("[data-sms-next]").click();expect(rows).to_have_count(1);unobscured(root.locator("h2"))
+      rp.set_viewport_size({"width":1440,"height":1000})
+      check("REP-05 actual sticky shell never covers focused page heading at 320/390/430 with "+role,True)
       rp.locator("#event").select_option(manager["event"]);expect(root).to_be_hidden();expect(rows).to_have_count(0)
       rp.locator("#sms-open").click();expect(rows).to_have_count(1);expect(root.locator("h2")).to_contain_text("صفحه ۱")
       assert requested[-1]==dict(history_body,event=manager["event"])
