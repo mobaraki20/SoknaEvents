@@ -133,7 +133,7 @@ final class CustomerWeb {
    }
    if($op==='ticket'&&$this->ticket===null)$this->json(404,['error'=>'not_found']);
    $callback=$op==='ticket'?$this->ticket:$this->status;
-   $r=$callback($phone,$b['reservation'],$b['key']);$this->json($r===null?404:200,$r??['error'=>'not_found']);
+   $r=$callback($phone,$b['reservation'],$b['key']);if($op==='status'&&$r!==null)$r['checkout_guards']=$id->checkoutGuards($_SESSION,$r['reservation_id'],$b['key']);$this->json($r===null?404:200,$r??['error'=>'not_found']);
   }catch(RuntimeException $e){
    $m=$e->getMessage();$code=match($m){'verified mobile required'=>401,'csrf'=>403,'invalid fields','invalid mobile','invalid amount','invalid identifier','invalid name','invalid code','invalid code request'=>400,'quote changed','active public hold','capacity insufficient','place unavailable','invalid or blocked place','seating sales unavailable','registration closed','public event unavailable','invalid ticket type','idempotency mismatch','logout required','code unavailable','invalid code amount','payment unavailable','payment provider locked','sms unavailable','checkout recovery pending','checkout recovery capacity'=>409,default=>503};
    $this->json($code,['error'=>$code===503?'customer unavailable':$m]);
