@@ -186,6 +186,18 @@ with sync_playwright() as p:
  backup(ctx,fields|{"backup_request":cut["id"]},409)
  api(ctx,"","maintenance/offsite",{"username":fields["username"],"password":fields["password"],"sha256":partial["sha"],"confirmed":True},csrf,status=409)
  check("real browser stream abort preserves generated-not-received state, blocks offsite, and explicit retry fences late request",True)
+ for k in ["username","password","backup_password"]:page.locator("[name='"+k+"']").fill(fields[k])
+ with page.expect_download(timeout=60000) as retried_download:
+  with page.expect_response(lambda response:response.request.method=='POST' and response.url.endswith('/api/maintenance/backup'),timeout=20000) as retried_response:
+   page.locator("#backup button").click()
+ rr= retried_response.value;check("explicit retry after interrupted stream starts a fresh authorized download",rr.status==200 and rr.request.header_value('origin')==origin)
+ retry_archive=Path(os.environ["RUNNER_TEMP"])/"recovery-retry.skb";retried_download.value.save_as(retry_archive)
+ retry_sha=hashlib.sha256(retry_archive.read_bytes()).hexdigest();assert retry_archive.read_bytes()[:11]==b"SOKNA-SKB1\\n"
+ page.locator("#refresh-health").click();expect(page.locator("#backup-received")).to_be_visible(timeout=15000)
+ retry_generated=api(ctx,"","maintenance/status",{},csrf)["backup_request"];assert retry_generated["state"]=="generated" and retry_generated["receipt"]["sha256"]==retry_sha and retry_generated["receipt"]["bytes"]==retry_archive.stat().st_size
+ page.locator("#backup-received").click();expect(page.locator("#offsite-form")).to_be_visible()
+ retry_closed=api(ctx,"","maintenance/status",{},csrf)["backup_request"];assert retry_closed["id"]==retry_generated["id"] and retry_closed["state"]=="closed" and retry_closed["outcome"]=="received"
+ check("successful retry after real stream interruption has exact SHA and separate explicit receipt acknowledgement",True)
  d=cfg["/restore-test"]["form"];prefix="/restore-test"
  api(ctx,prefix,"session",status=503)
  params={k:d[k] for k in ["token","db_host","db_port","db_name","db_user","db_password"]};params["backup_password"]=pw
