@@ -280,11 +280,11 @@ with sync_playwright() as p:
    observation["server_status_http"]=state_response.status
    if state_response.ok:
     after=state_response.json()
-    observation.update({"open_findings":len(after["open_findings"]),"dismissed_findings":after["dismissed_findings"],"ledger_unchanged":after["ledger_sha256"]==finding_before["ledger_sha256"],"completed":after["completed"],"same_finding_open":any(x["id"]==finding_id for x in after["open_findings"])})
+    observation.update({"open_findings":len(after["open_findings"]),"dismissed_findings":after["dismissed_findings"],"dismissal_completed":after["dismissal_completed"],"ledger_unchanged":after["ledger_sha256"]==finding_before["ledger_sha256"],"completed":after["completed"],"same_finding_open":any(x["id"]==finding_id for x in after["open_findings"])})
   except Exception:observation["server_status_unavailable"]=True
   print("RECOVERY_DISMISS_OBSERVATION "+json.dumps(observation,sort_keys=True),flush=True)
   (visual_dir/"recovery-dismiss-observation.json").write_text(json.dumps(observation,sort_keys=True,indent=2)+"\n")
- check("exact dismiss request receipt and persisted unrelated finding without ledger mutation",observation["receipt_verified"] and observation.get("open_findings")==0 and observation.get("dismissed_findings")==finding_before["dismissed_findings"]+1 and observation.get("ledger_unchanged") is True and observation.get("completed") is False and sum(x["event"]=="request" for x in traffic)==1)
+ check("exact dismiss request receipt and persisted unrelated finding without ledger mutation",observation["receipt_verified"] and observation.get("open_findings")==0 and observation.get("dismissed_findings")==finding_before["dismissed_findings"]+1 and observation.get("ledger_unchanged") is True and observation.get("dismissal_completed") is True and observation.get("completed") is False and sum(x["event"]=="request" for x in traffic)==1)
  # A second unrelated fixture is committed by the server, but its response is lost.
  cmp.locator('[name=compare_reference]').fill('UNRELATED-QA-ROW-LOST');cmp.locator('button').click()
  expect(page.locator('#recovery-findings')).to_contain_text('مغایرت ثبت‌شده باز: 1');expect(cmp.locator('button')).to_be_enabled(timeout=15000)
@@ -305,7 +305,7 @@ with sync_playwright() as p:
  page.reload();expect(page.locator('#recovery-result')).to_contain_text('رسید از وضعیت ذخیره‌شده بازیابی شد',timeout=20000)
  expect(page.locator('#recovery-confirm button')).to_be_enabled(timeout=15000)
  after_lost=api(target,'providers/recovery-review',{'review':{'action':'status'},'username':None,'password':None},csrf)
- check('lost committed dismiss receipt recovered after reload from exact persisted finding without resubmit',len(lost_receipts)==1 and lost_id in after_lost['dismissed_finding_ids'] and after_lost['dismissed_findings']==2 and not after_lost['open_findings'] and after_lost['ledger_sha256']==finding_before['ledger_sha256'] and not after_lost['completed'])
+ check('lost committed dismiss receipt recovered after reload from exact persisted finding without resubmit',len(lost_receipts)==1 and lost_id in after_lost['dismissed_finding_ids'] and after_lost['dismissed_findings']==2 and not after_lost['open_findings'] and after_lost['ledger_sha256']==finding_before['ledger_sha256'] and after_lost['dismissal_completed'] is True and after_lost['completed'] is False)
  form=page.locator("#recovery-confirm")
  form.locator("[name=payment_report]").set_input_files({"name":"qa-payment.json","mimeType":"application/json","buffer":b'{"synthetic":true,"external_payments":[],"refunds":[]}'})
  form.locator("[name=sms_report]").set_input_files({"name":"qa-sms.json","mimeType":"application/json","buffer":json.dumps({'synthetic':True,'sms':[{'message_id':row['message_id'],'state':row['state']} for row in first['rows']+second['rows']]}).encode()})
