@@ -743,7 +743,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
         expect(page.locator('#event-pending')).to_be_visible();expect(page.locator('#media-preview [data-media-state=unknown]')).to_have_count(1)
         assert api('media/list',{'event':media_id})==arranged
-        page.unroute(upload_url);page.once('dialog',lambda dialog:dialog.accept());page.locator('#event-pending-fence').click()
+        page.unroute(upload_url);page.locator('#event-pending details > summary').click();expect(page.locator('#event-pending-fence')).to_be_visible();page.once('dialog',lambda dialog:dialog.accept());page.locator('#event-pending-fence').click()
         expect(page.locator('#event-pending')).to_be_hidden();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-preview img')).to_have_count(3);expect(page.locator('#media-preview [data-media-state=retry]')).to_have_count(1)
         check(db+' FIELD-MEDIA pre-dispatch failure fenced, selection preserved, no event mutation',True)
         # Commit the second actual upload, but lose only its response. No duplicate is allowed.
