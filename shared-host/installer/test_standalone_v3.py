@@ -2104,7 +2104,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             before_profiles=api('registration/contact-profiles',{'event':event_a,'phone':mobile,'after':None})
             before_detail=api('registration/contact-detail',{'event':event_a,'contact':before_profiles['profiles'][0]['id'],'after':None})
             before_finance=api('report/summary',{'event':event_a})['finance']
-            before_ticket=api('ticket/retrieve',{'event':event_a,'reservation':history_ids[event_a]})
+            before_ticket=api('ticket/retrieve',{'event':event_b,'reservation':history_ids[event_b]})
             closed=api('manage/action',{'id':event_a,'version':event_before['version'],'action':'close'})
             assert closed['version']==event_before['version']+1
             try:
@@ -2129,7 +2129,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
                 assert api('registration/contact-profiles',{'event':event_a,'phone':mobile,'after':None})==before_profiles
                 assert api('registration/contact-detail',{'event':event_a,'contact':before_profiles['profiles'][0]['id'],'after':None})==before_detail
                 assert api('report/summary',{'event':event_a})['finance']==before_finance
-                assert api('ticket/retrieve',{'event':event_a,'reservation':history_ids[event_a]})==before_ticket
+                assert api('ticket/retrieve',{'event':event_b,'reservation':history_ids[event_b]})==before_ticket
             finally:
                 reopened=api('manage/action',{'id':event_a,'version':closed['version'],'action':'open'})
                 assert reopened['version']==closed['version']+1
