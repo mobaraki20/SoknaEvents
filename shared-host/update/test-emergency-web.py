@@ -13,6 +13,17 @@ with sync_playwright() as p:
  def api(prefix,name,body=None,csrf=None):
   r=ctx.request.get(origin+prefix+"/api/"+name) if body is None else ctx.request.post(origin+prefix+"/api/"+name,data=body,headers={"Origin":origin,"X-CSRF-Token":csrf or "","Content-Type":"application/json"})
   assert r.ok,(name,r.status,r.text()[:100]);return r.json()
+ def isolate_login_rate_window():
+  # Synthetic CI fixture only. Age rate-limit windows without changing application limits.
+  assert os.environ.get("GITHUB_ACTIONS")=="true"
+  subprocess.run(["sudo","-u","www-data","php8.3","-r",r'''
+   $root="/var/lib/sokna-first-root";require $root."/core/TransactionCore.php";require $root."/core/Installer.php";
+   $i=new \SoknaEvents\Install\Installer($root);$cfg=$i->readPrivate("config.json");$p=$i::connect($cfg["db"]);
+   if($p->query("SELECT DATABASE()")->fetchColumn()!=="sokna_shared_qa")throw new RuntimeException("QA database required");
+   $p->exec("UPDATE login_windows SET opened_at=UTC_TIMESTAMP(6)-INTERVAL 6 MINUTE");
+  '''],check=True)
+ isolate_login_rate_window()
+ print("PASS QA login rate-window isolated for independent emergency recovery test",flush=True)
  b=cfg[""]["form"];s=api("","session");csrf=api("","login",{"username":b["admin_user"],"password":b["admin_password"]},s["csrf"])["csrf"]
  ticket=api("","ticket/retrieve",{"event":event,"reservation":res},csrf);report=api("","report/summary",{"event":event},csrf)
  # Destroy the active code and versioned engine only in this disposable installation.

@@ -101,10 +101,19 @@ with sync_playwright() as p:
   # No response body, cookie, credential, CSRF, identifier, or filesystem path in diagnostics.
   print("worker reload health observation",json.dumps({"responses":health_trace,"retry_visible":page.locator("#refresh-health").is_visible(),"routine_visible":page.locator("#routine-link").is_visible(),"release_details_visible":page.locator("#build-details").is_visible()}),flush=True)
   page.remove_listener("response",health_response);page.remove_listener("requestfailed",health_failed)
+ expect(page.locator("#refresh-health")).to_be_hidden()
+ expect(page.locator("#refresh-health")).to_be_enabled(timeout=15000)
+ expect(page.locator("#offsite-form button")).to_be_enabled(timeout=15000)
  page.locator("#offsite-form [name='offsite_username']").fill(cfg["admin_user"])
  page.locator("#offsite-form [name='offsite_password']").fill(cfg["admin_password"])
  page.locator("#offsite-form [name='confirmed']").check()
- page.locator("#offsite-form button").click();expect(page.locator("#offsite-result")).to_contain_text("اظهار نگهداری این نسخه ثبت شد")
+ with page.expect_response(lambda response:response.request.method=="POST" and response.url.endswith("/api/maintenance/offsite"),timeout=20000) as offsite_response:
+  page.locator("#offsite-form button").click()
+ response=offsite_response.value
+ assert response.status==200,("offsite confirmation HTTP",response.status)
+ receipt=response.json()
+ assert receipt.get("confirmed") is True and receipt.get("sha256")==sha
+ expect(page.locator("#offsite-result")).to_contain_text("اظهار نگهداری این نسخه ثبت شد",timeout=20000)
  h=post("status",{}).json();assert not h["offsite_due"] and h["offsite_confirmation"]["sha256"]==sha and h["offsite_confirmation"]["created_at"]==h["last_portable"]["created_at"]
  print("PASS explicit browser attestation persists exact snapshot time and checksum",flush=True)
  page.reload();expect(page.locator("#offsite-info")).to_contain_text("آخرین تأیید مدیر")
