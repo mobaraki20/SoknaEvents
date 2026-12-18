@@ -1484,7 +1484,25 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     check(db+' invalid brand image resets the local preview without mutation',True)
     if evidence is not None:page.screenshot(path=str(evidence/(db+'-brand-invalid.png')),full_page=True,animations='disabled')
     expect(page.locator('#brand-save')).to_be_disabled();page.locator('#brand-logo-action').select_option('keep');expect(page.locator('#brand-save')).to_be_disabled()
-    saved=api('brand/read',{});page.locator('#brand-name').fill(original+' آزمایش');expect(page.locator('#brand-save')).to_be_enabled();brand_writes=[]
+    saved=api('brand/read',{});brand_writes=[];brand_requests=[]
+    def brand_url(value):
+        u=urllib.parse.urlsplit(value);return u.path.endswith('/api/brand/save') or urllib.parse.parse_qs(u.query).get('route')==['brand/save']
+    def brand_trace(req):
+        if req.method=='POST' and brand_url(req.url):brand_requests.append(req.post_data_json['revision'])
+    page.on('request',brand_trace)
+    page.locator('#brand-name').fill('   ');page.locator('#brand-save').click()
+    expect(page.locator('#brand-name')).to_be_focused();assert not page.locator('#brand-name').evaluate('(e)=>e.validity.valid');assert not brand_requests and api('brand/read',{})==saved
+    page.locator('#brand-name').fill(original+' آزمایش');page.locator('#brand-phone').fill('abc');page.locator('#brand-save').click()
+    expect(page.locator('#brand-phone')).to_be_focused();assert not page.locator('#brand-phone').evaluate('(e)=>e.validity.valid');assert not brand_requests and api('brand/read',{})==saved
+    page.locator('#brand-phone').fill(saved['phone']);page.locator('#brand-email').fill('qa@localhost')
+    assert page.locator('#brand-email').evaluate('(e)=>e.validity.valid')
+    with page.expect_response(lambda resp:brand_url(resp.url) and resp.request.method=='POST') as invalid:
+        page.locator('#brand-save').click()
+    assert invalid.value.status==400
+    expect(page.locator('#brand-form-result')).to_have_text('اطلاعات یا تصویر معتبر نیست.');expect(page.locator('#brand-form-result')).to_be_focused()
+    expect(page.locator('#brand-name')).to_have_value(original+' آزمایش');expect(page.locator('#brand-email')).to_have_value('qa@localhost');expect(page.locator('#brand-save')).to_be_enabled();assert api('brand/read',{})==saved and brand_requests==[saved['revision']]
+    shot('brand-contextual-invalid');check(db+' brand client validation and authoritative rejection preserve draft without revision',True)
+    page.locator('#brand-email').fill(saved['email']);expect(page.locator('#brand-save')).to_be_enabled()
     def lose_brand(route):
         import http.client,ssl
         target=urllib.parse.urlsplit(route.request.url);assert target.scheme=='https' and (target.hostname=='localhost' or target.hostname.endswith('.qa.invalid'))
@@ -1494,11 +1512,10 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             conn.request('POST',target.path+'?'+target.query,body=route.request.post_data_buffer,headers=headers);response=conn.getresponse();raw=response.read();assert response.status==200;brand_writes.append(json.loads(raw))
         finally:conn.close()
         route.abort('failed')
-    def brand_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['brand/save']
-    page.route(brand_url,lose_brand);page.locator('#brand-save').click();expect(page.locator('#brand-note')).to_contain_text('نتیجه ذخیره قطعی نیست');expect(page.locator('#brand-save')).to_be_disabled();page.unroute(brand_url)
-    page.locator('#brand-reload').click();expect(page.locator('#brand-note')).to_contain_text('رسید قطعی درخواست قبلی نیست');expect(page.locator('#brand-name')).to_have_value(original+' آزمایش');expect(page.locator('#brand-save')).to_be_disabled();actual=api('brand/read',{});assert len(brand_writes)==1 and actual==brand_writes[0] and actual['revision']==saved['revision']+1
+    page.route(brand_url,lose_brand);page.locator('#brand-save').click();expect(page.locator('#brand-note')).to_contain_text('نتیجه ذخیره قطعی نیست');expect(page.locator('#brand-save')).to_be_disabled();expect(page.locator('#brand-reload')).to_be_focused();expect(page.locator('#brand-name')).to_have_value(original+' آزمایش');shot('brand-unknown');page.unroute(brand_url)
+    page.locator('#brand-reload').click();expect(page.locator('#brand-note')).to_contain_text('رسید قطعی درخواست قبلی نیست');expect(page.locator('#brand-name')).to_have_value(original+' آزمایش');expect(page.locator('#brand-save')).to_be_disabled();actual=api('brand/read',{});assert len(brand_writes)==1 and actual==brand_writes[0] and actual['revision']==saved['revision']+1 and brand_requests==[saved['revision'],saved['revision']];expect(page.locator('#brand-note')).to_be_focused()
     check(db+' lost actual brand save response is not inferred as receipt from read; no duplicate revision',True);shot('brand-reconciled')
-    page.locator('#brand-name').fill(original);page.locator('#brand-save').click();expect(page.locator('#brand-note')).to_have_text('تنظیمات هویت ذخیره شد.');expect(page.locator('#brand-save')).to_be_disabled();assert api('brand/read',{})['display_name']==original
+    page.locator('#brand-name').fill(original);page.locator('#brand-save').click();expect(page.locator('#brand-form-result')).to_have_text('تنظیمات هویت ذخیره شد.');expect(page.locator('#brand-form-result')).to_be_focused();expect(page.locator('#brand-note')).to_be_hidden();expect(page.locator('#brand-save')).to_be_disabled();assert api('brand/read',{})==dict(saved,revision=saved['revision']+2) and brand_requests==[saved['revision'],saved['revision'],actual['revision']];shot('brand-contextual-success')
     # BRD-01: actual valid logo, palette and public contact lifecycle, without changing unrelated data.
     import base64
     initial_brand=api('brand/read',{});assert initial_brand['logo_id'] is None
@@ -1516,7 +1533,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         page.wait_for_function("document.getElementById('brand-preview').src.startsWith('blob:')&&document.getElementById('brand-preview').complete&&document.getElementById('brand-preview').naturalWidth===192")
         assert api('public/brand')==initial_brand
         expect(page.locator('#brand-save')).to_be_enabled();page.locator('#brand-save').click()
-        expect(page.locator('#brand-note')).to_have_text('تنظیمات هویت ذخیره شد.');expect(page.locator('#brand-save')).to_be_disabled()
+        expect(page.locator('#brand-form-result')).to_have_text('تنظیمات هویت ذخیره شد.');expect(page.locator('#brand-form-result')).to_be_focused();expect(page.locator('#brand-note')).to_be_hidden();expect(page.locator('#brand-save')).to_be_disabled()
         changed_brand=api('brand/read',{})
         assert changed_brand['revision']==initial_brand['revision']+1 and changed_brand['logo_id'] and changed_brand['palette']==palette and changed_brand['phone']==phone and changed_brand['email']==email
         assert api('public/brand')==changed_brand
@@ -1543,14 +1560,15 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         page.locator('#brand-palette').select_option(initial_brand['palette'])
         page.locator('#brand-phone').fill(initial_brand['phone']);page.locator('#brand-email').fill(initial_brand['email'])
         page.locator('#brand-logo-action').select_option('remove');page.locator('#brand-save').click()
-        expect(page.locator('#brand-note')).to_have_text('تنظیمات هویت ذخیره شد.')
+        expect(page.locator('#brand-form-result')).to_have_text('تنظیمات هویت ذخیره شد.');expect(page.locator('#brand-form-result')).to_be_focused();expect(page.locator('#brand-note')).to_be_hidden()
         restored_brand=api('brand/read',{})
         assert restored_brand==dict(initial_brand,revision=changed_brand['revision']+1) and api('public/brand')==restored_brand
         guest.reload();expect(guest.locator('html')).to_have_attribute('data-brand-palette',initial_brand['palette'])
         if not initial_brand['phone'] and not initial_brand['email']:expect(guest.locator('#brand-contacts')).to_be_hidden()
         guest.wait_for_function("document.querySelector('.topbar .context img').complete&&document.querySelector('.topbar .context img').src.includes('brand-icon.png')")
+        assert brand_requests==[saved['revision'],saved['revision'],actual['revision'],initial_brand['revision'],changed_brand['revision']]
         check(db+' BRD-01 explicit removal restores default mark and prior public settings in fresh view',True)
-    finally:guestctx.close()
+    finally:guestctx.close();page.remove_listener('request',brand_trace)
     # ADM-02: separate real group in the same disposable admission window after earlier exact-count checks.
     delta_hold=api('hold',{'event':eid,'type':cat['types'][0]['id'],'first':'گروه آزمایشی','last':'رسید ناسازگار','phone':None,'source':'in_person','quantity':3,'key':uuid.uuid4().hex})
     delta_res=delta_hold['reservation_id'];assert delta_hold['quantity']==3
