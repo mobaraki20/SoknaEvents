@@ -108,7 +108,8 @@ try:
    page.goto(url+'asset.php?name=maintenance.html');expect(page.locator('#routine-link')).to_be_visible();page.locator('#routine-link').click()
    expect(page.locator('#archive')).to_be_enabled();expect(page.locator('#current')).to_have_text(src);expect(page.locator('#environment')).to_contain_text('PHP 8.3.');expect(page.locator('#historical-bridge')).to_be_hidden()
    check('actual manager maintenance without bridge or recovery key',page.locator('[name=recovery_key]').count()==0);shot('routine-ready')
-   check('ordinary manager sees selected maintenance control identity',page.locator('#control-version').is_visible() and 'نسل کنترل 3، توالی 0' in page.locator('#control-version').inner_text())
+   expect(page.locator('#routine-technical')).not_to_have_attribute('open','');expect(page.locator('#control-version')).to_be_hidden();expect(page.locator('#independent-report')).to_have_count(0)
+   page.locator('#routine-technical summary').click();check('ordinary manager can inspect exact selected maintenance control identity on demand',page.locator('#control-version').is_visible() and 'نسل کنترل 3، توالی 0' in page.locator('#control-version').inner_text());page.locator('#routine-technical summary').click()
    # An ordinary manager visit is sufficient for the due private backup worker.
    assert ctx.request.get(url+'api.php?route=session').ok
    worker=root(nested)/'backup-worker.json'
@@ -118,8 +119,15 @@ try:
    check('authenticated request triggers automatic verified backup',worker.is_file() and json.loads(worker.read_text()).get('status') in ('completed','not_due') and bool(list((root(nested)/'backups').glob('*.skb'))))
    check('ordinary manager cookie cannot authorize independent maintenance',ctx.request.get(url+'update.php?status=1').status==401)
    page.goto(url+'update.php');expect(page.locator('[name=recovery_key]')).to_be_visible();shot('independent-login')
-   page.locator('[name=recovery_key]').fill(recovery);page.locator('form button').click();expect(page.locator('#archive')).to_be_enabled();expect(page.locator('#control-version')).to_be_visible()
+   page.locator('[name=recovery_key]').fill(recovery);page.locator('form button').click();expect(page.locator('#archive')).to_be_enabled();expect(page.locator('#routine-technical')).to_be_visible();expect(page.locator('#control-version')).to_be_hidden()
+   page.locator('#routine-technical summary').click();expect(page.locator('#control-version')).to_be_visible();page.locator('#routine-technical summary').click()
    check('independent one-time login grants actual automatic routine',page.locator('[name=recovery_key]').count()==0);shot('independent-ready')
+   # Download the actual authenticated fixed report without navigating through the specialist page.
+   expect(page.locator('#independent-report button')).to_be_enabled();prior_url=page.url;prior_pointer=(root(nested)/'release-state.json').read_bytes()
+   with page.expect_download(timeout=60000) as downloaded:page.locator('#independent-report button').click()
+   dl=downloaded.value;report_bytes=Path(dl.path()).read_bytes();report_data=json.loads(report_bytes)
+   check('independent routine downloads real sanitized report in one action using current independent session',dl.suggested_filename=='sokna-events-support.json' and report_data['format']=='sokna-events-support-v1' and report_data['control']['control_sequence']==0 and page.url==prior_url and (root(nested)/'release-state.json').read_bytes()==prior_pointer and page.locator('[name=recovery_key]').count()==0)
+   check('independent report omits credentials and customer records',all(x not in report_bytes.lower() for x in (b'password',b'api_key',b'recovery_key',b'ticket_token',b'reservation_id')))
    # A real business transaction in the installed app (disposable native fixture).
    fx=Path(__file__).parent.parent/'seating/fixed-upgrade-fixture.php'
    subprocess.run(['docker','cp',str(fx),'sokna-ls-web:/tmp/control-first-business.php'],check=True)
@@ -190,6 +198,8 @@ try:
    check('actual encrypted emergency download with broken control',downloaded.value.path().stat().st_size>1000)
    page.goto(url+'update.php?rescue=1');expect(page.locator('#control-rollback')).to_be_visible();page.once('dialog',lambda dialog:dialog.accept());page.locator('#control-rollback').click();expect(page.locator('#rescue-state')).to_contain_text('نسل کنترل 3، توالی 1',timeout=90000)
    state=json.loads((private/'control-state.json').read_text());check('compatible control rollback preserves high water and durable data',state['sequence']==1 and state['high_water']==2 and project(sql,'sz_control3_nested')==original)
+   page.goto(url+'update.php');expect(page.locator('#independent-exit button')).to_be_enabled();page.locator('#independent-exit button').click();expect(page.locator('[name=recovery_key]')).to_be_visible()
+   check('independent routine logout terminates rescue session without changing product',ctx.request.get(url+'update.php?status=1').status==401 and project(sql,'sz_control3_nested')==original)
    check('no uncaught JavaScript errors',not errors);ctx.close();browser.close()
  check('nested install and code update preserve parent',tablecount('sz_control3_root')==33 and json.loads((root(doc)/'release-state.json').read_text())['current']=='baseline')
  check('exact synthetic package bytes unchanged',hashlib.sha256(package.read_bytes()).hexdigest()==inv['package_sha256'])
