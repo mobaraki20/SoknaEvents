@@ -136,7 +136,7 @@ with sync_playwright() as p:
  expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#offsite-form')).to_be_hidden()
  check('backup state survives failed status transport and reload without opening a duplicate request',api(ctx,"","maintenance/status",{},csrf)['backup_request']['id']==armed['id'])
  page.route('**/api/maintenance/status',lambda route:route.fulfill(status=200,json=prior))
- page.locator('#refresh-health').click();expect(page.locator('#health-result')).to_contain_text('قابل دریافت نیست');expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#backup-received')).to_be_hidden()
+ page.locator('#refresh-health').click();expect(page.locator('#health-result')).to_contain_text('ناموفق بود');expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#backup-received')).to_be_hidden()
  page.unroute('**/api/maintenance/status');page.locator('#refresh-health').click();expect(page.locator('#backup-retry')).to_be_enabled();expect(page.locator('#backup button[type=submit]')).to_be_disabled()
  api(ctx,"","maintenance/backup-request",{"action":"prepare","mode":"fresh"},csrf,status=409)
  page.once('dialog',lambda d:d.accept());page.locator('#backup-retry').click();expect(page.locator('#backup button[type=submit]')).to_be_enabled()
