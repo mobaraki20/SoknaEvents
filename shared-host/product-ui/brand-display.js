@@ -30,8 +30,9 @@ window.SoknaFeedback=Object.freeze({
 (()=>{
  const doc=document,body=doc.body;
  const management=window.SoknaRoute?.url('events.html?manage=1')||'events.html?manage=1';
+ // The explicit public-to-manager entry is a real document boundary, not a soft route.
+ if(!body.classList.contains('product-admin')){const entry=doc.getElementById('manage-entry');if(entry)entry.href=management;return;}
  // Admin link normalization is performed below after the complete route allowlist is known.
- if(!body.classList.contains('product-admin'))return;
  const header=doc.querySelector('.topbar');let main=doc.querySelector('main');if(!header||!main)return;
  const routes=[['events.html','رویدادها','calendar','nav_events'],['registration.html','ثبت‌نام‌ها','ticket','nav_registration'],['staff.html','پذیرش','scan','nav_admission'],['reports.html','گزارش‌ها','chart','nav_reports'],['users.html','کاربران و دسترسی','users','staff_admin'],['brand.html','هویت سامانه','palette','brand_settings'],['maintenance.html','نگهداری','settings','maintenance'],['events-public.html','سایت رویدادها','globe',null]];
  const paths={calendar:'M4 7h16v13H4z M4 10h16 M8 4v5 M16 4v5',ticket:'M4 5h16v5a2 2 0 0 0 0 4v5H4v-5a2 2 0 0 0 0-4z M14 6v3 M14 11v2 M14 15v3',scan:'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5 M3 12h18 M9 8v1 M15 16v1',chart:'M4 4v16h16 M8 16v-4 M12 16V8 M16 16V5',users:'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6 M3 20v-3a5 5 0 0 1 10 0v3 M16 5a3 3 0 0 1 0 6 M17 14a4 4 0 0 1 4 4v2',palette:'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 1.5 1.5 0 0 1 1-2.8h3a3 3 0 0 0 3-3c0-5-4-8.5-9-8.5z M7 11h.1 M9 7h.1 M14 7h.1 M17 11h.1',settings:'M4 5h16 M4 12h16 M4 19h16 M9 3v4 M15 10v4 M8 17v4',globe:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M3 12h18 M12 3c5 5 5 13 0 18 M12 3c-5 5-5 13 0 18',menu:'M4 6h16 M4 12h16 M4 18h16',close:'M5 5l14 14 M19 5L5 19',arrow:'M15 5l-7 7 7 7',sun:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M19 5l-2 2 M7 17l-2 2'};
