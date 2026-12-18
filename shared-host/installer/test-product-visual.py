@@ -45,7 +45,11 @@ try:
    if name=="maintenance":
     expect(page.locator("#backup")).to_be_visible();expect(page.locator("#health")).not_to_be_empty();page.wait_for_function("window.SoknaPage.current().state()==='ready'");expect(page.locator("#refresh-health")).to_be_hidden();expect(page.locator("#maintenance-independent")).not_to_have_attribute("open", "");expect(page.locator("#routine-note")).not_to_contain_text("در حال بررسی");check("maintenance routine route reports actual readiness",page.locator("#routine-link").is_visible() or bool(page.locator("#routine-note").inner_text().strip()))
     release=api("release");check("actual release has version",bool(release.get("product_version")));expect(page.locator("#product-info")).to_have_text(release["product_version"]);expect(page.locator("#provider-panel")).to_be_visible();expect(page.locator("#provider-form")).to_be_hidden()
-    page.locator("#provider-panel summary").click();expect(page.locator("#provider-form")).to_be_visible();expect(page.locator("#provider-enable")).to_be_disabled()
+    # The independent task entry uses the same authorized settings, with no mutation or credential carryover.
+    page.locator('#sms-settings-open').click();expect(page.locator('#provider-form')).to_be_visible();expect(page.locator('#provider-task-title')).to_have_text('پیامک و اطلاع‌رسانی');expect(page.locator('#provider-enable')).to_be_disabled()
+    page.locator('[name=api_key]').fill('synthetic-unsaved-credential');page.once('dialog',lambda d:d.dismiss());page.locator('#payment-settings-open').click();expect(page.locator('[name=kind]')).to_have_value('sms');expect(page.locator('[name=api_key]')).to_have_value('synthetic-unsaved-credential')
+    page.once('dialog',lambda d:d.accept());page.locator('#payment-settings-open').click();expect(page.locator('#provider-task-title')).to_have_text('تنظیم درگاه پرداخت');expect(page.locator('[name=api_key]')).to_have_value('');expect(page.locator('#provider-payment-fields')).to_be_visible()
+    page.locator('#sms-settings-open').click();expect(page.locator('#provider-task-title')).to_have_text('پیامک و اطلاع‌رسانی');check('service task selection protects unsaved credentials and prevents cross-provider reuse',True)
     for width in (1440,390):
      page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844});page.wait_for_timeout(150)
      fn=f"provider-settings-{width}.png";page.screenshot(path=str(out/fn),full_page=True);outputs.append(fn)
