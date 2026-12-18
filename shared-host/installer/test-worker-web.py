@@ -1,6 +1,6 @@
 import json,os,hashlib,subprocess
 from pathlib import Path
-from playwright.sync_api import sync_playwright,expect
+from playwright.sync_api import sync_playwright,expect,TimeoutError as PlaywrightTimeoutError
 cfg=json.loads(Path(os.environ["INSTALL_QA_CONFIG"]).read_text())[""]["form"]
 origin="https://localhost:8443"
 with sync_playwright() as p:
@@ -19,8 +19,32 @@ with sync_playwright() as p:
  page.locator("[name='mode']").select_option("automatic")
  page.locator("[name='username']").fill(cfg["admin_user"]);page.locator("[name='password']").fill(cfg["admin_password"])
  page.locator("[name='backup_password']").fill("Independent portable QA archive phrase!")
- with page.expect_download(timeout=60000) as downloaded:page.locator("#backup button").click()
- archive=Path(os.environ["RUNNER_TEMP"])/"automatic-export.skb";downloaded.value.save_as(archive)
+ expect(page.locator("#backup button[type=submit]")).to_be_enabled(timeout=15000)
+ backup_trace={}
+ def backup_response(response):
+  if response.request.method=="POST" and response.url.endswith("/api/maintenance/backup"):
+   backup_trace.update({"status":response.status,"content_type":response.headers.get("content-type",""),"attachment":response.headers.get("content-disposition","").startswith("attachment;")})
+ page.on("response",backup_response)
+ try:
+  with page.expect_response(lambda response:response.request.method=="POST" and response.url.endswith("/api/maintenance/backup"),timeout=20000) as backup_response_info:
+   with page.expect_download(timeout=60000) as downloaded:
+    page.locator("#backup button[type=submit]").click()
+  response=backup_response_info.value
+  assert response.status==200 and backup_trace.get("attachment"),("automatic backup response",response.status,backup_trace)
+  archive=Path(os.environ["RUNNER_TEMP"])/"automatic-export.skb";downloaded.value.save_as(archive)
+ except PlaywrightTimeoutError:
+  diagnostic={"http_status":backup_trace.get("status"),"content_type":backup_trace.get("content_type"),"attachment":backup_trace.get("attachment"),"submit_enabled":page.locator("#backup button[type=submit]").is_enabled(),"note":page.locator("#backup-request-note").inner_text()[:240]}
+  try:
+   state=ctx.request.post(origin+"/api/maintenance/status",headers={"Origin":origin,"X-CSRF-Token":csrf,"Content-Type":"application/json"},data={},timeout=5000)
+   if state.ok:
+    h=state.json();c=h.get("backup_request")
+    diagnostic.update({"command_state":c.get("state") if isinstance(c,dict) else None,"command_mode":c.get("mode") if isinstance(c,dict) else None,"receipt_present":bool(c.get("receipt")) if isinstance(c,dict) else False,"worker_status":h.get("worker_status"),"automatic_export_available":h.get("automatic_export_available")})
+   else:diagnostic["status_http"]=state.status
+  except Exception:diagnostic["status_read"]="failed"
+  print("automatic backup browser diagnostic",json.dumps(diagnostic,ensure_ascii=False),flush=True)
+  raise
+ finally:page.remove_listener("response",backup_response)
+
  assert archive.read_bytes()[:11]==b"SOKNA-SKB1\n"
  print("PASS manager downloads automatic snapshot rewrapped with independent password",flush=True)
  def post(path,body,token=csrf,context=ctx):
