@@ -104,8 +104,12 @@ async function readCatalog(initial){const event=selected,e=events.find(x=>x.id==
 let contactGeneration=0,contactState=null,contactPending=null,contactPendingReady=false,contactRestricted=false;
 const contactPageSize=8;
 function focusContactReview(){if(!auth||document.hidden||$('contact-review').hidden)return;const heading=$('contact-review-heading');heading.focus({preventScroll:true});heading.scrollIntoView({block:'center',behavior:'instant'});}
+function clearContactReceipt(){show('contact-review-receipt',false);$('contact-review-receipt-text').textContent='';$('contact-review-receipt-context').textContent='';}
+function showContactReceipt(m,state){const name=events.find(e=>e.id===m.event)?.title;$('contact-review-receipt-context').textContent=(m.scope==='contact-save'?'ذخیره پرونده':'تغییر پیوند')+(name?' · '+name:'');$('contact-review-receipt-text').textContent=state==='committed'?'ثبت قبلی قطعی بود؛ برای مشاهده، شماره مخاطب را جست‌وجو کنید. این پیگیری اطلاعات رزرو یا بلیت را تغییر نداده است.':'درخواست ثبت‌نشده مسدود شد؛ اجرای دیرهنگام آن مجاز نیست. هیچ پرونده یا رزروی با این پیگیری ایجاد نشد.';show('contact-review-receipt',true);$('contact-review-receipt-heading').focus();}
+$('contact-review-receipt-close').onclick=()=>{clearContactReceipt();$('event').focus();};
 function contactReviewView(){
  const m=contactPending,blocked=!contactPendingReady||!!m||contactRestricted;
+ if(!auth||m||contactRestricted||!contactPendingReady)clearContactReceipt();
  show('contact-review',auth&&(!!m||contactRestricted||!contactPendingReady));
  const status=$('contact-review-status');$('contact-review-context').textContent=m?((m.scope==='contact-save'?'ذخیره پرونده':'تغییر پیوند')+(events.find(e=>e.id===m.event)?' · '+events.find(e=>e.id===m.event).title:'')):'';status.textContent=contactRestricted?'مجوز عملیات قبلی در دسترس نیست. از مدیر بخواهید دسترسی لازم را بازگرداند؛ سپس همین نتیجه را بررسی کنید. درخواست قبلی حذف نشده است.':m?(m.outcome.state==='committed'?'ثبت قبلی قطعی است. پیش از تغییر جدید، پیگیری آن را پایان دهید.':'نتیجه درخواست قبلی نامشخص است؛ نبود رسید، دلیل ثبت‌نشدن نیست.'):!contactPendingReady?'وضعیت درخواست‌های مخاطب هنوز تأیید نشده است.':'';
  show('contact-review-finish',contactPendingReady&&!contactRestricted&&!!m&&m.outcome.state==='committed');show('contact-review-fence',contactPendingReady&&!contactRestricted&&!!m&&m.outcome.state==='unknown');
@@ -155,7 +159,7 @@ async function finishContactReview(fence){
    if(!['committed','fenced'].includes(out.state))throw Error('contact review');
    if(out.state==='committed'&&!contactReceiptMatches(m.scope,{contact:m.contact,version:m.version,reservation:m.reservation},out.receipt))throw Error('contact receipt');
    contactPending=null;contactPendingReady=true;clearContact();contactReviewView();
-   note(out.state==='committed'?'ثبت قبلی قطعی بود؛ برای مشاهده، شماره مخاطب را جست‌وجو کنید.':'درخواست ثبت‌نشده مسدود شد؛ اجرای دیرهنگام آن مجاز نیست.');
+   note('');showContactReceipt(m,out.state);
   }catch{await refreshContactPending();}
  });
 }
@@ -255,7 +259,7 @@ function focusContactResult(event,phone){if(!auth||busy||uncertain||selected!==e
 function contactAction(more=false){if(busy)return;const event=selected,phone=contactPhone();run(()=>loadContact(more)).then(()=>focusContactResult(event,phone));}
 $('contact-lookup').onclick=()=>contactAction();$('contact-more').onclick=()=>contactAction(true);
 lifecycle.on(window,'pagehide',clearContact);lifecycle.on(document,'visibilitychange',()=>{if(document.hidden){clearContact();contactPendingReady=false;}else if(auth&&!busy)run(async()=>{await refreshRegistrationPending();await refreshContactPending();});});
-async function selectEvent(receiptId=null){clear();if(receiptId){searchText=receiptId;$('search-query').value=receiptId;}selected=$('event').value;const e=events.find(x=>x.id===selected);if(!e)return;await readCatalog(true);const restored=receiptId?'':restoreSaleDraft();await page();if(receiptId)$('sale-panel').open=false;return restored;}
+async function selectEvent(receiptId=null){clearContactReceipt();clear();if(receiptId){searchText=receiptId;$('search-query').value=receiptId;}selected=$('event').value;const e=events.find(x=>x.id===selected);if(!e)return;await readCatalog(true);const restored=receiptId?'':restoreSaleDraft();await page();if(receiptId)$('sale-panel').open=false;return restored;}
 // A successful mutation is never reclassified as unknown by a subsequent read failure.
 async function refreshRegistrationReads(){if(!auth)return;try{if(seatPicker||catalogRetry)await readCatalog(catalogRetry?.initial===true);}catch{}if(!auth)return;try{await page();}catch{}readState();}
 async function browseRead(after=null){const event=selected,query=searchText;try{await page(after);}catch(e){if(!auth||!pageRetry||pageRetry.event!==event||pageRetry.after!==after||pageRetry.query!==query||selected!==event||searchText!==query)throw e;}}

@@ -5,7 +5,7 @@ let focused=null,frames=[],checks=0;
 class Element{constructor(){this.children=[];this.textContent='';this.hidden=false;this.disabled=false;this.isConnected=true;}
  closest(){return this.hidden?this:null;}getClientRects(){return this.hidden?[]:[{}];}
  append(...items){this.children.push(...items);}replaceChildren(...items){this.children=items;}focus(){focused=this;}}
-const names=['h2','summary','rows','note','next','first','refresh','close'];const els=Object.fromEntries(names.map(k=>[k,new Element()]));
+const names=['h2','summary','rows','note','next','first','prev','refresh','close'];const els=Object.fromEntries(names.map(k=>[k,new Element()]));
 els.h2.textContent='سوابق پیامک بلیت';els.refresh.textContent='به‌روزرسانی سوابق';
 const root=new Element();root.querySelector=s=>els[s==='h2'?s:s.slice(10,-1)];
 const box={window:{},document:{createElement:()=>new Element()},requestAnimationFrame:f=>frames.push(f),Intl,Date};
@@ -21,18 +21,19 @@ let task=null;const run=f=>{task=f();return task;};const report=box.window.Sokna
 async function click(k){task=null;await els[k].onclick();await task;while(frames.length)frames.shift()();}
 (async()=>{
  await report.open(event,null);
- check('initial first page actual renderer shows 20 and next',()=>{assert.equal(els.rows.children.length,20);assert.equal(els.next.hidden,false);assert.equal(els.first.hidden,true);});
+ check('initial first page actual renderer shows 20 and next',()=>{assert.equal(els.rows.children.length,20);assert.equal(els.next.hidden,false);assert.equal(els.first.hidden,true);assert.equal(els.prev.hidden,true);});
  check('visible first-page heading and programmatic focus target',()=>{assert.equal(els.h2.textContent,'سوابق پیامک بلیت · صفحه ۱');assert.equal(els.h2.tabIndex,-1);});
  const first={event,reservation:null,before:null,before_id:null,limit:20},second={...first,before:data[19].created_at,before_id:data[19].id};
  check('initial exact scope and cursor',()=>eq(calls.at(-1),first));
  fault=Error('read outage');await click('next');
- check('second-page failure clears rows and totals, retains first action and exact retry',()=>{eq(calls.at(-1),second);assert.equal(els.rows.children.length,0);assert.equal(els.summary.children.length,0);assert.equal(els.next.hidden,true);assert.equal(els.first.hidden,false);assert.equal(els.refresh.textContent,'فقط بازخوانی همین صفحه');});
+ check('second-page failure clears rows and totals, retains first action and exact retry',()=>{eq(calls.at(-1),second);assert.equal(els.rows.children.length,0);assert.equal(els.summary.children.length,0);assert.equal(els.next.hidden,true);assert.equal(els.first.hidden,false);assert.equal(els.prev.hidden,false);assert.equal(els.refresh.textContent,'فقط بازخوانی همین صفحه');});
  check('failed page preserves visible target page number',()=>assert.equal(els.h2.textContent,'سوابق پیامک بلیت · صفحه ۲'));
  check('failed next page moves focus to visible read retry',()=>assert.equal(focused,els.refresh));
  await click('refresh');check('retry reads exactly same second-page coordinates',()=>{eq(calls.at(-1),second);assert.equal(els.rows.children.length,1);assert.equal(els.next.hidden,true);assert.equal(els.refresh.textContent,'به‌روزرسانی همین صفحه');});
  await click('refresh');check('ordinary refresh stays on second page',()=>eq(calls.at(-1),second));
  check('successful retry and refresh keep page two heading',()=>assert.equal(els.h2.textContent,'سوابق پیامک بلیت · صفحه ۲'));
 
+ await click('prev');check('previous returns to exact first cursor and focuses heading',()=>{eq(calls.at(-1),first);assert.equal(els.rows.children.length,20);assert.equal(els.prev.hidden,true);assert.equal(focused,els.h2);});await click('next');check('next after previous returns to exact second cursor',()=>eq(calls.at(-1),second));
  fault=Object.assign(Error('forbidden'),{status:403});await click('refresh');check('permission denial exposes no prior rows or totals',()=>{assert.equal(els.rows.children.length,0);assert.equal(els.summary.children.length,0);assert.equal(els.note.textContent,'مجوز مشاهده سوابق پیامک را ندارید.');});
  await click('first');check('explicit first-page action resets coordinates and label',()=>{eq(calls.at(-1),first);assert.equal(els.refresh.textContent,'به‌روزرسانی سوابق');});
  check('explicit first page focuses current heading and resets label',()=>{assert.equal(focused,els.h2);assert.equal(els.h2.textContent,'سوابق پیامک بلیت · صفحه ۱');});

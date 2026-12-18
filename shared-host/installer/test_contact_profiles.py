@@ -653,7 +653,14 @@ def exercise_uncertain_crm(page,ctx,url,cfg,event,other,api,width,check,shot):
         assert prior==[loc(x).input_value() for x in ('first','last','quantity')]
         storage=page.evaluate("JSON.stringify([Object.entries(localStorage),Object.entries(sessionStorage)])");assert number not in storage and 'نام خصوصی آزمون قطع پاسخ' not in storage
         shot('uncertain')
-        page.once('dialog',lambda d:d.accept());loc('event').select_option(other);expect(loc('event')).to_have_value(other);expect(loc('contact-review')).to_be_visible()
+        switch_dialogs=[]
+        def switch_dialog(d):
+            switch_dialogs.append((d.type,d.message));d.accept() if d.type=='confirm' and d.message=='اطلاعات ثبت‌نشده این فرم پاک شود؟' else d.dismiss()
+        page.on('dialog',switch_dialog)
+        try:
+            loc('event').select_option(other);expect(loc('event')).to_have_value(other);expect(loc('contact-review')).to_be_visible()
+        finally:page.remove_listener('dialog',switch_dialog)
+        assert switch_dialogs in ([],[('confirm','اطلاعات ثبت‌نشده این فرم پاک شود؟')]),switch_dialogs
         # Real logout, then fresh login and reload; the actor's marker is durable.
         logout=page.get_by_role('button',name='خروج',exact=True)
         expect(logout).to_be_enabled();logout.click()
@@ -662,7 +669,16 @@ def exercise_uncertain_crm(page,ctx,url,cfg,event,other,api,width,check,shot):
         expect(loc('contact-review-finish' if committed else 'contact-review-fence')).to_be_enabled()
         loc('contact-review-check').click();expect(loc('contact-review-finish' if committed else 'contact-review-fence')).to_be_enabled()
         assert len(captured)==1
-        page.once('dialog',lambda d:d.accept());loc('contact-review-finish' if committed else 'contact-review-fence').click();expect(loc('contact-review')).to_be_hidden()
+        resolve_dialogs=[]
+        expected='پیگیری ثبت قطعی پایان یابد؟' if committed else 'درخواست قبلی فقط در صورت ثبت‌نشدن به‌طور قطعی مسدود شود؟ اگر قبلاً ثبت شده، نتیجه ثبت حفظ می‌شود.'
+        def resolve_dialog(d):
+            resolve_dialogs.append((d.type,d.message));d.accept() if d.type=='confirm' and d.message==expected else d.dismiss()
+        page.on('dialog',resolve_dialog)
+        try:loc('contact-review-finish' if committed else 'contact-review-fence').click();expect(loc('contact-review')).to_be_hidden()
+        finally:page.remove_listener('dialog',resolve_dialog)
+        assert resolve_dialogs==[('confirm',expected)],resolve_dialogs
+        expect(loc('contact-review-receipt')).to_be_visible();expect(loc('contact-review-receipt-heading')).to_be_focused();expect(loc('contact-review-receipt-text')).to_contain_text('ثبت قبلی قطعی بود' if committed else 'درخواست ثبت‌نشده مسدود شد')
+        shot('resolved-receipt');loc('contact-review-receipt-close').click();expect(loc('contact-review-receipt')).to_be_hidden();expect(loc('event')).to_be_focused()
         profiles=api('registration/contact-profiles',q)['profiles'];assert len(profiles)==(1 if committed else 0)
         if not committed:
             api.raw('registration/contact-save',captured[0],409)

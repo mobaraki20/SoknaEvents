@@ -671,6 +671,12 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
      row.get_by_role("button",name="ثبت برگشت انجام‌شده",exact=True).click();f=fin.locator("#external-refund-form")
      expect(f).to_be_visible();expect(fin.locator("#external-refund-title")).to_be_focused();expect(f.locator('[name=method]')).to_have_value("");expect(fin.locator("#external-refund-submit")).to_be_disabled()
      check("external refund requires explicit real method and acknowledgement",True)
+     fin.locator('#external-refund-full').click();expect(f.locator('[name=method]')).to_be_focused();expect(f.locator('[name=confirmed]')).not_to_be_checked();expect(fin.locator('#external-refund-submit')).to_be_disabled()
+     worklist=api(mgr,"payment/worklist",{"event":manager["event"],"filter":fin.locator("#payment-filter").input_value(),"after":None,"limit":30},csrf)
+     target_refund=next(x for x in worklist["rows"] if x["id"]==started[0]["intent"] and x["reservation_id"]==res)
+     assert fin.evaluate("SoknaMoney.tomanToRial(document.querySelector('#external-refund-form [name=amount]').value)")==target_refund["remaining_irr"]
+     assert api(mgr,"report/summary",{"event":manager["event"]},csrf)["online_payments"]==money_before
+     check("full external refund amount is exact read-only preparation and requires separate acknowledgement",True)
      f.locator('[name=amount]').fill("0");f.locator('[name=method]').select_option("cash");f.locator('[name=reference]').fill("QA-EXT-1405");f.locator('[name=reason]').fill("Synthetic receipt");f.locator('[name=refund_username]').fill(manager["username"]);f.locator('[name=refund_password]').fill(manager["password"]);f.locator('[name=confirmed]').check()
      changes=[]
      fin.on("request",lambda req:changes.append(1) if req.method=="POST" and req.url.endswith("/api/payment/external-refund") else None)
@@ -781,6 +787,8 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
       expect(rows.first).to_contain_text("0916*****03");expect(root.locator("[data-sms-first]")).to_be_visible()
       capture(rp,"sms-page-two-"+role)
       root.locator("[data-sms-refresh]").click();expect(rows).to_have_count(1);assert requested[-1]==tail_body
+      root.locator("[data-sms-prev]").click();expect(rows).to_have_count(20);assert requested[-1]==history_body;expect(root.locator("h2")).to_be_focused();expect(root.locator("[data-sms-prev]")).to_be_hidden()
+      root.locator("[data-sms-next]").click();expect(rows).to_have_count(1);assert requested[-1]==tail_body
       root.locator("[data-sms-first]").click();expect(rows).to_have_count(20);assert requested[-1]==history_body
       expect(root.locator("h2")).to_contain_text("صفحه ۱");expect(root.locator("h2")).to_be_focused()
       root.locator("[data-sms-next]").click();expect(rows).to_have_count(1)
