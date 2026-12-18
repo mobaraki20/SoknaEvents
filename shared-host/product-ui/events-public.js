@@ -52,7 +52,7 @@ if(!sharedTicketMode)window.SoknaCheckout=(()=>{
  const panel=by('customer-panel');if(!panel)return {select:()=>{}};
  let seatPicker=null,session=null,event=null,draft=null,booking=null,pending=false,working=false,epoch=0,linkKey=null,returnHint=false,serviceError=false,editingMobile=false,otpUncertain=false,task=null,otpDeadline=null,otpTimer=null,reconnectRequested=false;const paymentBlocked=new Set(),paymentUncertain=new Set(),smsBlocked=new Set();
  const digits=s=>s.replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c)%10));
- const say=s=>{by('customer-note').textContent=s;};
+ const say=s=>{window.SoknaFeedback?.context(by('customer-note'));by('customer-note').textContent=s;};
  const label=v=>{const n=BigInt(v);return (n/10n).toLocaleString('fa-IR')+' تومان'+(n%10n?' و '+(n%10n).toLocaleString('fa-IR')+' ریال':'');};
  function validSession(s){return s&&typeof s.authenticated==='boolean'&&typeof s.pending==='boolean'&&typeof s.csrf==='string'&&/^[a-f0-9]{64}$/.test(s.csrf)&&(s.pending_seconds===undefined||Number.isSafeInteger(s.pending_seconds)&&s.pending_seconds>=0&&s.pending_seconds<=180&&s.pending===(s.pending_seconds>0)&&(s.pending?typeof s.pending_mobile_mask==='string'&&/^\+989[0-9]{2}\*{5}[0-9]{2}$/.test(s.pending_mobile_mask):s.pending_mobile_mask===null))&&(s.payment_return_count===undefined||Number.isSafeInteger(s.payment_return_count)&&s.payment_return_count>=0&&s.payment_return_count<=10&&s.payment_return===(s.payment_return_count>0));}
  async function request(op,body){

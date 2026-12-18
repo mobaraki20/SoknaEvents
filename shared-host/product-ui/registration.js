@@ -72,7 +72,7 @@ async function reviewDurableRegistration(mode='read'){
  }catch{if(auth){registrationReady=false;uncertain=true;await refreshRegistrationPending();note('نتیجه یا پایان پیگیری تأیید نشد؛ فقط همین درخواست را دوباره بررسی کنید.');}}
 }
 
-function note(s){const login=!$('login').hidden;$('login-note').textContent=login?s:'';show('login-note',login&&!!s);$('note').textContent=login?'':s;show('note',!login&&!!s);}
+function note(s){const login=!$('login').hidden;window.SoknaFeedback?.context($('login-note'));window.SoknaFeedback?.context($('note'));$('login-note').textContent=login?s:'';show('login-note',login&&!!s);$('note').textContent=login?'':s;show('note',!login&&!!s);}
 function sessionRetry(){csrf='';view(false);show('login',false);show('refresh',true);$('refresh').textContent='بررسی دوباره نشست';}
 function pendingMarkers(){const out=[];for(const [name,operation] of [[pendingHold,'hold'],[pendingConfirm,'confirm']]){const raw=sessionStorage.getItem(name);if(raw===null)continue;const d=JSON.parse(raw);if(!d||!uuid.test(d.event)||!/^[a-f0-9]{32}$/.test(d.key)||operation==='confirm'&&!uuid.test(d.reservation))throw Error('receipt marker');out.push({name,raw,body:{event:d.event,operation,key:d.key,reservation:operation==='confirm'?d.reservation:null}});}return out;}
 function clearRecentRegistration(){const panel=$('recent-registration-panel');panel.open=false;$('recent-registration-rows').replaceChildren();$('recent-registration-status').textContent='';}

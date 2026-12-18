@@ -352,6 +352,14 @@ def g01_navigation(ctx,url,db,check,evidence,eid):
             expect(p.locator('.product-sidebar')).to_have_attribute('aria-modal','true');expect(p.locator('.product-nav-link[aria-current=page]')).to_be_focused();check(db+' G01 drawer isolates background',p.evaluate("document.querySelector('main').inert&&document.querySelector('.topbar').inert&&document.querySelector('.skip-link').inert"))
             p.locator('.shell-menu-close').focus();p.keyboard.press('Shift+Tab');expect(p.locator('.product-nav-link:not([hidden])').last).to_be_focused();p.keyboard.press('Tab');expect(p.locator('.shell-menu-close')).to_be_focused();p.keyboard.press('Escape');expect(p.locator('.shell-toggle')).to_be_focused();expect(p.locator('.shell-toggle')).to_have_attribute('aria-expanded','false');check(db+' G01 drawer focus wraps and Escape restores trigger',p.evaluate("!document.querySelector('main').inert&&!document.querySelector('.topbar').inert"))
             p.locator('.shell-toggle').click();p.locator('.shell-menu-close').click();expect(p.locator('.shell-toggle')).to_be_focused()
+    # Late-generated internal links must take the same signed-page lifecycle in direct mode.
+    p.locator('#search').fill('آزمایش ناوبری');p.locator('#overview > summary').click()
+    old_overview=p.locator('#overview').evaluate('e=>e.open')
+    p.evaluate("""()=>{const a=document.createElement('a');a.id='qa-late-internal';a.href='reports.html';a.textContent='پیوند آزمایشی گزارش';document.querySelector('#work').prepend(a)}""")
+    p.locator('#qa-late-internal').click();ready('گزارش‌ها','#work')
+    p.evaluate('history.back()');ready('رویدادها','#work');expect(p.locator('#search')).to_have_value('آزمایش ناوبری')
+    check(db+' G01 late link and safe view state retained',p.locator('#overview').evaluate('e=>e.open')==old_overview and p.evaluate("performance.getEntriesByType('navigation').length===1"))
+    p.locator('#event-clear-filters').click()
     # Unsaved event changes: reject navigation, retain input; explicitly discard and leave.
     p.locator('#new').click();p.locator('#title').fill('پیش‌نویس آزمایشی ناوبری')
     p.once('dialog',lambda d:d.dismiss());link('گزارش‌ها').click();expect(p.locator('#title')).to_have_value('پیش‌نویس آزمایشی ناوبری');ready_name=p.locator('.product-nav-link[aria-current="page"]').get_attribute('aria-label');check(db+' G01 draft cancellation preserves input',ready_name=='رویدادها')

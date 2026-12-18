@@ -2,6 +2,7 @@
 (()=>{
 const lifecycle=window.SoknaPage.current();
 const form=document.querySelector('#backup'),status=document.querySelector('#status'),off=document.querySelector('#offsite-form'),result=document.querySelector('#offsite-result');
+for(const id of ['status','offsite-result','support-result','health-result','routine-note','provider-result','provider-read-note','recovery-read-note'])window.SoknaFeedback?.context(document.getElementById(id));
 let csrf='',portable=null,offsiteBusy=false,initializing=true,healthBusy=false,inventoryBusy=false,routineReadFailed=false,versionReadFailed=false,healthReadFailed=false,backupRequested=false;
 let supportBusy=false;const supportButton=document.querySelector('#support-download'),supportResult=document.querySelector('#support-result');
 const date=t=>new Date(t*1000).toLocaleString('fa-IR');

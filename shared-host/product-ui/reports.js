@@ -6,7 +6,7 @@ const paymentTimeFormat=new Intl.DateTimeFormat('fa-IR-u-ca-persian',{dateStyle:
 function paymentTime(value){const d=new Date(value);return typeof value==='string'&&Number.isFinite(d.getTime())?paymentTimeFormat.format(d)+' (تهران)':'زمان نامعتبر';}
 let smsPollReady=false;let csrf='',auth=false,busy=false,receiptEvent=null;
 const statusLabels={draft:'پیش‌نویس',scheduled:'برنامه‌ریزی‌شده',active:'فعال',completed:'پایان‌یافته',cancelled:'لغوشده'};
-function note(msg,error=false){const login=!$('login').hidden;$('login-note').textContent=login?msg:'';show('login-note',login&&!!msg);$('login-note').classList.toggle('error',error);show('note',!login&&!!msg);$('note').textContent=login?'':msg;$('note').classList.toggle('error',error);}
+function note(msg,error=false){const login=!$('login').hidden;for(const id of ['login-note','note'])window.SoknaFeedback?.context($(id),error?'error':'info');$('login-note').textContent=login?msg:'';show('login-note',login&&!!msg);$('login-note').classList.toggle('error',error);show('note',!login&&!!msg);$('note').textContent=login?'':msg;$('note').classList.toggle('error',error);}
 function sessionFailure(){resetExportOptions();show('refresh',false);auth=false;csrf='';clearReceiptNotice();clear();window.SoknaShell?.session({authenticated:false});$('event').replaceChildren();show('work',false);show('logout',false);show('login',false);show('reports-pagehead',false);show('session-retry',true);}
 let receiptFocus=null;
 function clearReceiptNotice(){receiptFocus=null;receiptEvent=null;show('finance-receipt-dismiss',false);$('finance-receipt').classList.remove('receipt-read-complete');show('finance-receipt',false);show('finance-read-error',false);show('finance-read-retry',false);$('finance-receipt-success').textContent='';}
