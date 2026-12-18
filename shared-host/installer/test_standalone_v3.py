@@ -751,7 +751,16 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         def lose_second(route):
             sent.append(1)
             if len(sent)==2:
-                response=route.fetch();assert response.ok;route.abort('failed')
+                # Browser host-resolver-rules do not apply to the APIRequestContext.
+                # Preserve the actual authenticated request, including Host, body and CSRF.
+                req=route.request;u=urllib.parse.urlsplit(req.url)
+                target=urllib.parse.urlsplit(url)
+                assert req.method=='POST' and u.scheme=='https' and u.hostname.endswith('.qa.invalid') and u.netloc==target.netloc and u.port
+                headers=req.all_headers();headers['host']=u.netloc
+                dst=urllib.parse.urlunsplit(('https','127.0.0.1:'+str(u.port),u.path,u.query,''))
+                response=route.fetch(url=dst,headers=headers,max_redirects=0,timeout=20000)
+                assert response.ok
+                route.abort('failed')
             else:route.continue_()
         page.route(upload_url,lose_second);page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
         expect(page.locator('#event-pending')).to_be_visible();expect(page.locator('#media-preview [data-media-state=unknown]')).to_have_count(1)
