@@ -300,7 +300,7 @@ jobs:
            assert cr['acl_transition']=={'fixture':'disposable_scope_and_epoch_transition','stale_sessions_rejected':True,'restricted_metadata_hidden':True,'new_mutation_blocked':True,'receipt_restored':True,'same_identity_once':True}
           lc=ls['result']['crm_routes'];assert lc['package_sha256']==ch and lc['source_commit']==os.environ['GITHUB_SHA'] and lc['destinations']==['sz_ls_crm'] and lc['routes']==[{'db':'sz_ls_crm','prefix':'/crm','transport':'direct','schema_tables':33,'schema_sha256':ci['schema_sha256']}] and lc['production_authorized'] is False
           cv=r['php84']['standalone_v3']['crm_zip']['browser_visual']
-          expected_crm={f'crm-{n}-{w}.png' for w in (320,390,1440) for n in ('shared-phone','profile-history','editor','saved','dense-first')}|{f'crm-uncertain-{w}.png' for w in (320,390)}
+          expected_crm={f'crm-{n}-{w}.png' for w in (320,390,1440) for n in ('shared-phone','profile-history','editor','saved','dense-first')}|{f'crm-uncertain-{w}.png' for w in (320,390)}|{f'crm-resolved-receipt-{w}.png' for w in (320,390)}
           assert len(cv)==len(expected_crm) and {x['name'] for x in cv}==expected_crm
           assert all(hashlib.sha256((files['php84'].parent/'v3-visual'/x['name']).read_bytes()).hexdigest()==x['sha256'] for x in cv)
           iam=r['php84']['standalone_v3']['crm_routes']['iam_finance_browser']
