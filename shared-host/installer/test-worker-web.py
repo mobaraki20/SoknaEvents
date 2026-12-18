@@ -13,7 +13,18 @@ with sync_playwright() as p:
  r=ctx.request.post(origin+"/api/maintenance/status",headers={"Origin":origin,"X-CSRF-Token":csrf,"Content-Type":"application/json"},data={})
  assert r.ok
  h=r.json();assert h["worker_active"] and h["worker_status"]=="not_due" and h["automatic_export_available"] and h["count"]==4 and h["offsite_due"]
- print("PASS automatic worker heartbeat visible without claiming offsite confirmation",flush=True)
+ def advance_reauth_window():
+  # Synthetic CI fixture only: isolate the five-minute manager reauthentication window.
+  # The application limit is never disabled or relaxed.
+  assert os.environ.get("GITHUB_ACTIONS")=="true"
+  subprocess.run(["sudo","-u","www-data","php8.3","-r",r'''
+   $root="/var/lib/sokna-first-root";require $root."/core/TransactionCore.php";require $root."/core/Installer.php";
+   $i=new \SoknaEvents\Install\Installer($root);$cfg=$i->readPrivate("config.json");$p=$i::connect($cfg["db"]);
+   if($p->query("SELECT DATABASE()")->fetchColumn()!=="sokna_shared_qa")throw new RuntimeException("QA database required");
+   $p->exec("UPDATE iam_reauth_window SET opened_at=UTC_TIMESTAMP(6)-INTERVAL 6 MINUTE");
+  '''],check=True)
+ advance_reauth_window()
+ print("PASS QA reauthentication window isolated before automatic backup export",flush=True)
  page=ctx.new_page();page.goto(origin+"/maintenance.html")
  expect(page.locator("#health")).not_to_be_empty();expect(page.locator("#auto-option")).to_be_enabled()
  page.locator("[name='mode']").select_option("automatic")
@@ -63,17 +74,11 @@ with sync_playwright() as p:
  assert post("offsite",fields|{"confirmed":False}).status==400
  assert post("offsite",fields,token="bad").status==403
  assert post("offsite",fields|{"sha256":"0"*64}).status==409
+ for attempt in range(4):
+  assert post("offsite",fields|{"password":"wrong password"}).status==403,("reauth invalid-password attempt",attempt+1)
  assert post("offsite",fields|{"password":"wrong password"}).status==429
  assert post("status",{}).json()["offsite_confirmation"] is None
- # Synthetic fixture only: advance the existing reauthentication window beyond its five-minute expiry.
- # Never clear or bypass this limit in application code.
- assert os.environ.get("GITHUB_ACTIONS")=="true"
- subprocess.run(["sudo","-u","www-data","php8.3","-r",r'''
- $root="/var/lib/sokna-first-root";require $root."/core/TransactionCore.php";require $root."/core/Installer.php";
- $i=new \SoknaEvents\Install\Installer($root);$cfg=$i->readPrivate("config.json");$p=$i::connect($cfg["db"]);
- if($p->query("SELECT DATABASE()")->fetchColumn()!=="sokna_shared_qa")throw new RuntimeException("QA database required");
- $p->exec("UPDATE iam_reauth_window SET opened_at=UTC_TIMESTAMP(6)-INTERVAL 6 MINUTE");
- '''],check=True)
+ advance_reauth_window()
  assert post("offsite",fields|{"password":"wrong password"}).status==403
  assert post("status",{}).json()["offsite_confirmation"] is None
  print("PASS offsite confirmation requires explicit consent, CSRF, matching receipt and manager reauthentication",flush=True)
