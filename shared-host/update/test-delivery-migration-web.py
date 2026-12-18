@@ -60,10 +60,38 @@ with sync_playwright() as p:
  expect(page.locator("#sms-form option[value=enable]")).to_be_disabled()
  check("actual manager provider form stages synthetic settings without opening the customer gate",ctx.request.get(origin+clean+"/api/customer/session").status==404)
  before=api(clean,"providers/status",{},ccsrf);assert not before['sms']['ticket_enabled']
+ # Actual read-only refresh must not overwrite an unsaved preference or rebase a stale form.
+ form.locator('[name=action]').select_option('ticket-policy');form.locator('[name=ticket_allowed]').check()
+ page.locator('#provider-refresh').click();expect(page.locator('#provider-read-note')).to_contain_text('وضعیت بازخوانی شد')
+ expect(form.locator('[name=action]')).to_have_value('ticket-policy');expect(form.locator('[name=ticket_allowed]')).to_be_checked();expect(form.locator('button')).to_be_enabled()
+ check('provider same revision read preserves unsaved ticket preference without mutation',api(clean,'providers/status',{},ccsrf)==before)
+ form.locator('[name=provider_password]').fill(d['admin_password'])
+ changed=api(clean,'providers/change',{'username':d['admin_user'],'password':d['admin_password'],'change':{'kind':'payment','action':'configure','version':before['version'],'credentials':{'provider':'zibal','api_key':'Q'*32}}},ccsrf)
+ assert changed['version']==before['version']+1 and changed['payment']['provider']=='zibal'
+ page.locator('#provider-refresh').click();expect(page.locator('#provider-draft-note')).to_be_visible();expect(form.locator('[name=ticket_allowed]')).to_be_checked();expect(form.locator('[name=provider_password]')).to_have_value('');expect(form.locator('button')).to_be_disabled()
+ page.once('dialog',lambda dialog:dialog.dismiss());page.locator('#provider-discard').click();expect(page.locator('#provider-draft-note')).to_be_visible()
+ page.once('dialog',lambda dialog:dialog.accept());page.locator('#provider-discard').click();expect(page.locator('#provider-draft-note')).to_be_hidden();expect(form.locator('[name=ticket_allowed]')).not_to_be_checked()
+ page.locator('#payment-settings-open').click();expect(page.locator('#payment-form [name=payment_provider]')).to_have_value('zibal');expect(page.locator('#payment-form [name=payment_api_key]')).to_have_value('')
+ page.locator('#sms-settings-open').click();expect(form.locator('[name=sms_provider]')).to_have_value('kavenegar')
+ check('provider revision conflict blocks stale save, explicit discard and actual provider sync without credential reuse',api(clean,'providers/status',{},ccsrf)==changed)
+ # Retain this synthetic inactive account until the lost-response cleanup below.
+ before=changed
  for allowed in (True,False):
   form.locator('[name=action]').select_option('ticket-policy');form.locator('[name=ticket_allowed]').set_checked(allowed);form.locator('[name=provider_username]').fill(d['admin_user']);form.locator('[name=provider_password]').fill(d['admin_password']);form.locator('button[type=submit]').click();expect(page.locator('#provider-read-note')).to_contain_text('وضعیت بازخوانی شد')
   policy=api(clean,'providers/status',{},ccsrf);assert policy['version']==before['version']+1 and policy['sms']['ticket_enabled']==allowed and policy['sms']['configured'] and not policy['sms']['active'] and not policy['sms']['ticket_active'] and policy['payment']==before['payment'];before=policy
  check('independent ticket SMS preference toggles exact receipt without enabling provider or payment',True)
+ # Lose only the response after forwarding the fifth authentic settings mutation.
+ # This stays within the existing five-attempt reauthentication limit, without altering it.
+ writes=[]
+ def lose_provider(route):
+  req=route.request;assert req.method=='POST'
+  response=ctx.request.post(req.url,data=req.post_data_json,headers={'Origin':origin,'X-CSRF-Token':ccsrf,'Content-Type':'application/json'})
+  assert response.ok;writes.append(response.json());route.abort('failed')
+ page.locator('#payment-settings-open').click();payform=page.locator('#payment-form');expect(payform.locator('[name=payment_provider]')).to_have_value('zibal')
+ payform.locator('[name=action]').select_option('clear');payform.locator('[name=provider_username]').fill(d['admin_user']);payform.locator('[name=provider_password]').fill(d['admin_password'])
+ page.route('**/api/providers/change',lose_provider);page.once('dialog',lambda dialog:dialog.accept());payform.locator('button').click();expect(page.locator('#provider-result')).to_contain_text('نتیجه ثبت قطعی نیست');expect(page.locator('#provider-draft-note')).to_be_visible();expect(payform.locator('button')).to_be_disabled();expect(payform.locator('[name=provider_password]')).to_have_value('');expect(page.locator('#provider-read-note')).to_contain_text('وضعیت بازخوانی شد');page.unroute('**/api/providers/change')
+ actual=api(clean,'providers/status',{},ccsrf);check('lost actual provider receipt remains uncertain, revision committed once, repeat blocked',len(writes)==1 and actual==writes[0] and actual['version']==before['version']+1 and not actual['payment']['configured'] and not actual['sms']['ticket_enabled'] and not actual['sms']['active'])
+ page.once('dialog',lambda dialog:dialog.accept());page.locator('#provider-discard').click();expect(payform.locator('[name=payment_provider]')).to_have_value('zarinpal');expect(payform.locator('[name=payment_api_key]')).to_have_value('');expect(page.locator('#provider-draft-note')).to_be_hidden()
  s=api(src,"session");csrf=api(src,"login",{"username":b["admin_user"],"password":b["admin_password"]},s["csrf"])["csrf"]
  event=str(uuid.uuid4());start=datetime.now(ZoneInfo("Asia/Tehran"))+timedelta(days=2)
  api(src,"manage/save",{"id":event,"version":0,"title":"QA delivery migration","venue":"Synthetic","starts_at":start.strftime("%Y-%m-%dT%H:%M"),"ends_at":(start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),"capacity":10,"slug":"delivery-migration-qa","summary":"Synthetic","price_irr":"125000"},csrf)
@@ -170,6 +198,12 @@ with sync_playwright() as p:
  expect(page.locator("#recovery-inventory details")).to_have_count(30);expect(page.locator("#recovery-prev")).to_be_hidden();expect(page.locator("#recovery-next")).to_be_visible()
  second=inventory_click("#recovery-next");assert second["kind"]=="sms" and len(second["rows"])==1 and second["next"] is None
  expect(page.locator("#recovery-inventory details")).to_have_count(1);expect(page.locator("#recovery-next")).to_be_hidden();expect(page.locator("#recovery-prev")).to_be_visible()
+ # Prepare the comparison from an actual local record, without asserting any external evidence.
+ row=second['rows'][0];entry=page.locator('#recovery-inventory details').first;entry.locator('summary').click();entry.get_by_role('button',name='مقایسه این رکورد با گزارش بیرونی').click()
+ cmp=page.locator('#recovery-compare');expect(cmp.locator('[name=compare_kind]')).to_have_value('sms');expect(cmp.locator('[name=compare_account]')).to_have_value(row['provider']+':'+row['account_revision']);expect(cmp.locator('[name=compare_reference]')).to_have_value(row['message_id']);expect(cmp.locator('[name=compare_state]')).to_have_value('');expect(cmp.locator('[name=compare_state]')).to_be_focused();expect(cmp.locator('[name=compare_amount]')).to_have_value('');expect(cmp.locator('[name=compare_receipt]')).to_have_value('')
+ check('installed recovery prepares exact local identity without asserting external state or changing ledger',api(target,'providers/recovery-review',{'review':{'action':'status'},'username':None,'password':None},csrf)==review)
+ # Restore the initial manual comparison form for the independent missing-row regression below.
+ cmp.evaluate('(f)=>f.reset()');cmp.locator('[name=compare_kind]').select_option('payment');cmp.locator('..').locator('summary').click();entry.locator('summary').click()
  # Capture the actual compatible recovery panel with a populated SMS page before any credential entry.
  check("delivery recovery panel open and read control available",page.locator("#recovery-panel").evaluate("(e)=>e.open") and page.locator("#recovery-list").is_enabled())
  visual_dir=temp/"delivery-recovery-visual";visual_dir.mkdir(exist_ok=True)

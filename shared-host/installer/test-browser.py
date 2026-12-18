@@ -128,6 +128,9 @@ with sync_playwright() as p:
  archive=Path(os.environ["RUNNER_TEMP"])/"recovery-test.skb";downloaded.value.save_as(archive)
  check("browser streaming encrypted backup downloaded",archive.read_bytes()[:11]==b"SOKNA-SKB1\n")
  expect(page.locator('#backup [name=password]')).to_have_value('');expect(page.locator('#backup [name=backup_password]')).to_have_value('');expect(page.locator('#refresh-health')).to_be_visible();check("G02 native download clears local secrets only after submission and requests read-only receipt refresh",True)
+ expect(page.locator('#backup button[type=submit]')).to_be_disabled();expect(page.locator('#offsite-form [name=offsite_username]')).to_have_value(fields['username']);expect(page.locator('#offsite-form [name=offsite_password]')).to_have_value('')
+ page.locator('#refresh-health').click();expect(page.locator('#refresh-health')).to_be_hidden();expect(page.locator('#backup button[type=submit]')).to_be_enabled();expect(page.locator('#offsite-form')).to_be_visible()
+ actual_sha=hashlib.sha256(archive.read_bytes()).hexdigest();expect(page.locator('#portable-info')).to_contain_text(actual_sha);check('backup duplicate submission locked until read-only status matches downloaded bytes; username only carried to attestation',True)
  d=cfg["/restore-test"]["form"];prefix="/restore-test"
  api(ctx,prefix,"session",status=503)
  params={k:d[k] for k in ["token","db_host","db_port","db_name","db_user","db_password"]};params["backup_password"]=pw
