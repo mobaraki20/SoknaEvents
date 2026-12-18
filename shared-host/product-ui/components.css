@@ -98,7 +98,7 @@ html[data-theme="dark"][data-brand-palette="charcoal"]{--sc-brand:#bbc9da;--sc-b
 /* G02: one backup/offsite/upgrade group; retain all existing controls. */
 .maintenance-workspace .maintenance-offsite p{margin-block:0}.maintenance-workspace .maintenance-offsite #offsite-result:empty{display:none}
 @media(min-width:701px){.maintenance-workspace .maintenance-status-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(min-width:1280px){.maintenance-workspace .maintenance-primary{grid-template-areas:"backup offsite" "backup routine"}.maintenance-workspace #backup{grid-area:backup}.maintenance-workspace .maintenance-offsite{grid-area:offsite}.maintenance-workspace .maintenance-routine{grid-area:routine}}
+@media(min-width:1280px){.maintenance-workspace .maintenance-primary{grid-template-areas:"backup offsite" "backup routine"}.maintenance-workspace .maintenance-primary>#backup{grid-area:backup}.maintenance-workspace .maintenance-primary>.maintenance-offsite{grid-area:offsite}.maintenance-workspace .maintenance-primary>.maintenance-routine{grid-area:routine}}
 
 /* G03: keep browse, entry, purchase and recovery as distinct tasks, without a new route or storage. */
 .product-public .actions:has(>#all[hidden]):has(>#catalog-retry[hidden]):has(>#customer-open-lookup:not([hidden])){display:flex}
