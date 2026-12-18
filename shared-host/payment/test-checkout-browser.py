@@ -355,11 +355,14 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     if seat_mode:check("official installed schema enables seating through unchanged staff dispatcher",api(mgr,"venues/event",{"event":manager["event"]},csrf)["sales_enabled"] is True)
     check("exact package financial report confirms one online credit",found["status"]=="confirmed" and api(mgr,"report/summary",{"event":manager["event"]},csrf)["online_payments"]["receipts_irr"]=="125000")
     f={"event":manager["event"],"reservation":res,"before":None,"before_id":None,"limit":20}
-    check('payment credit does not send an unsolicited ticket SMS',api(mgr,"sms/report",f,csrf)["counts"]["attempts"]==0 and not (fixture/"send.json").exists())
-    page.locator("#customer-sms-send").click();expect(page.locator("#customer-sms-note")).to_contain_text("درخواست پیامک پذیرفته شده است")
+    expect(page.locator("#customer-sms-note")).to_contain_text("درخواست پیامک پذیرفته شده است")
+    expect(page.locator("#customer-sms-send")).to_be_hidden()
+    check('opted-in payment credit automatically claims and sends ticket SMS',api(mgr,"sms/report",f,csrf)["counts"]["attempts"]==1 and (fixture/"send.json").exists())
+    repeated=api(ctx,"customer/payment-refresh",{"reservation":res,"key":booking_key},cs["csrf"])
+    check('repeated payment verification does not resend ticket SMS',repeated['state']=='credited' and repeated['ticket_sms']['state']=='accepted' and api(mgr,"sms/report",f,csrf)["counts"]["attempts"]==1)
     report=api(mgr,"sms/report",f,csrf);link=json.loads((fixture/"send.json").read_text())["link"]
     if seat_mode:check("synthetic delivery contains both seat labels",json.loads((fixture/"send.json").read_text())["seat_labels"] is True)
-    check("explicit one-attempt ticket link; accepted is not delivered",report["counts"]["attempts"]==1 and report["counts"]["accepted"]==1 and report["counts"]["delivered"]==0 and link.endswith("#ticket="+booking_key))
+    check("automatic one-attempt ticket link; accepted is not delivered",report["counts"]["attempts"]==1 and report["counts"]["accepted"]==1 and report["counts"]["delivered"]==0 and link.endswith("#ticket="+booking_key))
     page.locator("#customer-ticket").click();expect(page.locator("#ticket-card")).to_be_visible();expect(page.locator("#customer-ticket-title")).to_be_focused()
     expect(page.locator('#ticket-full[data-ready="true"]')).to_be_visible(timeout=15000);expect(page.locator('#ticket-text-file')).to_be_hidden()
     page.locator('#customer-ticket-alternatives summary').click();expect(page.locator('#ticket-text-file')).to_be_visible();expect(page.locator('#ticket-copy')).to_be_visible();expect(page.locator('#ticket-download')).to_be_visible()

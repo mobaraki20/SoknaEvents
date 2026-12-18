@@ -19,6 +19,32 @@ final class ProviderSettings {
  public static function qualified(string $kind):bool{return self::QUALIFIED[$kind]??false;}
  private static function fields(array $b,array $names):void{if(count($b)!==count($names)||array_diff($names,array_keys($b)))throw new RuntimeException('invalid fields');}
  private function path():string{return $this->root.'/providers.json';}
+ private function policyPath():string{return $this->root.'/ticket-sms-policy.json';}
+ /** Keep the historical provider envelope unchanged. Bind policy to the exact
+  * settings revision: older code may change providers but cannot carry consent
+  * forward to a different configuration. Invalid policy affects ticket SMS only. */
+ private static function configDigest(array $v):string{
+  unset($v['ticket_sms_enabled']);return hash('sha256',json_encode($v,JSON_THROW_ON_ERROR));
+ }
+ private function policy(array $v):array{
+  $p=$this->policyPath();
+  if(!file_exists($p)&&!is_link($p))return ['enabled'=>($v['ticket_sms_enabled']??false)===true,'attention'=>false];
+  try{
+   if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>1024)throw new RuntimeException('ticket policy');
+   $s=json_decode(file_get_contents($p),true,8,JSON_THROW_ON_ERROR);
+   if(!is_array($s))throw new RuntimeException('ticket policy');self::fields($s,['format','provider_sha256','enabled']);
+   if($s['format']!==1||!is_bool($s['enabled'])||!self::digest($s['provider_sha256'])||!hash_equals($s['provider_sha256'],self::configDigest($v)))throw new RuntimeException('ticket policy');
+   return ['enabled'=>$s['enabled']&&$v['sms']!==null,'attention'=>false];
+  }catch(\Throwable){return ['enabled'=>false,'attention'=>true];}
+ }
+ /** Under the existing exclusive runtime lock. Stage policy first, then commit
+  * the provider revision atomically. An interrupted write cannot enable SMS
+  * against the previous revision; explicit re-selection repairs a stale policy. */
+ private function save(array $v,bool $enabled,bool $writePolicy):void{
+  unset($v['ticket_sms_enabled']);$v['version']++;
+  if($writePolicy)Maintenance::writePrivate($this->policyPath(),['format'=>1,'provider_sha256'=>self::configDigest($v),'enabled'=>$enabled],true);
+  Maintenance::writePrivate($this->path(),$v,true);
+ }
  private static function credentials(string $kind,array $b):void{
   if($kind==='sms'){
    if(isset($b['provider'])&&$b['provider']!=='kavenegar'){if(!is_string($b['provider']))throw new RuntimeException('invalid provider');AlternateSmsGateway::validate($b['provider'],$b);return;}
@@ -215,8 +241,8 @@ final class ProviderSettings {
   return $kind!=='payment'||$this->active($v,'sms');
  }
  public function status():array{
-  $v=$this->read();return ['version'=>$v['version'],'curl'=>extension_loaded('curl'),'recovery_review_required'=>$this->restored(),'recovery_review_available'=>$this->installationState()['phase']==='restored',
-   'sms'=>['provider'=>$v['sms']['credentials']['provider']??'kavenegar','configured'=>$v['sms']!==null,'qualified'=>self::qualified('sms'),'active'=>$this->active($v,'sms'),'ticket_enabled'=>($v['ticket_sms_enabled']??false)===true,'ticket_active'=>($v['ticket_sms_enabled']??false)===true&&$this->active($v,'sms')],
+  $v=$this->read();$policy=$this->policy($v);return ['version'=>$v['version'],'curl'=>extension_loaded('curl'),'recovery_review_required'=>$this->restored(),'recovery_review_available'=>$this->installationState()['phase']==='restored',
+   'sms'=>['provider'=>$v['sms']['credentials']['provider']??'kavenegar','configured'=>$v['sms']!==null,'qualified'=>self::qualified('sms'),'active'=>$this->active($v,'sms'),'ticket_enabled'=>$policy['enabled'],'ticket_active'=>$policy['enabled']&&$this->active($v,'sms'),'ticket_policy_attention'=>$policy['attention']],
    'payment'=>['provider'=>$v['payment']['credentials']['provider']??'zarinpal','configured'=>$v['payment']!==null,'qualified'=>self::qualified('payment'),'active'=>$this->active($v,'payment')]];
  }
  /** Caller holds exclusive runtime lock and has reauthenticated the installation manager. */
@@ -224,8 +250,8 @@ final class ProviderSettings {
   self::fields($b,['kind','action','version','credentials']);
   if(!in_array($b['kind'],['sms','payment'],true)||!in_array($b['action'],['configure','clear','enable','disable','ticket-enable','ticket-disable'],true)||!is_int($b['version'])||!is_array($b['credentials']))throw new RuntimeException('invalid fields');
   $v=$this->read();if($v['version']!==$b['version'])throw new RuntimeException('stale provider settings');
-  $kind=$b['kind'];$op=$b['action'];
-  if(in_array($op,['ticket-enable','ticket-disable'],true)){if($kind!=='sms'||($op==='ticket-enable'&&$v['sms']===null))throw new RuntimeException('invalid fields');self::fields($b['credentials'],[]);if($op==='ticket-enable')$v['ticket_sms_enabled']=true;else unset($v['ticket_sms_enabled']);$v['version']++;Maintenance::writePrivate($this->path(),$v,true);return $this->status();}
+  $kind=$b['kind'];$op=$b['action'];$policy=$this->policy($v);
+  if(in_array($op,['ticket-enable','ticket-disable'],true)){if($kind!=='sms'||($op==='ticket-enable'&&$v['sms']===null))throw new RuntimeException('invalid fields');self::fields($b['credentials'],[]);$this->save($v,$op==='ticket-enable',true);return $this->status();}
   if($op==='configure'){self::credentials($kind,$b['credentials']);$v[$kind]=['credentials'=>$b['credentials'],'enabled'=>false];}
   else{
    self::fields($b['credentials'],[]);
@@ -237,9 +263,10 @@ final class ProviderSettings {
    }
   }
   // SMS configuration changes disable payment, since it depends on verified identity.
-  if($kind==='sms'&&in_array($op,['configure','clear'],true))unset($v['ticket_sms_enabled']);
+  if($kind==='sms'&&in_array($op,['configure','clear'],true))$policy['enabled']=false;
   if($kind==='sms'&&$op!=='enable'&&$v['payment']!==null)$v['payment']['enabled']=false;
-  $v['version']++;Maintenance::writePrivate($this->path(),$v,true);return $this->status();
+  // An invalid ticket policy must not prevent unrelated provider configuration.
+  $this->save($v,$policy['enabled'],!$policy['attention']&&($policy['enabled']||array_key_exists('ticket_sms_enabled',$v)||is_file($this->policyPath())));return $this->status();
  }
  /** Trusted composition, also used with an injected synthetic transport in disposable CI.
   * HTTP callers cannot choose transports or qualification state. */
@@ -277,6 +304,6 @@ final class ProviderSettings {
  public function services(array $cfg,TransactionCore $core,TicketKeyring $ring):?array{
   $v=$this->read();if(!$this->active($v,'sms'))return null;
   $services=self::assemble($cfg,$core,$ring,$v['sms']['credentials'],$this->active($v,'payment')?$v['payment']['credentials']:null,null,null,$this->root);
-  $services['ticket_sms_enabled']=($v['ticket_sms_enabled']??false)===true;return $services;
+  $services['ticket_sms_enabled']=$this->policy($v)['enabled'];return $services;
  }
 }

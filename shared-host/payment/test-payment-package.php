@@ -101,6 +101,10 @@ if($delivery){
  check('stale settings change cannot overwrite current revision',$settings->status()===$st);
  check('ticket SMS starts off independently of configured OTP and payment',!$st['sms']['ticket_enabled']&&!$st['sms']['ticket_active']);
  $beforePolicy=$st;$st=$settings->change(['kind'=>'sms','action'=>'ticket-enable','version'=>$st['version'],'credentials'=>[]]);check('ticket SMS choice never activates an unqualified service or changes payment',$st['sms']['ticket_enabled']&&!$st['sms']['ticket_active']&&$st['payment']===$beforePolicy['payment']);
+ $providerEnvelope=json_decode(file_get_contents($root.'/providers.json'),true,16,JSON_THROW_ON_ERROR);
+ check('ticket opt-in retains the exact historical four-field provider envelope',array_keys($providerEnvelope)===['format','version','sms','payment']&&$providerEnvelope['sms']['credentials']===$smsCred&&$providerEnvelope['payment']['credentials']===$payCred);
+ $policyFile=$root.'/ticket-sms-policy.json';$policy=json_decode(file_get_contents($policyFile),true,8,JSON_THROW_ON_ERROR);
+ check('private ticket policy binds provider revision without credentials',($policy['enabled']??false)===true&&$policy['provider_sha256']===hash('sha256',json_encode($providerEnvelope,JSON_THROW_ON_ERROR))&&(fileperms($policyFile)&0077)===0);
  $st=$settings->change(['kind'=>'sms','action'=>'ticket-disable','version'=>$st['version'],'credentials'=>[]]);check('ticket SMS opt-out preserves OTP and payment configuration',!$st['sms']['ticket_enabled']&&$st['sms']['configured']&&$st['payment']===$beforePolicy['payment']);
  // Exercise both additional providers through the installed service composition,
  // using the same persisted OTP/SMS boundaries and only injected synthetic transport.

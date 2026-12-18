@@ -168,6 +168,7 @@ if(!sharedTicketMode)window.SoknaCheckout=(()=>{
   if(!booking||r.reservation!==booking.reservation||!['not_started','prepared','dispatching','pending','unknown','credited','review','failed'].includes(r.state)||typeof r.review!=='boolean'||r.redirect!==null||(r.state!=='not_started'&&r.amount_irr!==booking.amount))throw Error('payment state');
   const labels={not_started:'درخواست پرداخت ثبت نشده است؛ می‌توانید پرداخت همین رزرو را آغاز کنید.',prepared:'درخواست آماده است.',dispatching:'ارسال درخواست نامشخص است؛ دوباره پرداخت نکنید.',pending:'در انتظار تأیید درگاه.',unknown:'نتیجه پرداخت نامشخص است؛ وضعیت را بررسی کنید.',credited:'پرداخت ثبت شد.',review:'پرداخت نیازمند بررسی مسئول رویداد است.',failed:'پرداخت ناموفق است.'};
   by('customer-payment-note').textContent=r.review?labels.review:r.state==='not_started'&&booking.status!=='held'?'درخواست پرداخت آنلاین برای این رزرو ثبت نشده است.':labels[r.state];
+  if(r.ticket_sms!==undefined&&booking.status==='confirmed')applySmsState(r.ticket_sms,'automatic');
   if(!booking)return;const mayContinue=!r.review&&['not_started','prepared','pending'].includes(r.state)&&booking.status==='held'&&booking.amount!=='0';if(paymentUncertain.has(booking.key)&&r.state==='not_started'&&mayContinue)by('customer-payment-note').textContent='درخواست پرداخت ثبت نشده است؛ فقط پرداخت همین رزرو را ادامه دهید. درخواست تکراری در سرور کنترل می‌شود.';if(mayContinue){paymentUncertain.delete(booking.key);paymentBlocked.delete(booking.key);by('customer-pay').hidden=false;by('customer-pay').textContent=['pending','prepared'].includes(r.state)?'ادامه پرداخت همین رزرو':'پرداخت آنلاین همین رزرو';}else{paymentBlocked.add(booking.key);by('customer-pay').hidden=true;}
  }
  by('customer-pay').onclick=()=>run(()=>payment('payment-start'));
@@ -193,9 +194,13 @@ if(!sharedTicketMode)window.SoknaCheckout=(()=>{
   const b=booking;if(op==='sms-send'&&(smsBlocked.has(b.key)||by('customer-sms-send').hidden))return;
   if(op==='sms-send'){smsBlocked.add(b.key);by('customer-sms-send').hidden=true;}
   let r;try{if(op==='sms-send'){const guard=await request('checkout-guard',{reservation:b.reservation,key:b.key,operation:'sms'});if(guard?.prepared!==true||booking!==b)throw Error('checkout guard');}r=await request(op,{reservation:b.reservation,key:b.key});}catch(e){if(booking!==b) return;if(e.status===401||e.status===403)throw e;by('customer-sms-note').textContent='نتیجه ارسال یا پیگیری پیامک قطعی نیست؛ فقط وضعیت ارسال را بررسی کنید.';say('پاسخ قطعی پیامک دریافت نشد. کد پیگیری رزرو محفوظ است؛ ارسال دوباره انجام نشده است.');focusAfter('customer-sms-refresh');return;}
+  if(booking!==b)return;applySmsState(r,op);
+ }
+ function applySmsState(r,op){
+  const b=booking;if(!b)return;
   const labels={not_requested:'هنوز ارسال نشده است.',requesting:'نتیجه ارسال هنوز مشخص نیست؛ ارسال دوباره انجام نمی‌شود.',accepted:'درخواست پیامک پذیرفته شده است؛ تحویل تأیید نشده.',sent:'پیامک به مخابرات ارسال شده؛ تحویل تأیید نشده.',delivered:'تحویل پیامک تأیید شده است.',failed:'ارسال ناموفق بوده است.',unknown:'نتیجه ارسال نامشخص است.'};
-  if(booking!==b)return;if(!r||!Object.hasOwn(labels,r.state)||typeof r.review!=='boolean'){if(op==='sms-send')smsBlocked.add(b.key);by('customer-sms-note').textContent='پاسخ معتبر پیامک دریافت نشد؛ فقط وضعیت ارسال را بررسی کنید.';say('نتیجه پیامک قطعی نیست؛ کد پیگیری رزرو را نگه دارید.');focusAfter('customer-sms-refresh');return;}
-  by('customer-sms-note').textContent=labels[r.state]+(r.review?' نیازمند بررسی مسئول.':'');
+  if(!r||!Object.hasOwn(labels,r.state)||typeof r.review!=='boolean'){smsBlocked.add(b.key);by('customer-sms-send').hidden=true;by('customer-sms-note').textContent='پاسخ معتبر پیامک دریافت نشد؛ فقط وضعیت ارسال را بررسی کنید. دریافت مستقیم بلیت محفوظ است.';if(op!=='automatic'){say('نتیجه پیامک قطعی نیست؛ کد پیگیری رزرو را نگه دارید.');focusAfter('customer-sms-refresh');}return;}
+  by('customer-sms-note').textContent=labels[r.state]+(r.review?' نیازمند بررسی مسئول.':'')+(['failed','unknown','requesting'].includes(r.state)?' دریافت مستقیم بلیت مستقل است.':'');
   if(r.state!=='not_requested'||r.review)smsBlocked.add(b.key);else if(op==='sms-refresh'){if(smsBlocked.has(b.key)&&session?.sms_ready===true)by('customer-sms-note').textContent='درخواست ثبت‌شده‌ای برای پیامک این بلیت یافت نشد؛ در صورت نیاز همین بلیت را ارسال کنید. درخواست تکراری در سرور کنترل می‌شود.';smsBlocked.delete(b.key);}by('customer-sms-send').hidden=session?.sms_ready!==true||smsBlocked.has(b.key);
  }
  by('customer-sms-send').onclick=()=>run(()=>sms('sms-send'));
