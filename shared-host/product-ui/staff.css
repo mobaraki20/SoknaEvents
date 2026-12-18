@@ -17,3 +17,5 @@
 .staff #camera-stop{justify-self:start;min-height:44px}.staff-quantity-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}.staff-quantity-actions #qty{width:100%;min-width:0}.staff-quantity-actions #admit-all{min-height:44px;white-space:normal}.staff #remaining-help{color:var(--sc-muted-strong)}@media(max-width:350px){.staff-quantity-actions{grid-template-columns:1fr}}
 
 .staff-recheck{width:100%;min-height:50px}.staff #recheck-ticket[hidden]{display:none!important}
+
+.staff #guest-search-rows .btn{justify-content:flex-start;text-align:start;white-space:normal;overflow-wrap:anywhere;min-width:0;width:100%}.staff #next-search{white-space:normal;justify-self:stretch}.staff #guest-search-status{overflow-wrap:anywhere;margin:0}

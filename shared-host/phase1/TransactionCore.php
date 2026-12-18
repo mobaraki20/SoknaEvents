@@ -1279,34 +1279,63 @@ final class TransactionCore {
  private function findTicket(string $event,string $hash):?array{
   return $this->row("SELECT r.*,t.id AS ticket_id,t.status AS ticket_status FROM tickets t JOIN reservations r ON r.id=t.reservation_id AND r.event_id=t.event_id WHERE t.event_id=? AND t.token_hash=? FOR UPDATE",[$event,$hash]);
  }
+ /** Search returns an active ticket identifier, never a QR secret or financial data. */
+ public function searchAdmission(string $actor,string $epoch,string $event,string $query):array{
+  $query=trim(strtr(self::field($query,320),['ي'=>'ی','ى'=>'ی','ك'=>'ک',"\u{200C}"=>'']));if(!preg_match('/^[^\p{C}]{2,80}$/uD',$query))throw new RuntimeException('invalid search');
+  return $this->atomic(function()use($actor,$epoch,$event,$query){
+   $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');
+   if(!in_array($ev['status'],['scheduled','active'],true))return ['event'=>$event,'rows'=>[],'more'=>false];
+   $rows=$this->q("SELECT t.id AS ticket,r.first_name_snapshot AS first,r.last_name_snapshot AS last,r.quantity,r.admitted_count AS admitted,RIGHT(r.booking_code,8) AS reference FROM tickets t JOIN reservations r ON r.id=t.reservation_id AND r.event_id=t.event_id WHERE t.event_id=? AND t.status='active' AND r.status='confirmed' AND (LOCATE(?,REPLACE(REPLACE(REPLACE(REPLACE(CONCAT(r.first_name_snapshot,' ',r.last_name_snapshot),'ي','ی'),'ى','ی'),'ك','ک'),'‌',''))>0 OR CONVERT(r.booking_code USING utf8mb4) COLLATE utf8mb4_bin=? OR (CHAR_LENGTH(?)=8 AND RIGHT(CONVERT(r.booking_code USING utf8mb4) COLLATE utf8mb4_bin,8)=?)) ORDER BY r.last_name_snapshot,r.first_name_snapshot,t.id LIMIT 21",[$event,$query,$query,$query,$query])->fetchAll(PDO::FETCH_ASSOC);
+   $more=count($rows)>20;$rows=array_slice($rows,0,20);foreach($rows as &$r){$r['quantity']=(int)$r['quantity'];$r['admitted']=(int)$r['admitted'];}unset($r);
+   return ['event'=>$event,'rows'=>$rows,'more'=>$more];
+  });
+ }
+ private function admissionTicket(string $event,string $selector,bool $lookup):?array{
+  if(!$lookup)return $this->findTicket($event,$selector);
+  return $this->row("SELECT r.*,t.id AS ticket_id,t.status AS ticket_status FROM tickets t JOIN reservations r ON r.id=t.reservation_id AND r.event_id=t.event_id WHERE t.event_id=? AND t.id=? FOR UPDATE",[$event,$selector]);
+ }
  private static function admissionOpen(array $ev,string $moment):bool{
   return in_array($ev['status'],['scheduled','active'],true)&&$ev['admission_from']!==null&&$ev['admission_to']!==null&&$moment>=$ev['admission_from']&&$moment<$ev['admission_to'];
  }
  public function previewQr(string $actor,string $epoch,string $event,string $token):array{
-  $hash=self::tokenHash($token);
-  return $this->atomic(function()use($actor,$epoch,$event,$hash){
-   $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');$r=$this->findTicket($event,$hash);
+  return $this->previewAdmission($actor,$epoch,$event,self::tokenHash($token),false);
+ }
+ public function previewAdmissionTicket(string $actor,string $epoch,string $event,string $ticket):array{
+  return $this->previewAdmission($actor,$epoch,$event,self::id($ticket),true);
+ }
+ private function previewAdmission(string $actor,string $epoch,string $event,string $selector,bool $lookup):array{
+  return $this->atomic(function()use($actor,$epoch,$event,$selector,$lookup){
+   $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');$r=$this->admissionTicket($event,$selector,$lookup);
    if(!$r||$r['status']!=='confirmed'||$r['ticket_status']!=='active')return ['status'=>'invalid'];
    $a=(int)$r['admitted_count'];$q=(int)$r['quantity'];$state=!self::admissionOpen($ev,$this->moment())?'closed':($a>=$q?'used':($a>0?'partial':'valid'));
-   $history=$this->q('SELECT delta,recorded_at,actor_id FROM admissions WHERE event_id=? AND reservation_id=? AND ticket_id=? ORDER BY recorded_at DESC,id DESC LIMIT 5',[$event,$r['id'],$r['ticket_id']])->fetchAll(PDO::FETCH_ASSOC);
-   $recent=array_map(static fn(array $x)=>['quantity'=>(int)$x['delta'],'recorded_at'=>self::iso($x['recorded_at']),'by_current_account'=>$x['actor_id']===$actor],$history);
+   // Legacy schema constrains admissions.method to qr. The transactional audit records
+   // distinguish the actual guest-search route without rewriting historical admissions.
+   $history=$this->q("SELECT a.delta,a.recorded_at,a.actor_id,CASE WHEN EXISTS(SELECT 1 FROM audit_events l WHERE l.org_id=? AND l.actor_id=a.actor_id AND l.action='admission.confirmed' AND l.entity_type='reservation' AND l.entity_id=a.reservation_id AND l.request_id=a.idempotency_key AND JSON_UNQUOTE(JSON_EXTRACT(l.safe_after_json,'$.entry_source'))='guest_search') THEN 'guest_search' ELSE 'ticket_code' END AS entry_source FROM admissions a WHERE a.event_id=? AND a.reservation_id=? AND a.ticket_id=? ORDER BY a.recorded_at DESC,a.id DESC LIMIT 5",[$ev['org_id'],$event,$r['id'],$r['ticket_id']])->fetchAll(PDO::FETCH_ASSOC);
+   $recent=array_map(static fn(array $x)=>['quantity'=>(int)$x['delta'],'recorded_at'=>self::iso($x['recorded_at']),'by_current_account'=>$x['actor_id']===$actor,'entry_source'=>$x['entry_source']],$history);
    $seats=$this->allocationLabels($event,$r['id']);return ['status'=>$state,'first'=>$r['first_name_snapshot'],'last'=>$r['last_name_snapshot'],'quantity'=>$q,'admitted'=>$a,'remaining'=>$q-$a,'recent_admissions'=>$recent]+($seats?['seats'=>$seats]:[]);
   });
  }
  public function admitQr(string $actor,string $epoch,string $event,string $token,int $qty,string $key,?int $expectedAdmitted=null):array{
-  $hash=self::tokenHash($token);self::field($key,128);if($qty<1||$qty>100000||($expectedAdmitted!==null&&($expectedAdmitted<0||$expectedAdmitted>100000)))throw new RuntimeException('invalid quantity');
-  return $this->atomic(function()use($actor,$epoch,$event,$hash,$qty,$key,$expectedAdmitted){
-   $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');$r=$this->findTicket($event,$hash);
+  return $this->admitTicket($actor,$epoch,$event,self::tokenHash($token),false,$qty,$key,$expectedAdmitted);
+ }
+ public function admitAdmissionTicket(string $actor,string $epoch,string $event,string $ticket,int $qty,string $key,int $expectedAdmitted):array{
+  if(!preg_match('/^[0-9a-f]{32}$/D',$key))throw new RuntimeException('invalid key');
+  return $this->admitTicket($actor,$epoch,$event,self::id($ticket),true,$qty,$key,$expectedAdmitted);
+ }
+ private function admitTicket(string $actor,string $epoch,string $event,string $selector,bool $lookup,int $qty,string $key,?int $expectedAdmitted):array{
+  self::field($key,128);if($qty<1||$qty>100000||($expectedAdmitted!==null&&($expectedAdmitted<0||$expectedAdmitted>100000)))throw new RuntimeException('invalid quantity');
+  return $this->atomic(function()use($actor,$epoch,$event,$selector,$lookup,$qty,$key,$expectedAdmitted){
+   $ev=$this->lockScope($actor,$epoch,$event,'admission.confirm:event');$r=$this->admissionTicket($event,$selector,$lookup);
    if(!$r||$r['status']!=='confirmed'||$r['ticket_status']!=='active')throw new RuntimeException('invalid ticket');
    // Preserve the historical request fingerprint for old clients; new clients bind the read count.
-   $args=['qr-v1',$event,$r['id'],$r['ticket_id'],$qty];if($expectedAdmitted!==null)$args[]=$expectedAdmitted;
+   $args=[$lookup?'guest-search-v1':'qr-v1',$event,$r['id'],$r['ticket_id'],$qty];if($expectedAdmitted!==null)$args[]=$expectedAdmitted;
    $moment=$this->moment();$old=$this->idem('admit',$actor,$key,$args,$moment);if($old!==null)return $old;
    if($expectedAdmitted!==null&&(int)$r['admitted_count']!==$expectedAdmitted)throw new RuntimeException('stale admission preview');
    if(!self::admissionOpen($ev,$moment))throw new RuntimeException('admission closed');
    $admitted=(int)$r['admitted_count']+$qty;if($admitted>(int)$r['quantity'])throw new RuntimeException('admission exceeds remaining');
    $this->q("INSERT INTO admissions(id,event_id,reservation_id,ticket_id,delta,actor_id,method,occurred_at,recorded_at,idempotency_key) VALUES(?,?,?,?,?,?,'qr',?,?,?)",[self::uuid(),$event,$r['id'],$r['ticket_id'],$qty,$actor,$moment,$moment,$key]);
    $this->q('UPDATE reservations SET admitted_count=?,version=version+1 WHERE id=?',[$admitted,$r['id']]);
-   $this->audit($ev,$actor,'admission.confirmed','reservation',$r['id'],$key,$moment);
+   $this->audit($ev,$actor,'admission.confirmed','reservation',$r['id'],$key,$moment,$lookup?['entry_source'=>'guest_search']:null);
    return $this->finish('admit',$actor,$key,['reservation_id'=>$r['id'],'admitted'=>$admitted,'remaining'=>(int)$r['quantity']-$admitted]);
   });
  }
@@ -1639,12 +1668,14 @@ final class TransactionCore {
    $ev=$this->lockScope($actor,$epoch,$event,'reports.read');$moment=$this->moment();
    $r=$this->row("SELECT COUNT(CASE WHEN status='confirmed' THEN 1 END) confirmed_bookings, COUNT(CASE WHEN status='held' AND expires_at>? THEN 1 END) held_bookings, COUNT(CASE WHEN status='cancelled' THEN 1 END) cancelled_bookings, COUNT(CASE WHEN status='expired' OR (status='held' AND expires_at<=?) THEN 1 END) expired_bookings, COALESCE(SUM(CASE WHEN status='confirmed' THEN quantity ELSE 0 END),0) confirmed_people, COALESCE(SUM(CASE WHEN status='held' AND expires_at>? THEN quantity ELSE 0 END),0) held_people, COALESCE(SUM(CASE WHEN status='confirmed' AND category='paid' THEN quantity ELSE 0 END),0) paid_people, COALESCE(SUM(CASE WHEN status='confirmed' AND category='free' THEN quantity ELSE 0 END),0) free_people, COALESCE(SUM(CASE WHEN status='confirmed' AND category='invited' THEN quantity ELSE 0 END),0) invited_people, COALESCE(SUM(CASE WHEN status='confirmed' THEN admitted_count ELSE 0 END),0) admitted_people FROM reservations WHERE event_id=?",[$moment,$moment,$moment,$event]);
    $counts=array_map('intval',$r);$remaining=$counts['confirmed_people']-$counts['admitted_people'];$finance=null;
+   $searched=(int)$this->q("SELECT COALESCE(SUM(a.delta),0) FROM admissions a JOIN reservations r ON r.id=a.reservation_id AND r.event_id=a.event_id WHERE a.event_id=? AND r.status='confirmed' AND EXISTS(SELECT 1 FROM audit_events l WHERE l.org_id=? AND l.actor_id=a.actor_id AND l.action='admission.confirmed' AND l.entity_type='reservation' AND l.entity_id=a.reservation_id AND l.request_id=a.idempotency_key AND JSON_UNQUOTE(JSON_EXTRACT(l.safe_after_json,'$.entry_source'))='guest_search')",[$event,$ev['org_id']])->fetchColumn();
+   if($searched<0||$searched>$counts['admitted_people'])throw new RuntimeException('admission source mismatch');
    if($this->hasPermission($actor,$event,'reports.finance')){
     $sales=$this->row("SELECT COALESCE(SUM(CASE WHEN r.category='paid' THEN i.line_total_irr ELSE 0 END),0) sales_irr, COALESCE(SUM(CASE WHEN r.category='paid' THEN i.discount_irr ELSE 0 END),0) discount_irr, COALESCE(SUM(CASE WHEN r.category IN('free','invited') THEN i.discount_irr ELSE 0 END),0) complimentary_value_irr FROM reservation_items i JOIN reservations r ON r.id=i.reservation_id AND r.event_id=i.event_id WHERE r.event_id=? AND r.status='confirmed'",[$event]);
     $ledger=$this->row("SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE 0 END),0) receipts_irr, COALESCE(SUM(CASE WHEN p.kind='refund' THEN p.amount_irr ELSE 0 END),0) refunds_irr, COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount_irr ELSE -p.amount_irr END),0) net_irr FROM payment_entries p JOIN reservations r ON r.id=p.reservation_id WHERE r.event_id=?",[$event]);
     $finance=array_map('strval',$sales+$ledger);
    }
-   $result=['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>self::iso($moment),'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance];
+   $result=['event'=>$event,'title'=>$ev['title'],'status'=>$ev['status'],'as_of'=>self::iso($moment),'capacity'=>(int)$ev['capacity'],'available'=>max(0,(int)$ev['capacity']-$counts['confirmed_people']-$counts['held_people'])]+$counts+['remaining_people'=>$remaining,'absent_people'=>$ev['status']==='completed'||(in_array($ev['status'],['scheduled','active'],true)&&$ev['ends_at']<=$moment)?$remaining:null,'finance'=>$finance,'admission_sources'=>['guest_search'=>$searched,'ticket_code'=>$counts['admitted_people']-$searched]];
    $map=$this->seatingView($ev,$moment);
    if($map){
     $groups=['section'=>[],'row'=>[],'tariff'=>[]];$placeGroups=[];$availableByType=[];$quotaByType=[];$sectionNames=[];$rowNames=[];$types=[];
