@@ -1717,6 +1717,17 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
             check(db+' REG-03 '+category+' group uses exact quantity and zero amount, explicit confirmation and real ticket',True)
         for method in ('card_to_card','pos'):
             page.locator('#jump-sale').click();page.locator('#first').fill('پرداخت آزمایشی');page.locator('#last').fill(method);page.locator('#quantity').fill('1');page.locator('#source').select_option('in_person');page.locator('#submit-hold').click();expect(page.locator('#recent-reservation-action')).to_have_text('ادامه برای تأیید همین رزرو');page.locator('#recent-reservation-action').click();page.locator('#received-full').click();page.locator('#method').select_option(method);page.locator('#reference').fill('QA'+method);page.locator('#ack').check();expect(page.locator('#submit-confirm')).to_be_enabled();page.locator('#submit-confirm').click();expect(page.locator('#recent-reservation-action')).to_have_text('نمایش بلیت همین رزرو');rows=api('registration/page',{'event':pid,'after':None,'limit':20,'query':'پرداخت آزمایشی '+method})['rows'];assert len(rows)==1 and rows[0]['status']=='confirmed' and rows[0]['amount_irr']=='6500000';check(db+' REG-04 '+method+' explicit exact amount and confirmation',True)
+        # Arabic Yeh + ZWNJ normalization must still expose both same-name candidates; selection only previews.
+        page.goto(asset('staff.html'));expect(page.locator('#event')).to_be_visible();page.locator('#event').select_option(pid)
+        page.locator('#guest-search-panel summary').click();page.locator('#guest-query').fill('پرداخت‌ آزمايشي');page.locator('#guest-search').click()
+        expect(page.locator('#guest-search-status')).to_contain_text('مهمان موردنظر را برای بررسی اعتبار بلیت انتخاب کنید.')
+        expect(page.locator('#guest-search-rows').get_by_role('button')).to_have_count(2)
+        guest_text=page.locator('#guest-search-rows').inner_text()
+        assert 'card_to_card' in guest_text and 'pos' in guest_text and '+989' not in guest_text and '@' not in guest_text
+        before_ambiguous_admissions=len(admissions);page.locator('#guest-search-rows').get_by_role('button').first.click()
+        expect(page.locator('#result')).to_be_visible();expect(page.locator('#guest')).to_contain_text('پرداخت آزمایشی')
+        assert len(admissions)==before_ambiguous_admissions
+        check(db+' ADM-02 ambiguous Arabic-normalized guest search presents two explicit scoped candidates and selection is read-only',len(admissions)==before_ambiguous_admissions)
         # REP-01: use the same already-created real free, invited and paid groups.
         # No additional reservation, payment, coupon or service mutation.
         mixed=api('report/summary',{'event':pid})
