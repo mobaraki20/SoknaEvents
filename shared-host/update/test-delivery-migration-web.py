@@ -209,9 +209,48 @@ with sync_playwright() as p:
  check("installed missing external comparison persists and blocks confirmation",len(api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)["open_findings"])==1)
  page.locator("#recovery-dismiss-panel summary").click()
  dis=page.locator("#recovery-dismiss");dis.locator("[name=dismiss_reason]").fill("Synthetic unrelated row not belonging to this installation")
- dis.locator("[name=dismiss_confirmed]").check();dis.locator("[name=dismiss_username]").fill(b["admin_user"]);dis.locator("[name=dismiss_password]").fill(b["admin_password"]);dis.locator("button").click()
- expect(page.locator("#recovery-result")).to_contain_text("اصلاح ورودی ثبت شد")
- expect(page.locator("#recovery-confirm button")).to_be_enabled()
+ dis.locator("[name=dismiss_confirmed]").check();dis.locator("[name=dismiss_username]").fill(b["admin_user"]);dis.locator("[name=dismiss_password]").fill(b["admin_password"])
+ # Observe the actual mutation, not a timer or the UI text alone. Never log the body,
+ # session, credentials, references or full error strings.
+ import time
+ finding_before=api(target,"providers/recovery-review",{"review":{"action":"status"},"username":None,"password":None},csrf)
+ finding_id=finding_before["open_findings"][0]["id"]
+ assert dis.locator("[name=finding]").input_value()==finding_id
+ traffic=[];client_errors=[]
+ def is_dismiss_request(req):
+  return req.method=="POST" and req.url.split("?")[0].endswith("/api/providers/recovery-review") and req.post_data_json.get("review",{}).get("action")=="dismiss"
+ def observe_request(req):
+  if is_dismiss_request(req):traffic.append({"event":"request","elapsed_ms":round((time.monotonic()-started)*1000)})
+ def observe_failure(req):
+  if is_dismiss_request(req):traffic.append({"event":"requestfailed","elapsed_ms":round((time.monotonic()-started)*1000)})
+ def observe_response(resp):
+  if is_dismiss_request(resp.request):traffic.append({"event":"response","status":resp.status,"elapsed_ms":round((time.monotonic()-started)*1000)})
+ def observe_console(msg):
+  if msg.type=="error":client_errors.append("console-error")
+ def observe_pageerror(err):client_errors.append("page-error")
+ page.on("request",observe_request);page.on("requestfailed",observe_failure);page.on("response",observe_response);page.on("console",observe_console);page.on("pageerror",observe_pageerror)
+ started=time.monotonic();receipt=None
+ try:
+  with page.expect_response(lambda r:is_dismiss_request(r.request),timeout=30000) as response:
+   dis.locator("button").click()
+  actual=response.value
+  assert actual.ok,("dismiss HTTP",actual.status)
+  receipt=actual.json();assert receipt=={"dismissed":True,"finding":finding_id},"dismiss receipt contract"
+  expect(page.locator("#recovery-result")).to_contain_text("اصلاح ورودی ثبت شد")
+  expect(page.locator("#recovery-confirm button")).to_be_enabled(timeout=15000)
+ finally:
+  page.remove_listener("request",observe_request);page.remove_listener("requestfailed",observe_failure);page.remove_listener("response",observe_response);page.remove_listener("console",observe_console);page.remove_listener("pageerror",observe_pageerror)
+  observation={"traffic":traffic,"client_error_count":len(client_errors),"receipt_verified":receipt=={"dismissed":True,"finding":finding_id},"elapsed_ms":round((time.monotonic()-started)*1000),"dismiss_button_disabled":dis.locator("button").is_disabled(),"ui_receipt_present":"اصلاح ورودی ثبت شد" in page.locator("#recovery-result").inner_text()}
+  try:
+   state_response=ctx.request.post(origin+target+"/api/providers/recovery-review",data={"review":{"action":"status"},"username":None,"password":None},headers={"Origin":origin,"X-CSRF-Token":csrf,"Content-Type":"application/json"},timeout=15000)
+   observation["server_status_http"]=state_response.status
+   if state_response.ok:
+    after=state_response.json()
+    observation.update({"open_findings":len(after["open_findings"]),"dismissed_findings":after["dismissed_findings"],"ledger_unchanged":after["ledger_sha256"]==finding_before["ledger_sha256"],"completed":after["completed"],"same_finding_open":any(x["id"]==finding_id for x in after["open_findings"])})
+  except Exception:observation["server_status_unavailable"]=True
+  print("RECOVERY_DISMISS_OBSERVATION "+json.dumps(observation,sort_keys=True),flush=True)
+  (visual_dir/"recovery-dismiss-observation.json").write_text(json.dumps(observation,sort_keys=True,indent=2)+"\n")
+ check("exact dismiss request receipt and persisted unrelated finding without ledger mutation",observation["receipt_verified"] and observation.get("open_findings")==0 and observation.get("dismissed_findings")==finding_before["dismissed_findings"]+1 and observation.get("ledger_unchanged") is True and observation.get("completed") is False and sum(x["event"]=="request" for x in traffic)==1)
  form=page.locator("#recovery-confirm")
  form.locator("[name=payment_report]").set_input_files({"name":"qa-payment.json","mimeType":"application/json","buffer":b'{"synthetic":true,"external_payments":[],"refunds":[]}'})
  form.locator("[name=sms_report]").set_input_files({"name":"qa-sms.json","mimeType":"application/json","buffer":json.dumps({'synthetic':True,'sms':[{'message_id':row['message_id'],'state':row['state']} for row in first['rows']+second['rows']]}).encode()})
