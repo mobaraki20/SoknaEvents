@@ -674,7 +674,7 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         page.locator('#media-close').click();expect(page.locator('#cards')).to_be_visible()
         media_opener=media_card.get_by_role('button',name='تصاویر',exact=True)
         expect(media_opener).to_be_focused();expect(media_opener).to_have_attribute('data-media-event',media_id)
-        assert media_opener.evaluate("e=>e.closest('details').open")
+        assert media_opener.evaluate("e=>!e.closest('details') && e.getBoundingClientRect().width>0")
         shot('event-media-opener-restored')
         # Healthy open is a read of the same installed event, not another mutation.
         media_opener.press('Enter');expect(page.locator('#media-title')).to_be_focused()
@@ -737,10 +737,32 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         expect(page.locator('#media-preview')).to_contain_text('آماده ارسال');assert page.locator('#media-form').evaluate("el=>Boolean(el.compareDocumentPosition(document.getElementById('media-images')) & Node.DOCUMENT_POSITION_FOLLOWING)")
         assert len(media_writes)==before_batch and api('media/list',{'event':media_id})==arranged
         shot('event-media-multiple-preview')
+        # Stop one actual upload before dispatch; only an authoritative fence permits retry.
+        def upload_url(value):return urllib.parse.parse_qs(urllib.parse.urlsplit(value).query).get('route')==['media/upload']
+        page.route(upload_url,lambda route:route.abort('failed'))
         page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
+        expect(page.locator('#event-pending')).to_be_visible();expect(page.locator('#media-preview [data-media-state=unknown]')).to_have_count(1)
+        assert api('media/list',{'event':media_id})==arranged
+        page.unroute(upload_url);page.once('dialog',lambda dialog:dialog.accept());page.locator('#event-pending-fence').click()
+        expect(page.locator('#event-pending')).to_be_hidden();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-preview img')).to_have_count(3);expect(page.locator('#media-preview [data-media-state=retry]')).to_have_count(1)
+        check(db+' FIELD-MEDIA pre-dispatch failure fenced, selection preserved, no event mutation',True)
+        # Commit the second actual upload, but lose only its response. No duplicate is allowed.
+        sent=[]
+        def lose_second(route):
+            sent.append(1)
+            if len(sent)==2:
+                response=route.fetch();assert response.ok;route.abort('failed')
+            else:route.continue_()
+        page.route(upload_url,lose_second);page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
+        expect(page.locator('#event-pending')).to_be_visible();expect(page.locator('#media-preview [data-media-state=unknown]')).to_have_count(1)
+        committed=api('media/list',{'event':media_id});assert committed['version']==arranged['version']+2 and len(committed['images'])==8
+        page.unroute(upload_url);before_receipt=len(media_writes);shot('field-media-unknown')
+        page.locator('#event-pending-check').click();expect(page.locator('#event-pending')).to_be_hidden();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-preview [data-media-state=committed]')).to_have_count(2);expect(page.locator('#media-preview img')).to_have_count(1)
+        assert len(media_writes)==before_receipt and api('media/list',{'event':media_id})==committed
+        shot('field-media-recovered-queue');page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
         expect(page.locator('#media-images .media-item')).to_have_count(9);expect(page.locator('#media-preview')).to_be_hidden();expect(page.locator('#media-operation-hint')).to_contain_text('آلبوم تکمیل است')
         expect(page.locator('#media-upload-status')).to_be_hidden()
-        batch=api('media/list',{'event':media_id});assert batch['version']==arranged['version']+3 and media_writes[before_batch:]==['media/upload']*3
+        batch=api('media/list',{'event':media_id});assert batch['version']==arranged['version']+3 and media_writes[before_batch:]==['media/upload']*4
         public=api('public/media')['images'];new_ids=[x['id'] for x in batch['images'] if x['id'] not in order]
         dims={x['id']:(x['width'],x['height']) for x in public if x['id'] in new_ids}
         assert dims[new_ids[0]]==(720,1000) and dims[new_ids[1]]==(1600,960) and dims[new_ids[2]]==(600,1000)

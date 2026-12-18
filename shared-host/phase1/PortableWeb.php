@@ -14,6 +14,26 @@ final class PortableWeb {
  private static function fields(array $b,array $k):void{if(count($b)!==count($k)||array_diff($k,array_keys($b)))throw new RuntimeException('invalid fields');}
  private static function money(mixed $v):int{if(!is_string($v)||!preg_match('/^(0|[1-9][0-9]{0,16}|100000000000000000)$/D',$v))throw new RuntimeException('invalid amount');return (int)$v;}
  private function fresh():void{if(!session_regenerate_id(true))throw new RuntimeException('session unavailable');$_SESSION=['csrf'=>bin2hex(random_bytes(32))];}
+ /** Ordinary manager's bounded read-only support report. Independent rescue credentials remain separate.
+  * The installed dispatcher already verified the active code and database contract.
+  * No raw configuration, paths, account identity, transaction data or logs are exported. */
+ private function supportReport():array{
+  $report=['format'=>'sokna-events-manager-support-v1','generated_at'=>gmdate('c'),'php'=>PHP_VERSION,'extensions'=>[],'limits'=>[],'product'=>null,'control'=>null,'database'=>['contract_verified'=>null],'backup'=>null,'providers'=>null];
+  foreach(['pdo_mysql','sodium','session','fileinfo','gd','mbstring','openssl','zip','curl'] as $ext)$report['extensions'][$ext]=extension_loaded($ext);
+  foreach(['upload_max_filesize','post_max_size','memory_limit','max_execution_time','max_input_time'] as $k){$v=(string)ini_get($k);$report['limits'][$k]=preg_match('/^-?[0-9]+[KMG]?$/iD',$v)?$v:null;}
+  if(function_exists('sokna_root')&&function_exists('sokna_core'))try{
+   $root=\sokna_root();if($this->sessionDir!==$root.'/sessions'||$this->mediaDir!==$root.'/media'||\sokna_core($root)!==__DIR__)throw new RuntimeException('support unavailable');
+   $report['database']['contract_verified']=true;
+   if(class_exists(\SoknaEvents\Update\Slots::class,false)){
+    $slots=new \SoknaEvents\Update\Slots($root);$state=$slots->state();$identity=\SoknaEvents\Update\Slots::coreIdentity(__DIR__);
+    $report['product']=['release'=>$state['current'],'sequence'=>$state['sequence'],'high_water'=>$state['high_water'],'phase'=>$state['phase'],'schema_sha256'=>$state['schema'],'product_version'=>$identity['product_version'],'build_id'=>$identity['build_id']];
+   }
+   if(function_exists('sokna_anchor')&&($anchor=\sokna_anchor($root))!==null){$a=$anchor->status();$report['control']=[];foreach(['control_protocol','control_sequence','control_high_water'] as $k)$report['control'][$k]=is_int($a[$k]??null)?$a[$k]:null;$report['control']['control_phase']=in_array($a['control_phase']??null,['ready','staged','probing','recovery_required'],true)?$a['control_phase']:null;$report['control']['control_files_verified']=is_bool($a['control_files_verified']??null)?$a['control_files_verified']:null;}
+  }catch(Throwable){} // Unknown remains null; do not infer identity or health.
+  try{if($this->backupStatus!==null){$b=($this->backupStatus)();$report['backup']=[];foreach(['backup_due','worker_seen','worker_active','offsite_due','request_trigger_available','automatic_export_available','post_migration_export_available'] as $k)$report['backup'][$k]=is_bool($b[$k]??null)?$b[$k]:null;$report['backup']['last_verified_at']=is_int($b['last_verified_at']??null)&&$b['last_verified_at']>0&&$b['last_verified_at']<=time()?$b['last_verified_at']:null;$report['backup']['worker_status']=in_array($b['worker_status']??null,['unknown','running','interrupted','busy','failed','not_due','completed'],true)?$b['worker_status']:null;}}catch(Throwable){}
+  try{if($this->providerStatus!==null){$v=($this->providerStatus)();$report['providers']=[];foreach(['curl','recovery_review_required','recovery_review_available'] as $k)$report['providers'][$k]=is_bool($v[$k]??null)?$v[$k]:null;foreach(['sms','payment'] as $kind){$report['providers'][$kind]=[];foreach(['configured','qualified','active'] as $k)$report['providers'][$kind][$k]=is_bool($v[$kind][$k]??null)?$v[$kind][$k]:null;}}}catch(Throwable){}
+  return $report;
+ }
  private function routineBootstrap():array{
   // Called only after the installed API's manager, CSRF, origin and release checks.
   // No existing web entrypoint, trust key, rescue file or bootstrap is replaced.
@@ -173,6 +193,7 @@ GATEWAY;
    if(!$auth)$this->json(401,['error'=>'unauthorized']);
    if($path==='/api/logout'){self::fields($b,[]);$this->fresh();$this->json(200,['authenticated'=>false,'csrf'=>$_SESSION['csrf']]);}
    if($path==='/api/maintenance/routine-bootstrap'){self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,$this->routineBootstrap());}
+   if($path==='/api/maintenance/support'&&$this->backupStatus!==null){self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,$this->supportReport());}
    if($path==='/api/maintenance/status'&&$this->backupStatus!==null){self::fields($b,[]);if(!$c->canMaintain($a,$e))$this->json(403,['error'=>'forbidden']);$this->json(200,($this->backupStatus)());}
    if($path==='/api/maintenance/offsite'&&$this->offsite!==null){
     self::fields($b,['username','password','sha256','confirmed']);

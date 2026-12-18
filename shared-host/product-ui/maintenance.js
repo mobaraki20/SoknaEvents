@@ -3,9 +3,10 @@
 const lifecycle=window.SoknaPage.current();
 const form=document.querySelector('#backup'),status=document.querySelector('#status'),off=document.querySelector('#offsite-form'),result=document.querySelector('#offsite-result');
 let csrf='',portable=null,offsiteBusy=false,initializing=true,healthBusy=false,inventoryBusy=false,routineReadFailed=false,versionReadFailed=false,healthReadFailed=false,backupRequested=false;
+let supportBusy=false;const supportButton=document.querySelector('#support-download'),supportResult=document.querySelector('#support-result');
 const date=t=>new Date(t*1000).toLocaleString('fa-IR');
 const refreshButton=document.querySelector('#refresh-health'),healthResult=document.querySelector('#health-result');
-function healthAction(){refreshButton.hidden=!(routineReadFailed||versionReadFailed||healthReadFailed||backupRequested);refreshButton.disabled=!csrf||initializing||healthBusy||offsiteBusy||inventoryBusy;inventoryControls();}
+function healthAction(){supportButton.disabled=!csrf||initializing||supportBusy||healthBusy||offsiteBusy||inventoryBusy;refreshButton.hidden=!(routineReadFailed||versionReadFailed||healthReadFailed||backupRequested);refreshButton.disabled=!csrf||initializing||healthBusy||offsiteBusy||inventoryBusy;inventoryControls();}
 function healthNotice(){if(routineReadFailed||versionReadFailed||healthReadFailed)healthResult.textContent='بخشی از وضعیت قابل دریافت نیست. فقط بررسی دوباره را انتخاب کنید.';}
 function healthUnavailable(){
  healthReadFailed=true;healthAction();
@@ -14,6 +15,12 @@ function healthUnavailable(){
 }
 
 async function post(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)});}
+supportButton.onclick=async()=>{
+ if(!csrf||supportBusy||initializing||healthBusy||offsiteBusy||inventoryBusy)return;supportBusy=true;healthAction();supportResult.hidden=false;supportResult.textContent='در حال دریافت گزارش همین نصب…';const c=new AbortController(),timer=setTimeout(()=>c.abort(),20000);let url=null;
+ try{const response=await fetch('api/maintenance/support',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:'{}',signal:c.signal});if(!response.ok)throw Error('report');const raw=await response.text();if(raw.length>32768)throw Error('report size');const report=JSON.parse(raw);if(report?.format!=='sokna-events-manager-support-v1')throw Error('report format');if(lifecycle.disposing)return;url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='sokna-events-support.json';a.click();supportResult.textContent='گزارش آماده دریافت شد. در صورت نیاز همین فایل را برای مسئول پشتیبانی ارسال کنید.';}
+ catch{if(!lifecycle.disposing)supportResult.textContent='گزارش قابل دریافت نیست. دوباره دریافت کنید؛ هیچ تغییری ثبت نشده است. اگر برنامه در دسترس نیست، از نگهداری مستقل استفاده کنید.';}
+ finally{clearTimeout(timer);if(url!==null)setTimeout(()=>URL.revokeObjectURL(url),1000);supportBusy=false;if(!lifecycle.disposing)healthAction();}
+};
 async function routineReady(){
  const n=document.querySelector('#routine-note'),a=document.querySelector('#routine-link');routineReadFailed=true;a.hidden=true;n.textContent='در حال بررسی آمادگی مسیر عادی…';
  try{const r=await post('api/maintenance/routine-bootstrap',{});if(!r.ok)throw Error();const v=await r.json();if(typeof v.available!=='boolean')throw Error();routineReadFailed=false;if(v.available===true){a.hidden=false;n.textContent='بسته معتبر را انتخاب کنید؛ مراحل فنی به صورت خودکار انجام می‌شوند.';}else n.textContent=v.reason==='control_required'?'این نصب به آماده‌سازی یک‌باره کنترل امضاشده نیاز دارد.':v.reason==='gateway_collision'?'فایلی با نام مسیر به‌روزرسانی وجود دارد که معتبر نیست. هیچ فایلی جایگزین نشده است؛ از نگهداری مستقل استفاده کنید.':'مسیر عادی آماده نیست. دسترسی فایل و وضعیت نگهداری را بررسی کنید.';}catch{n.textContent='مسیر عادی هنوز تأیید نشده است.';}finally{healthAction();}
@@ -174,6 +181,6 @@ recoveryForm.onsubmit=async e=>{
 };
 lifecycle.on(window,'pagehide',()=>{recoveryForm.reset();compareForm.reset();dismissForm.reset();recoveryPage=null;recoveryState=null;document.querySelector('#recovery-inventory').textContent='';});
 
-lifecycle.guard(()=>initializing||healthBusy||offsiteBusy||providerBusy||recoveryBusy||inventoryBusy?'busy':Array.from(document.querySelectorAll('main input,main select,main textarea')).some(e=>!e.closest('[hidden]')&&e.type!=='hidden'&&e.name!=='csrf'&&(e.type==='checkbox'?e.checked!==e.defaultChecked:e.type==='file'?e.files.length>0:e.tagName==='SELECT'?Array.from(e.options).some(o=>o.selected!==o.defaultSelected)&&e.selectedIndex>0:e.value!==e.defaultValue))?'draft':'ready');
+lifecycle.guard(()=>supportBusy||initializing||healthBusy||offsiteBusy||providerBusy||recoveryBusy||inventoryBusy?'busy':Array.from(document.querySelectorAll('main input,main select,main textarea')).some(e=>!e.closest('[hidden]')&&e.type!=='hidden'&&e.name!=='csrf'&&(e.type==='checkbox'?e.checked!==e.defaultChecked:e.type==='file'?e.files.length>0:e.tagName==='SELECT'?Array.from(e.options).some(o=>o.selected!==o.defaultSelected)&&e.selectedIndex>0:e.value!==e.defaultValue))?'draft':'ready');
 
 })();

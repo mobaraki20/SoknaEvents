@@ -54,6 +54,19 @@ try:
     page.route("**/api/maintenance/status",lambda route:route.abort());page.reload();expect(page.locator("#refresh-health")).to_be_visible();expect(page.locator("#refresh-health")).to_be_enabled();expect(page.locator("#health-result")).to_contain_text("قابل دریافت نیست")
     page.unroute("**/api/maintenance/status");page.locator("#refresh-health").click();expect(page.locator("#health-result")).to_have_text("وضعیت به‌روز شد.");expect(page.locator("#refresh-health")).to_be_hidden();check("maintenance ordinary view has no global refresh; failed status permits read-only recovery",True)
     check("maintenance overview exposes independent update and emergency routes",all(ctx.request.get(root+"/"+path).status==200 for path in ("update.php","emergency.php")))
+    with page.expect_download() as dl:page.locator('#support-download').click()
+    download=dl.value;check('manager support report filename',download.suggested_filename=='sokna-events-support.json')
+    report=json.loads(Path(download.path()).read_text());check('manager report bounded exact top-level whitelist',set(report)=={'format','generated_at','php','extensions','limits','product','control','database','backup','providers'} and report['format']=='sokna-events-manager-support-v1' and len(json.dumps(report))<32768)
+    check('manager report no credentials paths or person/ledger fields',all(x not in json.dumps(report).lower() for x in ('password','username','credentials','api_key','ticket_token','/var/','reservation_id','control_installation','last_portable','offsite_confirmation')))
+    check('manager report requires correct CSRF',ctx.request.post(root+'/api/maintenance/support',data={},headers={'Origin':origin,'X-CSRF-Token':'0'*64,'Content-Type':'application/json'}).status==403)
+    anonymous=browser.new_context(ignore_https_errors=True)
+    try:
+     anon=anonymous.request.get(root+'/api/session').json();check('ordinary support denied to anonymous session',anonymous.request.post(root+'/api/maintenance/support',data={},headers={'Origin':origin,'X-CSRF-Token':anon['csrf'],'Content-Type':'application/json'}).status==401)
+    finally:anonymous.close()
+    for width in (1440,390):
+     page.set_viewport_size({'width':width,'height':1000 if width==1440 else 844});fn=f'field-support-{width}.png';page.locator('section[aria-labelledby=support-title]').screenshot(path=str(out/fn));outputs.append(fn)
+    page.set_viewport_size({'width':1440,'height':1000})
+
    font=page.evaluate("""async()=>{await document.fonts.load('400 16px Vazirmatn','رویداد');await document.fonts.ready;return Array.from(document.fonts).map(f=>({family:f.family,status:f.status,weight:f.weight}))}""")
    check(name+" actual Vazirmatn loaded",any(f["family"]=="Vazirmatn" and f["status"]=="loaded" for f in font))
    for width in (1440,390,320,430):

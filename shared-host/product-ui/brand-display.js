@@ -20,8 +20,8 @@
    control presentation only; authorization remains in the existing server endpoints. */
 (()=>{
  const doc=document,body=doc.body;
- const management=window.SoknaRoute?.url('events.html?manage=1')||'events.html?manage=1';
- function normalizeManagement(root){for(const a of root.querySelectorAll('a[href]')){if(a.getAttribute('href')?.startsWith('#'))continue;const u=new URL(a.href,location.href);if(u.origin===location.origin&&(u.pathname.endsWith('/events.html')||(u.pathname.endsWith('/asset.php')&&u.searchParams.get('name')==='events.html')))a.href=management;}}normalizeManagement(doc);
+ const management=window.SoknaRoute?.url('events.html?manage=1')||'events.html?manage=1',managementRoot=new URL('.',location.href);
+ function normalizeManagement(root){for(const a of root.querySelectorAll('a[href]')){if(a.getAttribute('href')?.startsWith('#'))continue;const u=new URL(a.href,location.href);if(u.origin===managementRoot.origin&&!u.username&&!u.password&&(u.pathname===managementRoot.pathname+'events.html'||(u.pathname===managementRoot.pathname+'asset.php'&&u.searchParams.getAll('name').length===1&&u.searchParams.get('name')==='events.html')))a.href=management;}}normalizeManagement(doc);
  if(!body.classList.contains('product-admin'))return;
  const header=doc.querySelector('.topbar');let main=doc.querySelector('main');if(!header||!main)return;
  const routes=[['events.html','رویدادها','calendar','nav_events'],['registration.html','ثبت‌نام‌ها','ticket','nav_registration'],['staff.html','پذیرش','scan','nav_admission'],['reports.html','گزارش‌ها','chart','nav_reports'],['users.html','کاربران و دسترسی','users','staff_admin'],['brand.html','هویت سامانه','palette','brand_settings'],['maintenance.html','نگهداری','settings','maintenance'],['events-public.html','سایت رویدادها','globe',null]];
