@@ -90,6 +90,18 @@ function sokna_runtime_lock(string $root,bool $exclusive){
  if(sokna_anchor($root)!==null)return \SoknaEvents\Update\ControlAnchor::runtimeLock($root,$exclusive);
  require_once sokna_fixed($root,'Slots.php');return \SoknaEvents\Update\Slots::runtimeLock($root,$exclusive);
 }
+/** Recovery-review requests may race a scheduled backup. Wait briefly for the
+ * existing exclusive lock; never overlap maintenance and never wait indefinitely. */
+function sokna_wait_runtime_lock(callable $acquire,int $milliseconds){
+ $deadline=microtime(true)+($milliseconds/1000);
+ do{
+  try{return $acquire();}
+  catch(RuntimeException $e){
+   if($e->getMessage()!=='maintenance_busy'||microtime(true)>=$deadline)throw $e;
+   usleep(100000);
+  }
+ }while(true);
+}
 function sokna_fixed(string $root,string $name,bool $rescue=false):string{
  if(!in_array($name,['Slots.php','Dispatch.php','FixedGate.php','EmergencyExport.php'],true))throw new RuntimeException('control unavailable');
  $anchor=$rescue?null:sokna_anchor($root);$dir=$anchor===null?$root.'/control':$anchor->activeDir();$p=$dir.'/'.$name;clearstatcache(true);
@@ -109,8 +121,11 @@ try{
  sokna_direct_api($root,$prefix);
  $requestPath=parse_url($_SERVER['REQUEST_URI']??'',PHP_URL_PATH);
  $exclusive=in_array($requestPath,[$prefix.'/api/maintenance/backup',$prefix.'/api/maintenance/offsite',$prefix.'/api/providers/change',$prefix.'/api/providers/recovery-review'],true);
- if(sokna_has_control($root)||defined('SOKNA_CONTROL_V2')){$runtimeLock=sokna_runtime_lock($root,$exclusive);}
- else{require_once $root.'/core/Maintenance.php';$runtimeLock=\SoknaEvents\Recovery\Maintenance::lock($root,$exclusive);}
+ $acquireLock=static function()use($root,$exclusive){
+  if(sokna_has_control($root)||defined('SOKNA_CONTROL_V2'))return sokna_runtime_lock($root,$exclusive);
+  require_once $root.'/core/Maintenance.php';return \SoknaEvents\Recovery\Maintenance::lock($root,$exclusive);
+ };
+ $runtimeLock=$requestPath===$prefix.'/api/providers/recovery-review'?sokna_wait_runtime_lock($acquireLock,5000):$acquireLock();
  $core=sokna_core($root);$i=sokna_load($root,$core);
  if(!$i->installed())throw new RuntimeException('not_installed');$cfg=$i->readPrivate('config.json');
  if($cfg['release']!==$i::RELEASE||$cfg['origin']!==$origin||$cfg['prefix']!==$prefix||!is_string($cfg['schema']??null)||hash_file('sha256',$core.'/schema.sql')!==$cfg['schema'])throw new RuntimeException('configuration');
