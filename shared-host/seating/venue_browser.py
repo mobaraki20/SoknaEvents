@@ -245,7 +245,7 @@ def exercise(port,form,out,check,sales_enabled=False):
    page.set_viewport_size({'width':width,'height':900});page.locator('#event-pending-check').scroll_into_view_if_needed()
    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
    page.screenshot(path=str(out/f'event-stale-edit-{width}.png'),animations='disabled')
-  page.locator('#event-pending details > summary').click();page.once('dialog',lambda dialog:dialog.accept());page.locator('#event-pending-fence').click()
+  page.locator('#event-pending-details > summary').click();page.once('dialog',lambda dialog:dialog.accept());page.locator('#event-pending-fence').click()
   expect(page.locator('#event-pending')).to_be_hidden();expect(card).to_be_visible()
   assert api('manage/receipt',{'key':marker['key']},csrf)['fenced'] is True and life_event()==unpublished
   check('EVT-02 actual stale edit cannot overwrite newer version, preserves draft while unresolved and fences exact request',True)
