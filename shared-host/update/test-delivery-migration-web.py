@@ -41,9 +41,9 @@ with sync_playwright() as p:
  check("28-table customer service remains disabled on clean install",ctx.request.get(origin+clean+"/api/customer/session").status==404)
  cs=api(clean,"session");ccsrf=api(clean,"login",{"username":d["admin_user"],"password":d["admin_password"]},cs["csrf"])["csrf"]
  page.goto(origin+clean+"/maintenance.html");expect(page.locator("#provider-panel")).to_be_visible(timeout=15000)
- form=page.locator("#provider-form")
- if not form.is_visible():page.locator("#provider-panel > summary").click()
- expect(form).to_be_visible();expect(form.locator("[name=kind]")).to_have_value("sms");expect(form.locator("[name=action]")).to_have_value("configure")
+ form=page.locator("#sms-form")
+ if not form.is_visible():page.locator("#sms-settings-open").click()
+ expect(form).to_be_visible();expect(form.locator("[name=action]")).to_have_value("configure")
  form.locator("[name=api_key]").fill("Q"*32);form.locator("[name=otp_template]").fill("qa-template");form.locator("[name=sender]").fill("12345")
  expect(form.locator("button")).to_be_enabled()
  initial=api(clean,"providers/status",{},ccsrf)["version"]
@@ -57,8 +57,13 @@ with sync_playwright() as p:
  expect(page.locator("#provider-read-note")).to_contain_text("وضعیت بازخوانی شد")
  expect(page.locator("#provider-result")).to_contain_text("تنظیمات ثبت شد")
  check("provider exact committed revision survives read failure and read-only retry",api(clean,"providers/status",{},ccsrf)["version"]==initial+1)
- expect(page.locator("#provider-enable")).to_be_disabled()
+ expect(page.locator("#sms-form option[value=enable]")).to_be_disabled()
  check("actual manager provider form stages synthetic settings without opening the customer gate",ctx.request.get(origin+clean+"/api/customer/session").status==404)
+ before=api(clean,"providers/status",{},ccsrf);assert not before['sms']['ticket_enabled']
+ for allowed in (True,False):
+  form.locator('[name=action]').select_option('ticket-policy');form.locator('[name=ticket_allowed]').set_checked(allowed);form.locator('[name=provider_username]').fill(d['admin_user']);form.locator('[name=provider_password]').fill(d['admin_password']);form.locator('button[type=submit]').click();expect(page.locator('#provider-read-note')).to_contain_text('وضعیت بازخوانی شد')
+  policy=api(clean,'providers/status',{},ccsrf);assert policy['version']==before['version']+1 and policy['sms']['ticket_enabled']==allowed and policy['sms']['configured'] and not policy['sms']['active'] and not policy['sms']['ticket_active'] and policy['payment']==before['payment'];before=policy
+ check('independent ticket SMS preference toggles exact receipt without enabling provider or payment',True)
  s=api(src,"session");csrf=api(src,"login",{"username":b["admin_user"],"password":b["admin_password"]},s["csrf"])["csrf"]
  event=str(uuid.uuid4());start=datetime.now(ZoneInfo("Asia/Tehran"))+timedelta(days=2)
  api(src,"manage/save",{"id":event,"version":0,"title":"QA delivery migration","venue":"Synthetic","starts_at":start.strftime("%Y-%m-%dT%H:%M"),"ends_at":(start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),"capacity":10,"slug":"delivery-migration-qa","summary":"Synthetic","price_irr":"125000"},csrf)

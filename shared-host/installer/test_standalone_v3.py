@@ -773,10 +773,10 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         page.route(upload_url,lose_second);page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
         expect(page.locator('#event-pending')).to_be_visible();expect(page.locator('#media-preview [data-media-state=unknown]')).to_have_count(1)
         committed=api('media/list',{'event':media_id});assert committed['version']==arranged['version']+2 and len(committed['images'])==8
-        page.unroute(upload_url);before_receipt=len(media_writes);shot('field-media-unknown')
-        page.locator('#event-pending-check').click();expect(page.locator('#event-pending')).to_be_hidden();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-preview [data-media-state=committed]')).to_have_count(2);expect(page.locator('#media-preview img')).to_have_count(1)
+        page.unroute(upload_url);before_receipt=len(media_writes);expect(page.locator('#event-pending-reference')).not_to_have_attribute('open','');expect(page.locator('#media-preview [data-media-receipt]')).to_be_enabled();shot('field-media-unknown')
+        page.locator('#media-preview [data-media-receipt]').click();expect(page.locator('#event-pending')).to_be_hidden();expect(page.locator('#media-panel')).to_be_visible();expect(page.locator('#media-preview [data-media-state=committed]')).to_have_count(2);expect(page.locator('#media-preview img')).to_have_count(1)
         assert len(media_writes)==before_receipt and api('media/list',{'event':media_id})==committed
-        shot('field-media-recovered-queue');page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
+        expect(page.locator('#media-upload')).to_contain_text('ارسال فقط');shot('field-media-recovered-queue');page.once('dialog',lambda dialog:dialog.accept());page.locator('#media-upload').click()
         expect(page.locator('#media-images .media-item')).to_have_count(9);expect(page.locator('#media-preview')).to_be_hidden();expect(page.locator('#media-operation-hint')).to_contain_text('آلبوم تکمیل است')
         expect(page.locator('#media-upload-status')).to_be_hidden()
         batch=api('media/list',{'event':media_id});assert batch['version']==arranged['version']+3 and media_writes[before_batch:]==['media/upload']*4

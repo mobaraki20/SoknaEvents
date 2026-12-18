@@ -144,3 +144,6 @@ html[data-theme="dark"][data-brand-palette="charcoal"]{--sc-brand:#bbc9da;--sc-b
 .product-public .customer-ticket-primary #ticket-share{flex:1 1 110px}
 .product-public .ticket-privacy,.product-public .ticket-capture-help{margin:0;line-height:1.7}
 @media(max-width:360px){.product-public .customer-key-row{grid-template-columns:minmax(0,1fr)}.customer-price-breakdown{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}}
+
+/* Keep service tasks focused without creating a second maintenance runtime. */
+.maintenance-workspace.provider-task-mode>:not(.pagehead):not(#status):not(#provider-panel){display:none!important}.maintenance-workspace #provider-task{max-inline-size:720px}.maintenance-workspace #provider-task form{display:grid;gap:12px}.maintenance-workspace #provider-task form [hidden]{display:none!important}.maintenance-workspace #provider-task form>div:not([hidden]){display:grid;gap:10px}.maintenance-workspace #provider-task input{max-inline-size:100%}

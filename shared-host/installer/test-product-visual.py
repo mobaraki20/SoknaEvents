@@ -44,16 +44,20 @@ try:
    if name=="reports":expect(page.locator("#report")).to_be_visible()
    if name=="maintenance":
     expect(page.locator("#backup")).to_be_visible();expect(page.locator("#health")).not_to_be_empty();page.wait_for_function("window.SoknaPage.current().state()==='ready'");expect(page.locator("#refresh-health")).to_be_hidden();expect(page.locator("#maintenance-independent")).not_to_have_attribute("open", "");expect(page.locator("#routine-note")).not_to_contain_text("در حال بررسی");check("maintenance routine route reports actual readiness",page.locator("#routine-link").is_visible() or bool(page.locator("#routine-note").inner_text().strip()))
-    release=api("release");check("actual release has version",bool(release.get("product_version")));expect(page.locator("#product-info")).to_have_text(release["product_version"]);expect(page.locator("#provider-panel")).to_be_visible();expect(page.locator("#provider-form")).to_be_hidden()
-    # The independent task entry uses the same authorized settings, with no mutation or credential carryover.
-    page.locator('#sms-settings-open').click();expect(page.locator('#provider-form')).to_be_visible();expect(page.locator('#provider-task-title')).to_have_text('پیامک و اطلاع‌رسانی');expect(page.locator('#provider-enable')).to_be_disabled()
-    page.locator('[name=api_key]').fill('synthetic-unsaved-credential');page.once('dialog',lambda d:d.dismiss());page.locator('#payment-settings-open').click();expect(page.locator('[name=kind]')).to_have_value('sms');expect(page.locator('[name=api_key]')).to_have_value('synthetic-unsaved-credential')
-    page.once('dialog',lambda d:d.accept());page.locator('#payment-settings-open').click();expect(page.locator('#provider-task-title')).to_have_text('تنظیم درگاه پرداخت');expect(page.locator('[name=api_key]')).to_have_value('');expect(page.locator('#provider-payment-fields')).to_be_visible()
-    page.locator('#sms-settings-open').click();expect(page.locator('#provider-task-title')).to_have_text('پیامک و اطلاع‌رسانی');check('service task selection protects unsaved credentials and prevents cross-provider reuse',True)
+    release=api("release");check("actual release has version",bool(release.get("product_version")));expect(page.locator("#product-info")).to_have_text(release["product_version"]);expect(page.locator("#provider-panel")).to_be_visible();expect(page.locator("#sms-form")).to_be_hidden()
+    # Independent forms use the same authorized settings, with no mutation or credential carryover.
+    page.locator('#sms-settings-open').click();expect(page.locator('#sms-form')).to_be_visible();expect(page.locator('#sms-task-title')).to_have_text('پیامک و اطلاع‌رسانی');expect(page.locator('#sms-form option[value=enable]')).to_be_disabled()
+    page.locator('[name=api_key]').fill('synthetic-unsaved-credential');page.once('dialog',lambda d:d.dismiss());page.locator('#payment-settings-open').click();expect(page.locator('#sms-task')).to_be_visible();expect(page.locator('[name=api_key]')).to_have_value('synthetic-unsaved-credential')
+    page.once('dialog',lambda d:d.accept());page.locator('#payment-settings-open').click();expect(page.locator('#payment-task-title')).to_have_text('تنظیم درگاه پرداخت');expect(page.locator('#payment-form')).to_be_visible();expect(page.locator('#sms-form')).to_be_hidden();expect(page.locator('[name=api_key]')).to_have_value('');expect(page.locator('#provider-payment-fields')).to_be_visible()
+    expect(page.locator('#backup')).to_be_hidden()
+    for width in (1440,390):
+     page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844});page.wait_for_timeout(150)
+     fn=f"payment-settings-{width}.png";page.screenshot(path=str(out/fn),full_page=True);outputs.append(fn)
+    page.locator('#sms-settings-open').click();expect(page.locator('#sms-task-title')).to_have_text('پیامک و اطلاع‌رسانی');expect(page.locator('#backup')).to_be_hidden();check('service task selection protects unsaved credentials and prevents cross-provider reuse',True)
     for width in (1440,390):
      page.set_viewport_size({"width":width,"height":1000 if width==1440 else 844});page.wait_for_timeout(150)
      fn=f"provider-settings-{width}.png";page.screenshot(path=str(out/fn),full_page=True);outputs.append(fn)
-    page.set_viewport_size({"width":1440,"height":1000});page.locator("#provider-panel summary").click()
+    page.set_viewport_size({"width":1440,"height":1000});page.locator("#provider-back").click()
     # Initial state reads automatically; deliberately fail only the status read, then retry.
     page.route("**/api/maintenance/status",lambda route:route.abort());page.reload();expect(page.locator("#refresh-health")).to_be_visible();expect(page.locator("#refresh-health")).to_be_enabled();expect(page.locator("#health-result")).to_contain_text("قابل دریافت نیست")
     page.unroute("**/api/maintenance/status");page.locator("#refresh-health").click();expect(page.locator("#health-result")).to_have_text("وضعیت به‌روز شد.");expect(page.locator("#refresh-health")).to_be_hidden();check("maintenance ordinary view has no global refresh; failed status permits read-only recovery",True)

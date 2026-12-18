@@ -38,7 +38,7 @@ final class ProviderSettings {
   if(!is_file($p)||is_link($p)||realpath($p)!==$p||(fileperms($p)&0077)!==0||filesize($p)>8192)throw new RuntimeException('provider configuration');
   $v=json_decode(file_get_contents($p),true,16,JSON_THROW_ON_ERROR);
   if(!is_array($v))throw new RuntimeException('provider configuration');
-  self::fields($v,['format','version','sms','payment']);
+  if(array_key_exists('ticket_sms_enabled',$v)){self::fields($v,['format','version','sms','payment','ticket_sms_enabled']);if(!is_bool($v['ticket_sms_enabled']))throw new RuntimeException('provider configuration');}else self::fields($v,['format','version','sms','payment']);
   if($v['format']!==1||!is_int($v['version'])||$v['version']<1||$v['version']>=2147483647)throw new RuntimeException('provider configuration');
   foreach(['sms','payment'] as $kind)if($v[$kind]!==null){
    $x=$v[$kind];if(!is_array($x))throw new RuntimeException('provider configuration');
@@ -216,15 +216,16 @@ final class ProviderSettings {
  }
  public function status():array{
   $v=$this->read();return ['version'=>$v['version'],'curl'=>extension_loaded('curl'),'recovery_review_required'=>$this->restored(),'recovery_review_available'=>$this->installationState()['phase']==='restored',
-   'sms'=>['provider'=>$v['sms']['credentials']['provider']??'kavenegar','configured'=>$v['sms']!==null,'qualified'=>self::qualified('sms'),'active'=>$this->active($v,'sms')],
+   'sms'=>['provider'=>$v['sms']['credentials']['provider']??'kavenegar','configured'=>$v['sms']!==null,'qualified'=>self::qualified('sms'),'active'=>$this->active($v,'sms'),'ticket_enabled'=>($v['ticket_sms_enabled']??false)===true,'ticket_active'=>($v['ticket_sms_enabled']??false)===true&&$this->active($v,'sms')],
    'payment'=>['provider'=>$v['payment']['credentials']['provider']??'zarinpal','configured'=>$v['payment']!==null,'qualified'=>self::qualified('payment'),'active'=>$this->active($v,'payment')]];
  }
  /** Caller holds exclusive runtime lock and has reauthenticated the installation manager. */
  public function change(#[\SensitiveParameter] array $b):array{
   self::fields($b,['kind','action','version','credentials']);
-  if(!in_array($b['kind'],['sms','payment'],true)||!in_array($b['action'],['configure','clear','enable','disable'],true)||!is_int($b['version'])||!is_array($b['credentials']))throw new RuntimeException('invalid fields');
+  if(!in_array($b['kind'],['sms','payment'],true)||!in_array($b['action'],['configure','clear','enable','disable','ticket-enable','ticket-disable'],true)||!is_int($b['version'])||!is_array($b['credentials']))throw new RuntimeException('invalid fields');
   $v=$this->read();if($v['version']!==$b['version'])throw new RuntimeException('stale provider settings');
   $kind=$b['kind'];$op=$b['action'];
+  if(in_array($op,['ticket-enable','ticket-disable'],true)){if($kind!=='sms'||($op==='ticket-enable'&&$v['sms']===null))throw new RuntimeException('invalid fields');self::fields($b['credentials'],[]);if($op==='ticket-enable')$v['ticket_sms_enabled']=true;else unset($v['ticket_sms_enabled']);$v['version']++;Maintenance::writePrivate($this->path(),$v,true);return $this->status();}
   if($op==='configure'){self::credentials($kind,$b['credentials']);$v[$kind]=['credentials'=>$b['credentials'],'enabled'=>false];}
   else{
    self::fields($b['credentials'],[]);
@@ -236,6 +237,7 @@ final class ProviderSettings {
    }
   }
   // SMS configuration changes disable payment, since it depends on verified identity.
+  if($kind==='sms'&&in_array($op,['configure','clear'],true))unset($v['ticket_sms_enabled']);
   if($kind==='sms'&&$op!=='enable'&&$v['payment']!==null)$v['payment']['enabled']=false;
   $v['version']++;Maintenance::writePrivate($this->path(),$v,true);return $this->status();
  }
@@ -274,6 +276,7 @@ final class ProviderSettings {
  }
  public function services(array $cfg,TransactionCore $core,TicketKeyring $ring):?array{
   $v=$this->read();if(!$this->active($v,'sms'))return null;
-  return self::assemble($cfg,$core,$ring,$v['sms']['credentials'],$this->active($v,'payment')?$v['payment']['credentials']:null,null,null,$this->root);
+  $services=self::assemble($cfg,$core,$ring,$v['sms']['credentials'],$this->active($v,'payment')?$v['payment']['credentials']:null,null,null,$this->root);
+  $services['ticket_sms_enabled']=($v['ticket_sms_enabled']??false)===true;return $services;
  }
 }

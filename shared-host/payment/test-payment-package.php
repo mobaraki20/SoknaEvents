@@ -99,6 +99,9 @@ if($delivery){
  check('live provider activation remains closed even with credentials',$settings->status()===$st);
  try{$settings->change(['kind'=>'sms','action'=>'clear','version'=>1,'credentials'=>[]]);throw new RuntimeException('stale accepted');}catch(RuntimeException $e){if($e->getMessage()!=='stale provider settings')throw $e;}
  check('stale settings change cannot overwrite current revision',$settings->status()===$st);
+ check('ticket SMS starts off independently of configured OTP and payment',!$st['sms']['ticket_enabled']&&!$st['sms']['ticket_active']);
+ $beforePolicy=$st;$st=$settings->change(['kind'=>'sms','action'=>'ticket-enable','version'=>$st['version'],'credentials'=>[]]);check('ticket SMS choice never activates an unqualified service or changes payment',$st['sms']['ticket_enabled']&&!$st['sms']['ticket_active']&&$st['payment']===$beforePolicy['payment']);
+ $st=$settings->change(['kind'=>'sms','action'=>'ticket-disable','version'=>$st['version'],'credentials'=>[]]);check('ticket SMS opt-out preserves OTP and payment configuration',!$st['sms']['ticket_enabled']&&$st['sms']['configured']&&$st['payment']===$beforePolicy['payment']);
  // Exercise both additional providers through the installed service composition,
  // using the same persisted OTP/SMS boundaries and only injected synthetic transport.
  $alternates=[

@@ -16,13 +16,7 @@ final class CustomerWeb {
  private function sessionView(CustomerIdentity $id):array{
   $s=$id->status($_SESSION);$v=$s;
   if($this->payStart!==null){$v['payment_ready']=true;$v['payment_return_count']=$s['authenticated']?count($id->paymentReturns($_SESSION)):0;$v['payment_return']=$v['payment_return_count']>0;}
-  if($this->smsSend!==null)$v['sms_ready']=true;return $v;
- }
- private function afterPayment(array $r,string $phone,string $res,string $key):void{
-  if($this->smsSend!==null&&($r['state']??null)==='credited'&&($r['review']??true)===false){
-   // Ticket delivery must never roll back or obscure a committed payment.
-   try{($this->smsSend)($phone,$res,$key);}catch(Throwable){}
-  }
+  if($this->smsSend!==null)$v['sms_ready']=true;if($this->smsRefresh!==null)$v['sms_status_ready']=true;return $v;
  }
  private static function fields(array $b,array $names):void{if(count($b)!==count($names)||array_diff($names,array_keys($b)))throw new RuntimeException('invalid fields');}
  public function serve():never{
@@ -80,6 +74,7 @@ final class CustomerWeb {
     self::fields($b,['reservation','key','operation']);$phone=$id->purchasePhone($_SESSION);
     if(!is_string($b['reservation'])||!preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D',$b['reservation'])||!is_string($b['key'])||!preg_match('/^[a-f0-9]{32}$/D',$b['key'])||!in_array($b['operation'],['payment','sms'],true))throw new RuntimeException('invalid fields');
     if(($this->status)($phone,$b['reservation'],$b['key'])===null)$this->json(404,['error'=>'not_found']);
+    if($b['operation']==='sms'&&$this->smsSend===null)$this->json(404,['error'=>'not_found']);
     $id->rememberCheckoutGuard($_SESSION,$b['reservation'],$b['key'],$b['operation']);$this->json(200,['prepared'=>true]);
    }
    if($op==='hold'){
@@ -109,7 +104,6 @@ final class CustomerWeb {
     // Re-check the bound private proof and current verified phone before any provider call.
     if(($this->status)($phone,$ptr['reservation'],$ptr['key'])===null)$this->json(404,['error'=>'not_found']);
     $r=($this->payRefresh)($phone,$ptr['reservation'],$ptr['key']);
-    $this->afterPayment($r,$phone,$ptr['reservation'],$ptr['key']);
     $booking=($this->status)($phone,$ptr['reservation'],$ptr['key']);
     if($booking===null)$this->json(404,['error'=>'not_found']);
     $booking['checkout_guards']=$id->checkoutGuards($_SESSION,$ptr['reservation'],$ptr['key']);$this->json(200,['payment'=>$r,'booking'=>$booking,'key'=>$ptr['key']]);
@@ -123,7 +117,7 @@ final class CustomerWeb {
     if($op==='payment-start'&&($_SERVER['HTTP_X_SOKNA_CHECKOUT_PREPARED']??'')==='1'&&!$id->checkoutGuards($_SESSION,$b['reservation'],$b['key'])['payment'])throw new RuntimeException('checkout recovery pending');
     $r=$fn($phone,$b['reservation'],$b['key']);
     if($op==='payment-start')$id->rememberPayment($_SESSION,$b['reservation'],$b['key']);
-    $this->afterPayment($r,$phone,$b['reservation'],$b['key']);$this->json(200,$r);
+    $this->json(200,$r);
    }
    if(in_array($op,['sms-send','sms-refresh'],true)){
     $fn=$op==='sms-send'?$this->smsSend:$this->smsRefresh;

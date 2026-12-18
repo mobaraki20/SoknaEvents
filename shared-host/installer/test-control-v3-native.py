@@ -170,6 +170,20 @@ try:
    page.goto(url+'update.php');expect(page.locator('#rescue-state')).to_contain_text('نامعتبر');shot('independent-fallback')
    with page.expect_download() as downloaded:page.get_by_role('button',name='دریافت گزارش پالایش‌شده پشتیبانی').click()
    support=json.loads(downloaded.value.path().read_bytes());check('independent support report safe during control corruption',support['control']['control_files_verified'] is False and support['database']['reachable'] is True and not any(x in json.dumps(support) for x in (recovery,'disposable-ci-only',str(private))))
+   # On this disposable fixture only, disconnect the actual database. The fixed report must remain available without product/control code or SQL.
+   docker('stop',dbcontainer)
+   try:
+    with page.expect_download(timeout=30000) as downloaded:page.get_by_role('button',name='دریافت گزارش پالایش‌شده پشتیبانی').click()
+    offline=json.loads(downloaded.value.path().read_bytes());check('authenticated independent report remains available with broken control and database offline',offline['control']['control_files_verified'] is False and offline['database']['reachable'] is False and offline['database']['contract_verified'] is False and offline['database']['fingerprint'] is None and not any(x in json.dumps(offline) for x in (recovery,'disposable-ci-only',str(private))))
+   finally:
+    docker('start',dbcontainer)
+    for _ in range(60):
+     try:
+      if sql('SELECT 1')=='1':break
+     except subprocess.CalledProcessError:pass
+     time.sleep(1)
+    else:raise RuntimeError('disposable database did not restart')
+   check('offline diagnostic does not change durable business rows',project(sql,'sz_control3_nested')==original)
    page.goto(url+'emergency.php');expect(page.locator('[name=csrf]')).to_be_attached();check('emergency export reuses independent session',page.locator('[name=recovery_key]').count()==0)
    page.locator('[name=mode]').select_option('control');page.locator('[name=backup_password]').fill('Synthetic archive password 1405!')
    with page.expect_download(timeout=90000) as downloaded:page.get_by_role('button',name='دریافت فایل رمزنگاری‌شده').click()
