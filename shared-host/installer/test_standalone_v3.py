@@ -1006,21 +1006,6 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
     page.evaluate("""async data=>{const img=new Image();img.src=data;await img.decode();const c=document.createElement('canvas');c.width=640;c.height=480;const g=c.getContext('2d');g.imageSmoothingEnabled=false;const draw=()=>{g.fillStyle='white';g.fillRect(0,0,640,480);g.drawImage(img,160,80,320,320)};draw();const stream=c.captureStream(10);window.__qaBadTrack=stream.getVideoTracks()[0];window.__qaBadTimer=setInterval(draw,100);Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>stream,configurable:true});}""",bad_qr)
     page.locator('#next-scan').click();expect(page.locator('#scan-note')).to_contain_text('این QR متعلق به بلیت سکنا نیست',timeout=20000);expect(page.locator('#camera-frame')).to_be_hidden();expect(page.locator('#qr-image')).to_be_focused();assert page.evaluate("window.__qaBadTrack.readyState==='ended'");page.evaluate('clearInterval(window.__qaBadTimer)')
     check(db+' ADM-01 unrelated QR is rejected before server preview and admission',len(previews)==before_bad_preview and len(admissions)==before_bad_admission)
-    # Guest lookup is a separate read-only admission path; preview remains distinct from accepting entry.
-    page.locator('#guest-search-panel summary').click();page.locator('#guest-query').fill('نمونه');page.locator('#guest-search').click()
-    expect(page.locator('#guest-search-status')).to_contain_text('مهمان موردنظر را برای بررسی اعتبار بلیت انتخاب کنید.')
-    expect(page.locator('#guest-search-rows').get_by_role('button')).to_have_count(1)
-    guest_row=page.locator('#guest-search-rows').get_by_role('button').first
-    expect(guest_row).to_contain_text('نمونه آزمایشی')
-    assert '+989' not in guest_row.inner_text() and '@' not in guest_row.inner_text()
-    before_guest_admissions=len(admissions);guest_row.click()
-    expect(page.locator('#result')).to_be_visible();expect(page.locator('#admit')).to_be_visible();expect(page.locator('#remaining')).to_contain_text('۲')
-    assert len(admissions)==before_guest_admissions
-    check(db+' ADM-02 guest name search returns only scoped candidate and read-only preview before explicit admission',len(admissions)==before_guest_admissions)
-    page.locator('#next-search').click();page.locator('#guest-query').fill('عبارت ناموجود 236');page.locator('#guest-search').click()
-    expect(page.locator('#guest-search-status')).to_contain_text('بلیت معتبری با این عبارت پیدا نشد.')
-    expect(page.locator('#guest-search-rows').get_by_role('button')).to_have_count(0)
-    check(db+' ADM-02 unmatched guest search returns no candidate and never creates admission',len(admissions)==before_guest_admissions)
     manual_source(page);page.locator('#token').fill('a'*64);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('نامعتبر');expect(page.locator('#ticket-counts')).to_be_hidden();check(db+' manual invalid ticket remains available in explicit fallback',len(previews)==4 and not admissions);shot('staff');page.locator('#next-manual').click();expect(page.locator('#result')).to_be_hidden();expect(page.locator('#qr-image')).to_be_focused();expect(page.locator('#token')).to_have_value('');check(db+' next fallback clears previous result without sending another request',len(previews)==4 and not admissions);manual_source(page)
     # Keep the original reservation for the independent refund scenario. Exercise the
     # second real UI-created group after explicitly preparing an open admission window
@@ -1094,6 +1079,22 @@ def eux_browser(page,ctx,url,db,check,evidence,cfg,admission_fixture=None):
         page.locator('#next-manual').click();expect(page.locator('#qr-image')).to_be_focused();manual_source(page);page.locator('#token').fill(group_token);page.locator('#scan button[type=submit]').click();expect(page.locator('#ticket-status')).to_have_text('استفاده شده');expect(page.locator('#admit')).to_be_hidden()
     expected_admissions=1 if db=='sz_v3_browser_direct' else 2
     check(db+' already admitted group is not admitted again',len(admissions)==expected_admissions);shot('staff-group-used')
+    # Search an unadmitted confirmed guest after the admission window is open; preview must not admit.
+    page.locator('#next-search').click()
+    page.locator('#guest-query').fill('نمونه');page.locator('#guest-search').click()
+    expect(page.locator('#guest-search-status')).to_contain_text('مهمان موردنظر را برای بررسی اعتبار بلیت انتخاب کنید.')
+    expect(page.locator('#guest-search-rows').get_by_role('button')).to_have_count(1)
+    guest_row=page.locator('#guest-search-rows').get_by_role('button').first
+    expect(guest_row).to_contain_text('نمونه آزمایشی')
+    assert '+989' not in guest_row.inner_text() and '@' not in guest_row.inner_text()
+    before_guest_admissions=len(admissions);guest_row.click()
+    expect(page.locator('#result')).to_be_visible();expect(page.locator('#admit')).to_be_visible();expect(page.locator('#remaining')).to_contain_text('۲')
+    assert len(admissions)==before_guest_admissions
+    check(db+' ADM-02 guest name search returns valid scoped candidate and read-only preview before explicit admission',len(admissions)==before_guest_admissions)
+    page.locator('#next-search').click();page.locator('#guest-query').fill('عبارت ناموجود 236');page.locator('#guest-search').click()
+    expect(page.locator('#guest-search-status')).to_contain_text('بلیت معتبری با این عبارت پیدا نشد.')
+    expect(page.locator('#guest-search-rows').get_by_role('button')).to_have_count(0)
+    check(db+' ADM-02 unmatched guest search returns no candidate and never creates admission',len(admissions)==before_guest_admissions)
     # Fresh tab has no original sessionStorage; rescan reads the real admission ledger without mutation.
     fresh=ctx.new_page();fresh.goto(urllib.parse.urljoin(url,shortcuts['staff']));expect(fresh.locator('#event')).to_have_value(eid);manual_source(fresh);fresh.locator('#token').fill(group_token);fresh.locator('#scan button[type=submit]').click();expect(fresh.locator('#ticket-status')).to_have_text('استفاده شده');expect(fresh.locator('#admission-history')).to_be_visible();check(db+' G04 recent admission history follows operational action',fresh.locator('#next-scan').evaluate("e=>!!(e.compareDocumentPosition(document.getElementById('admission-history')) & Node.DOCUMENT_POSITION_FOLLOWING)"));expect(fresh.locator('#admission-history-rows p')).to_have_count(expected_admissions);expect(fresh.locator('#admission-history-rows p').first).to_contain_text('۲ نفر' if expected_admissions==1 else '۱ نفر');expect(fresh.locator('#total')).to_have_text('۲');expect(fresh.locator('#admitted')).to_have_text('۲');expect(fresh.locator('#remaining')).to_have_text('۰');expect(fresh.locator('#admit')).to_be_hidden();expect(fresh.locator('#recheck-ticket')).to_be_hidden();check(db+' fresh tab reads exact committed group without local marker',len(admissions)==expected_admissions);fresh.evaluate('async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));}');check(db+' loaded admission history remains in viewport bounds',fresh.evaluate('document.documentElement.scrollWidth<=innerWidth+1'));
     if evidence is not None:fresh.screenshot(path=str(evidence/(db+'-eux-staff-history-loaded.png')),full_page=True,animations='disabled')
