@@ -12,7 +12,7 @@ with sync_playwright() as p:
  csrf=login.json()["csrf"]
  r=ctx.request.post(origin+"/api/maintenance/status",headers={"Origin":origin,"X-CSRF-Token":csrf,"Content-Type":"application/json"},data={})
  assert r.ok
- h=r.json();assert h["worker_active"] and h["worker_status"]=="not_due" and h["automatic_export_available"] and h["count"]==2 and h["offsite_due"]
+ h=r.json();assert h["worker_active"] and h["worker_status"]=="not_due" and h["automatic_export_available"] and h["count"]==4 and h["offsite_due"]
  print("PASS automatic worker heartbeat visible without claiming offsite confirmation",flush=True)
  page=ctx.new_page();page.goto(origin+"/maintenance.html")
  expect(page.locator("#health")).not_to_be_empty();expect(page.locator("#auto-option")).to_be_enabled()
