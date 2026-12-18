@@ -325,6 +325,13 @@ with tempfile.TemporaryDirectory(prefix="sokna-checkout-browser-") as tmp:
     expect(page.locator("#customer-pay")).to_be_hidden();expect(page.locator("#customer-booking-refresh")).to_be_focused();expect(page.locator("#customer-note")).to_contain_text("درخواست پرداخت تازه‌ای ارسال نکنید");expect(page.locator("#customer-note")).not_to_contain_text("دوباره تلاش کنید");capture(page,"buyer-payment-uncertain","#customer-booking-refresh");page.unroute("**/api/customer/payment-start")
     page.locator("#customer-payment-refresh").click();expect(page.locator("#customer-payment-note")).to_contain_text("درخواست پرداخت ثبت نشده است")
     expect(page.locator("#customer-pay")).to_be_visible();check("read-only no-intent result enables only same booking payment after pre-dispatch failure",not external)
+    # Exercise the actual 15s client deadline with a stalled read-only payment refresh.
+    page.evaluate("""()=>{const realFetch=window.fetch.bind(window),realTimer=window.setTimeout.bind(window);window.__qaRealFetch=window.fetch;window.__qaRealSetTimeout=window.setTimeout;window.__qaTimedPaymentRefresh=0;window.setTimeout=(fn,ms,...args)=>realTimer(fn,ms===15000?40:ms,...args);window.fetch=(url,options={})=>{if(String(url).endsWith('api/customer/payment-refresh')){window.__qaTimedPaymentRefresh++;return new Promise((resolve,reject)=>{const signal=options.signal;if(signal?.aborted)reject(new DOMException('Aborted','AbortError'));else signal?.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true});});}return realFetch(url,options);};}""")
+    page.locator("#customer-payment-refresh").click();expect(page.locator("#customer-payment-note")).to_contain_text("نتیجه پرداخت قطعی نیست",timeout=5000);expect(page.locator("#customer-pay")).to_be_hidden();expect(page.locator("#customer-payment-refresh")).to_be_visible();expect(page.locator("#customer-booking-key")).to_have_value(booking_key)
+    assert page.evaluate("window.__qaTimedPaymentRefresh===1")
+    page.evaluate("window.fetch=window.__qaRealFetch;window.setTimeout=window.__qaRealSetTimeout;delete window.__qaRealFetch;delete window.__qaRealSetTimeout;delete window.__qaTimedPaymentRefresh")
+    page.locator("#customer-payment-refresh").click();expect(page.locator("#customer-payment-note")).to_contain_text("درخواست پرداخت ثبت نشده است");expect(page.locator("#customer-pay")).to_be_visible()
+    check("bounded payment-refresh timeout keeps same booking uncertain, never starts a new payment, and recovers on read retry",not external and not (fixture/"payment-start.json").exists())
     # Real gateway preparation commits once, then its HTTP response is lost.
     started=[]
     def lose_payment(r):
